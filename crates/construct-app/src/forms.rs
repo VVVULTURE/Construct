@@ -101,15 +101,38 @@ pub(super) struct FormUi {
     free: Option<DVec3>,
     /// Something was being typed in the frame before.
     pub typing: bool,
+    /// How the cage hangs together, kept while its faces and creases are the same.
+    known: std::cell::RefCell<Option<std::rc::Rc<Known>>>,
+}
+
+struct Known {
+    faces: Vec<Vec<u32>>,
+    creases: Vec<(Edge, f64)>,
+    links: construct_form::Links,
+    /// The first said of an edge, as `Cage::crease` has it.
+    sharp: std::collections::HashMap<Edge, f64>,
+    closed: bool,
 }
 
 impl Default for FormUi {
     fn default() -> Self {
-        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, mirror: None, back: vec![], ahead: vec![], pending: None, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, line: (8, 2), high: 20.0, angle: 360.0, about: 2, pipe: 3.0, ends: true, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None, typing: false }
+        FormUi { picked: Picked::default(), want: 0, grip: Grip::Move, soft: 0.0, mirror: None, back: vec![], ahead: vec![], pending: None, shape: SHAPES[0].1, at: [0.0; 2], fresh: true, out: 5.0, cut: 0.5, sharp: SHARP, rows: 1, wall: 2.0, line: (8, 2), high: 20.0, angle: 360.0, about: 2, pipe: 3.0, ends: true, by: [0.0; 3], turn: (2, 0.0), scale: 1.0, moving: None, free: None, typing: false, known: Default::default() }
     }
 }
 
 impl FormUi {
+    /// How a cage hangs together. Where its points are does not matter to it.
+    fn known(&self, c: &Cage) -> std::rc::Rc<Known> {
+        let mut kept = self.known.borrow_mut();
+        if let Some(k) = kept.as_ref().filter(|k| k.faces == c.faces && k.creases == c.creases) {
+            return k.clone();
+        }
+        let links = c.links();
+        let k = std::rc::Rc::new(Known { closed: links.edges.values().all(|f| f.len() == 2), links, sharp: c.creases.iter().rev().copied().collect(), faces: c.faces.clone(), creases: c.creases.clone() });
+        *kept = Some(k.clone());
+        k
+    }
+
     /// The shape as the form begins with it.
     fn begun(&self) -> Cage {
         let mut c = self.shape.cage();
@@ -493,7 +516,8 @@ impl App {
     fn form_at(&self, px: DVec2, size: DVec2) -> Option<Part> {
         let (c, fr) = (self.form_cage()?, self.form_frame()?);
         let at: Vec<DVec3> = c.points.iter().map(|p| fr.to_world(p.truncate()) + fr.z() * p.z).collect();
-        let on: Vec<Option<DVec2>> = at.iter().map(|p| self.cam.project(*p, size)).collect();
+        let onto = crate::near::Onto { m: self.cam.view_proj(size.x / size.y), size };
+        let on: Vec<Option<DVec2>> = at.iter().map(|p| onto.at(*p)).collect();
         let (o, d) = self.cam.ray(px, size);
         let deep = |p: DVec3| (p - o).dot(d) / d.length_squared();
         let want = self.form.want;
@@ -513,7 +537,7 @@ impl App {
             found.extend(on.iter().zip(&at).zip(0..).filter_map(|((q, p), k)| { let t = deep(*p); (t > 0.0 && (*q)?.distance(px) < 9.0).then_some((t > front, 0, t, Part::Point(k))) }));
         }
         if matches!(want, 0 | 2) {
-            for e in c.links().edges.into_keys() {
+            for e in self.form.known(c).links.edges.keys().copied() {
                 let [a, b] = e.map(|p| on[p as usize]);
                 let (Some(a), Some(b)) = (a, b) else { continue };
                 let s = ((px - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
@@ -567,13 +591,15 @@ impl App {
         let (Some(c), Some(fr)) = (self.form_cage().cloned(), self.form_frame()) else { return };
         let world = |p: DVec3| fr.to_world(p.truncate()) + fr.z() * p.z;
         let cam = self.cam.clone();
-        let to = |w: DVec3| cam.project(w, size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32));
-        let at: Vec<Option<egui::Pos2>> = c.points.iter().map(|p| to(world(*p))).collect();
-        let links = c.links();
+        let onto = crate::near::Onto { m: cam.view_proj(size.x / size.y), size };
+        let placed: Vec<DVec3> = c.points.iter().map(|p| world(*p)).collect();
+        let at: Vec<Option<egui::Pos2>> = placed.iter().map(|p| onto.at(*p).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32))).collect();
+        let known = self.form.known(&c);
+        let links = &known.links;
         // what looks away is drawn faintly
         let eye = cam.eye();
         let near: Vec<bool> = c.faces.iter().map(|f| {
-            let q = |i: usize| world(c.points[f[i % f.len()] as usize]);
+            let q = |i: usize| placed[f[i % f.len()] as usize];
             let n: DVec3 = (1..f.len() - 1).map(|i| (q(i) - q(0)).cross(q(i + 1) - q(0))).sum();
             n.dot(eye - q(0)) > 0.0
         }).collect();
@@ -598,7 +624,7 @@ impl App {
         for (e, faces) in &links.edges {
             let [Some(a), Some(b)] = e.map(|p| at[p as usize]) else { continue };
             let seen = faces.iter().any(|f| near[*f as usize]);
-            let sharp = c.crease(*e);
+            let sharp = known.sharp.get(e).copied().unwrap_or(0.0);
             let (col, wide) = if picked.edges.contains(e) { (gold, 3.0) } else if hover == Some(Part::Edge(*e)) { (gold.gamma_multiply(0.7), 2.5) } else if sharp > 0.0 { (orange, 2.0) } else { (blue, 1.2) };
             painter.line_segment([a, b], egui::Stroke::new(wide, if seen { col } else { col.gamma_multiply(0.3) }));
         }
@@ -612,7 +638,9 @@ impl App {
                 painter.circle_filled(*q, if on || hot { 4.5 } else { 2.8 }, if on || hot { gold } else if seen { blue } else { blue.gamma_multiply(0.3) });
             }
             // for tests and scripts
-            self.handle_rects.insert(format!("form-point{k}"), egui::Rect::from_center_size(*q, egui::vec2(8.0, 8.0)));
+            if cfg!(test) || self.shot.is_some() {
+                self.handle_rects.insert(format!("form-point{k}"), egui::Rect::from_center_size(*q, egui::vec2(8.0, 8.0)));
+            }
         }
         if let Some(k) = self.form.pending {
             let what = crate::workspace::tool(k).map_or("", |t| t.tip);
@@ -988,7 +1016,7 @@ pub(super) fn panel(ui: &mut egui::Ui, f: &mut FormUi, cage: &mut Cage, marks: &
         });
     });
     ui.label(RichText::new("Click to pick, Shift for more, double-click an edge for its whole line. Drag the handles to move; hold Alt as you begin to draw faces out. Ctrl+Z steps back inside the form.").weak().small());
-    if !cage.is_closed() {
+    if !f.known(cage).closed {
         ui.label(RichText::new("The form is open: it becomes a surface. Fill Hole or Thicken makes a solid of it.").weak().small());
     }
     changed
@@ -1151,5 +1179,66 @@ mod tests {
         assert!(both.points.contains(&DVec3::new(13.0, 11.0, 2.0)) && both.points.contains(&DVec3::new(-13.0, 11.0, 2.0)));
         // one on the plane stays on it
         assert_eq!(both.points[mid as usize], DVec3::new(0.0, 1.0, 2.0));
+    }
+
+    /// What is kept of how a cage hangs together is what it is, after moves, and after changes of
+    /// its faces, its creases or both.
+    #[test]
+    fn what_is_known_of_a_cage_keeps_up_with_it() {
+        let f = FormUi::default();
+        let same = |c: &Cage, new: bool| {
+            let was = f.known.borrow().clone();
+            let k = f.known(c);
+            assert_eq!(was.is_none_or(|w| !std::rc::Rc::ptr_eq(&w, &k)), new);
+            let l = c.links();
+            assert!(k.links.edges == l.edges && k.links.round == l.round && k.closed == c.is_closed());
+            assert!(l.edges.keys().all(|e| k.sharp.get(e).copied().unwrap_or(0.0) == c.crease(*e)));
+        };
+        let mut c = Cage::block(DVec3::splat(10.0), [3, 2, 2]);
+        same(&c, true);
+        c.points.iter_mut().for_each(|p| p.x *= 2.0);
+        same(&c, false);
+        let e = edge(c.faces[0][0], c.faces[0][1]);
+        c.creases.extend([(e, 1.5), (e, 3.0)]);
+        same(&c, true);
+        assert_eq!(f.known(&c).sharp[&e], 1.5);
+        c.faces.pop();
+        same(&c, true);
+        assert!(!f.known(&c).closed);
+        same(&Cage::ball(5.0, 2), true);
+    }
+
+    /// Prints what a frame takes with a form of many faces open: at rest, with the pointer moving
+    /// over it, and dragging a point; each with egui's own work on what is drawn.
+    #[test]
+    #[ignore = "a measurement: cargo test -p construct-app large_form -- --ignored --nocapture"]
+    fn how_a_large_form_does() {
+        for n in [13, 29, 32] {
+            let mut r = Run::new();
+            r.a.new_form(PlaneRef::Origin(OriginPlane::XY), BodyOp::NewBody, vec![]);
+            r.a.form.shape = Shape { kind: "form_ball", size: [10.0, 0.0, 0.0], cuts: [n, 0, 0], closed: true };
+            let c = r.a.form.begun();
+            r.a.form_put(c);
+            let since = Instant::now();
+            r.shown();
+            let made = since.elapsed().as_secs_f64();
+            (r.a.cam.target, r.a.cam.distance) = (DVec3::new(0.0, 0.0, 10.0), 50.0);
+            frames(&mut r);
+            let time = |r: &mut Run, events: &mut dyn FnMut(usize) -> Vec<egui::Event>| {
+                let mut all: Vec<[f64; 2]> = (0..15).map(|i| {
+                    let e = events(i);
+                    let t = Instant::now();
+                    r.frame(e);
+                    let app = t.elapsed().as_secs_f64() * 1e3;
+                    r.cut();
+                    [app, t.elapsed().as_secs_f64() * 1e3 - app]
+                }).collect();
+                all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                all[7]
+            };
+            let still = time(&mut r, &mut |_| vec![]);
+            let over = time(&mut r, &mut |i| vec![egui::Event::PointerMoved(egui::pos2(600.0 + 5.0 * i as f32, 480.0))]);
+            println!("{} faces, body made in {made:.1} s; ms in the app and in egui: at rest {:.1} {:.1}, pointer over it {:.1} {:.1}", cage(&r).faces.len(), still[0], still[1], over[0], over[1]);
+        }
     }
 }

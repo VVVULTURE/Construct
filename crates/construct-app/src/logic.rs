@@ -95,6 +95,10 @@ impl Run {
         }
         self.shapes = std::mem::take(&mut out.shapes);
     }
+    /// Cuts the last frame in triangles, as egui does before it draws.
+    pub fn cut(&mut self) {
+        self.ctx.tessellate(std::mem::take(&mut self.shapes), 1.0);
+    }
     /// The last frame, as egui's renderer takes it: triangles, and every texture since the start.
     pub fn painted(&mut self) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta) {
         (self.ctx.tessellate(std::mem::take(&mut self.shapes), 1.0), self.textures.take().expect("asked for before the first frame"))

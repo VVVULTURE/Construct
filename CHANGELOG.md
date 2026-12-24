@@ -168,6 +168,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `construct render --named NAME` renders from a named view, `--all-named` a picture of every one into a folder; the Render panel has a button for that.
 * Drawings take views from named views, in the panel of the sheet and with `construct drawing --named NAME`.
 * The parts list can stand on sheets of its own, going on from one to the next, while the views keep their balloons.
+* Forms with thousands of faces: the view keeps up with the pointer.
 * Glass and other clear materials are seen through in the live view, not only in renders.
 * Fixed: the red or green axis was sometimes hidden by the line of the grid in the same place.
 * Large designs: pointing and selecting no longer slow down with the number of triangles (a mesh of a million took 0.2 s for each move of the pointer), thousands of bodies are scrolled and pointed at smoothly, and large meshes take about half the memory.

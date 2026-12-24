@@ -5157,7 +5157,8 @@ impl App {
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (self.draw_key, grid, hover).hash(&mut h);
-        format!("{:?}{:?}", self.sel, self.dialog.as_ref().map(|d| &d.kind)).hash(&mut h);
+        // (a form marks nothing, and may be long)
+        format!("{:?}{:?}", self.sel, self.dialog.as_ref().map(|d| &d.kind).filter(|k| !matches!(k, FeatureKind::Form { .. }))).hash(&mut h);
         self.measuring.on.then(|| format!("{:?}", self.measuring.picks)).hash(&mut h);
         let key = h.finish().max(1);
         if key == self.top_key {
