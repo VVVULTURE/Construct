@@ -18,6 +18,9 @@ use glam::DVec3;
 use nalgebra::{SMatrix, SVector};
 use serde::{Deserialize, Serialize};
 
+mod grid;
+pub use grid::{GridCase, cells_inside, free_motion, grid_case};
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Material {
     /// Young's modulus (MPa).
@@ -352,7 +355,14 @@ fn voxelise(mesh: &TriMesh, h: f64) -> Result<Grid, String> {
     }
     let n = [(size.x / h).ceil().max(1.0) as usize, (size.y / h).ceil().max(1.0) as usize, (size.z / h).ceil().max(1.0) as usize];
     let n = [n[0].min(((size.x / h) + 0.5) as usize).max(1), n[1].min(((size.y / h) + 0.5) as usize).max(1), n[2].min(((size.z / h) + 0.5) as usize).max(1)];
-    let mut g = Grid { origin: lo, h, n, solid: vec![false; n[0] * n[1] * n[2]] };
+    let _ = hx;
+    Ok(Grid { origin: lo, h, n, solid: fill(mesh, lo, h, n) })
+}
+
+/// The cells of a box whose centres are inside a closed mesh.
+fn fill(mesh: &TriMesh, lo: DVec3, h: f64, n: [usize; 3]) -> Vec<bool> {
+    let pos: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
+    let mut solid = vec![false; n[0] * n[1] * n[2]];
     let tris: Vec<[DVec3; 3]> = mesh.indices.chunks_exact(3).map(|t| [pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]]).collect();
     // bin triangles by xy cell for speed
     let mut bins: Vec<Vec<usize>> = vec![Vec::new(); n[0] * n[1]];
@@ -393,15 +403,13 @@ fn voxelise(mesh: &TriMesh, h: f64) -> Result<Grid, String> {
                 for k in 0..n[2] {
                     let z = lo.z + (k as f64 + 0.5) * h;
                     if z > pair[0] && z < pair[1] {
-                        let id = g.idx(i, j, k);
-                        g.solid[id] = true;
+                        solid[(k * n[1] + j) * n[0] + i] = true;
                     }
                 }
             }
         }
     }
-    let _ = hx;
-    Ok(g)
+    solid
 }
 
 fn dist_point_tri(p: DVec3, t: &[DVec3; 3]) -> f64 {

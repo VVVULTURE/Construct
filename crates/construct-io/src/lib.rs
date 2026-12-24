@@ -933,6 +933,31 @@ pub fn topology(scene: &Scene, doc: &Document, study: &construct_model::StressSt
     construct_fea::topology(&tm, &s, t)
 }
 
+/// The studies of one body as load cases of a shape optimisation. What lies in the bodies
+/// `solid` stays, and nothing is left in the bodies `empty`.
+pub fn optimisation(scene: &Scene, doc: &Document, studies: &[construct_model::StressStudy], solid: &[BodyId], empty: &[BodyId]) -> Result<construct_generative::Problem, String> {
+    let mut out: Option<construct_generative::Problem> = None;
+    for st in studies {
+        let (s, part) = fea_setup(scene, doc, st)?;
+        if s.temperature.is_some() {
+            return Err(format!("{}: heat cannot be a load here: leave the temperature out", st.name));
+        }
+        let p = out.get_or_insert_with(|| construct_generative::Problem { part, material: s.material, cell: s.cell, cases: vec![], solid: vec![], empty: vec![] });
+        if st.body != studies[0].body || s.material != p.material || s.cell != p.cell {
+            return Err(format!("{} and {} have to be about the same body, material and cell size to be optimised together", studies[0].name, st.name));
+        }
+        p.cases.push(construct_generative::Case { name: st.name.clone(), weight: 1.0, fixed: s.fixed, sliding: s.sliding, loads: s.loads });
+    }
+    let mut p = out.ok_or("there is no stress study to optimise for")?;
+    for (to, bodies) in [(&mut p.solid, solid), (&mut p.empty, empty)] {
+        for id in bodies {
+            let b = scene.body(*id).ok_or_else(|| format!("body {id} is not in the model"))?;
+            to.push(TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() });
+        }
+    }
+    Ok(p)
+}
+
 /// Runs a stress study on its body as the scene has it.
 pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<construct_fea::Results, String> {
     let (s, tm) = fea_setup(scene, doc, study)?;
