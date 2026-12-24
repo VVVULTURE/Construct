@@ -3,6 +3,7 @@
 use crate::opt;
 use construct_model::Document;
 use construct_model::engine::Scene;
+use construct_model::generative::Verdict;
 
 pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String> {
     if doc.joins.is_empty() {
@@ -63,6 +64,12 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
             if let Some(f) = construct_io::generative::least_safety(s) {
                 println!("  with cells half as large its safety is {f:.2}");
             }
+            match Verdict::new(s.holds, s.finer_holds) {
+                Verdict::CoarseOnly => println!("IT HOLDS WITH COARSE CELLS ONLY: with cells half as large the limits are not met; take a finer detail or ask for more safety"),
+                Verdict::CoarseTried => println!("  it holds with these cells; finer ones would be too many and were not tried"),
+                Verdict::Holds => println!("  it holds with both"),
+                Verdict::No => {}
+            }
             if s.crossings > 0 {
                 println!("  note: its surface goes through itself in {} places; repair the mesh, or take a finer detail", s.crossings);
             }
@@ -111,7 +118,7 @@ fn all(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String> {
         eprintln!();
         match o.worst() {
             _ if !o.failed.is_empty() => println!("{what}: no shape: {}", o.failed),
-            Some((s, m)) => println!("{what}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}, {:.0} s", o.mass, if o.holds { "holds" } else { "LIMITS NOT MET" }, o.seconds),
+            Some((s, m)) => println!("{what}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}, {:.0} s", o.mass, if o.holds { o.verdict().words() } else { "LIMITS NOT MET" }, o.seconds),
             None => println!("{what}: does not carry its loads"),
         }
         out.push(o);

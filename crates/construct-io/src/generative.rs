@@ -260,7 +260,7 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
             o.shape = Some(shape);
             if let Some(s) = smooth {
                 (o.mass, o.volume, o.holds, o.cases) = (s.mass, s.volume, s.holds, figures(&s.checked));
-                o.smooth = Some(Smoothed { fuller: s.fuller, off: s.off, finer: least_safety(&s) });
+                o.smooth = Some(Smoothed { fuller: s.fuller, off: s.off, finer: least_safety(&s), finer_holds: s.finer_holds });
             }
         }
     }
@@ -327,7 +327,7 @@ pub fn outcomes_csv(all: &[JoinOutcome], now: &dyn Fn(&JoinOutcome) -> Option<St
         let stress = o.cases.iter().map(|c| c.stress).collect::<Option<Vec<_>>>().and_then(|v| v.into_iter().reduce(f64::max));
         let some = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.6}"));
         let worst = o.worst();
-        let result = if !o.failed.is_empty() { o.failed.clone() } else if o.holds { "holds".into() } else { "limits not met".into() };
+        let result = if !o.failed.is_empty() { o.failed.clone() } else { o.verdict().words().into() };
         let shape = o.failed.is_empty();
         let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
         let row = [

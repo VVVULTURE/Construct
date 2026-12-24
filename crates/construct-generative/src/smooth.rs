@@ -33,6 +33,8 @@ pub struct Smooth {
     /// cells themselves make; none where that would be too many.
     pub finer: Option<Vec<Checked>>,
     pub holds: bool,
+    /// Whether the finer study keeps the limits as well.
+    pub finer_holds: Option<bool>,
 }
 
 /// Samples for each cell, along an edge.
@@ -242,7 +244,7 @@ pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -
     let new = all.iter().zip(&bodies).filter(|(a, b)| **a && !**b).count() as f64 * (o.cell / 2.0).powi(3);
     let exactly: f64 = j.places.iter().map(|p| if let Spot::Body(m) = &p.spot { construct_mesh::analyse(m, 45.0).volume } else { 0.0 }).sum();
     let volume = exactly + new;
-    Ok(Smooth { off: furthest(&mesh, o, &placed), mesh, fuller, volume, mass: volume * j.material.density / 1000.0, hollows, crossings, checked, finer, holds })
+    Ok(Smooth { off: furthest(&mesh, o, &placed), mesh, fuller, volume, mass: volume * j.material.density / 1000.0, hollows, crossings, checked, finer_holds: finer.as_ref().map(|f| keeps(l, f)), finer, holds })
 }
 
 /// The new part's own field in mm, negative within, without pads and limits.
@@ -836,6 +838,7 @@ mod tests {
         let r = lightest(&q.problem, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         let s = smooth(j, &q, &l, &r.outcome, &AtomicBool::new(false)).unwrap();
         let a = analyse(&s.mesh, 45.0);
+        assert_eq!(s.finer_holds, s.finer.as_ref().map(|f| f.iter().all(|c| c.safety >= 2.0)));
         println!("finer {:?}", s.finer.as_ref().map(|f| f.iter().map(|c| c.stress).collect::<Vec<_>>()));
         println!("cells {:.2} g {:?}\nsmooth {:.2} g {:?} fuller {} off {:.2} mm of {} triangles {} closed {} volume {:.0}", r.mass, r.checked.iter().map(|c| c.stress).collect::<Vec<_>>(), s.mass, s.checked.iter().map(|c| c.stress).collect::<Vec<_>>(), s.fuller, s.off, j.cell, a.triangles, a.watertight(), a.volume);
         assert!(a.watertight() && a.volume > 0.0, "{a:?}");

@@ -1,10 +1,10 @@
 //! Simulation, Join: a part between chosen places, from nothing. Places are picked in the view before
 //! or after the button that adds them.
-use super::light::{Effort, Num, Work, thickness_for, wishes_missing, wishes_ui};
+use super::light::{Effort, Finished, Num, Work, thickness_for, wishes_missing, wishes_ui};
 use super::sim::{NEED, Step, amount_field, mark, material_combo, step, three_fields};
 use super::*;
 use construct_generative::Lightest;
-use construct_model::generative::{JoinAct, JoinClear, JoinLoads, JoinPlace, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Pad};
+use construct_model::generative::{JoinAct, JoinClear, JoinLoads, JoinPlace, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Pad, Verdict};
 use construct_params::Dim;
 
 const EFFORT: Effort = [("Quick", 80), ("Normal", 250), ("Long (lighter, mostly)", 500)];
@@ -429,7 +429,7 @@ impl App {
                 let (p, asked) = (q.problem.clone(), light.clone());
                 Ok((p, asked, Box::new(move |r: &mut Lightest, stop: &std::sync::atomic::AtomicBool| {
                     let Some(s) = construct_io::generative::smooth_if(&j, &q, &light, r, stop)? else {
-                        return Ok((q.new_part(&r.outcome), format!("{} Made smooth it would not keep the limits here.", super::light::STEPS)));
+                        return Ok(Finished { shape: q.new_part(&r.outcome), said: format!("{} Made smooth it would not keep the limits here.", super::light::STEPS), unsure: unsure(None) });
                     };
                     let mut said = format!("The shape is smooth, and the figures are those of a stress study of it with the cells it was found with. Its surface is up to {:.2} mm from theirs.", s.off);
                     if s.fuller > 0.0 {
@@ -439,7 +439,7 @@ impl App {
                         said += &format!(" With cells half as large the safety is {f:.2}: those see higher peaks in corners, and at the steps cells have on a slope. Check the final part again.");
                     }
                     (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked);
-                    Ok((s.mesh, said))
+                    Ok(Finished { shape: s.mesh, said, unsure: unsure(s.finer_holds) })
                 })))
             });
         }
@@ -579,6 +579,16 @@ fn point_ui(ui: &mut egui::Ui, at: &mut JoinPoint, pad: &mut Pad, corner: Option
                 });
             }
         }
+    }
+}
+
+/// What to say of a part that holds in the study it was found with, when a finer one was not made or
+/// does not agree.
+fn unsure(finer: Option<bool>) -> Option<&'static str> {
+    match Verdict::new(true, finer) {
+        Verdict::Holds | Verdict::No => None,
+        Verdict::CoarseOnly => Some("It holds with coarse cells only: not with cells half as large"),
+        Verdict::CoarseTried => Some("It holds with these cells; finer ones were not tried"),
     }
 }
 

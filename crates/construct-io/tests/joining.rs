@@ -270,6 +270,12 @@ fn an_outcome_beats_another_only_if_it_is_nowhere_worse() {
     assert!(!a.beats(&a) && !a.beats(&o(11.0, 2.1, 0.1)) && !a.beats(&o(9.0, 1.0, 1.0)));
     let failed = JoinOutcome { holds: false, ..o(1.0, 9.0, 0.0) };
     assert!(!failed.beats(&a) && !a.beats(&failed));
+    // what holds with coarse cells only beats nothing that holds with finer ones too, however light
+    let with = |o: JoinOutcome, finer_holds| JoinOutcome { smooth: Some(Smoothed { fuller: 0.0, off: 0.0, finer: None, finer_holds }), ..o };
+    let (sure, coarse) = (with(o(11.0, 2.0, 0.1), Some(true)), with(o(10.0, 2.0, 0.1), Some(false)));
+    assert_eq!([sure.verdict(), coarse.verdict(), a.verdict(), failed.verdict()], [Verdict::Holds, Verdict::CoarseOnly, Verdict::CoarseTried, Verdict::No]);
+    assert!(!coarse.beats(&sure) && !a.beats(&sure) && with(coarse.clone(), Some(true)).beats(&sure));
+    assert!(construct_io::generative::outcomes_csv(&[coarse], &|_| None).contains(",holds with coarse cells only,"));
     // the worst of several cases counts
     let mut two = a.clone();
     two.cases.push(CaseFigures { stress: Some(1.0), safety: Some(1.5), movement: Some(0.05), ..Default::default() });

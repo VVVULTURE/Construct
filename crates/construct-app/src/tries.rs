@@ -5,7 +5,7 @@ use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, step};
 use super::*;
 use construct_generative::Progress;
 use construct_io::generative::{made_words, outcome_mesh, outcomes_csv, stamp_now, time_a_step, work_out};
-use construct_model::generative::{JoinOutcome, JoinStudy, Made, Way};
+use construct_model::generative::{JoinOutcome, JoinStudy, Made, Verdict, Way};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,8 @@ pub(super) struct TriesUi {
     /// Seconds a step took, timed for a study, or why that could not be.
     timed: Option<(JoinStudy, Result<f64, String>)>,
     timing: Option<(JoinStudy, Receiver<Result<f64, String>>, Arc<AtomicBool>)>,
+    /// The outcome whose shape is being made to be added.
+    adding: Option<(usize, Receiver<Result<construct_mesh::TriMesh, String>>)>,
     /// Which kept outcomes are up to date, at a state of the design.
     fresh: Option<((u64, String), Vec<bool>)>,
 }
@@ -44,7 +46,7 @@ impl Drop for TriesUi {
 
 impl TriesUi {
     pub fn running(&self) -> bool {
-        self.rx.is_some() || self.timing.is_some() || !self.queue.is_empty()
+        self.rx.is_some() || self.timing.is_some() || self.adding.is_some() || !self.queue.is_empty()
     }
 }
 
@@ -137,6 +139,17 @@ impl App {
         {
             t.timed = Some((of.clone(), r));
             t.timing = None;
+        }
+        let made = t.adding.as_ref().and_then(|a| match a.1.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            r => Some(r.unwrap_or_else(|_| Err("making it failed".into()))),
+        });
+        if let Some(r) = made {
+            t.adding = None;
+            match r {
+                Ok(m) => drop(self.add_shape(&m, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.")),
+                Err(e) => self.error(format!("This shape cannot be added: {e}.")),
+            }
         }
         if let Some(first) = t.queue.front() {
             // in the place of the button, so that it is in view
@@ -307,7 +320,7 @@ impl App {
                     None => format!("{:.2} g", o.mass),
                 };
                 ui.label(words);
-                let (col, said) = if o.holds { (DONE, "holds".to_string()) } else if o.pieces > 1 { (BAD, format!("does not hold: it is in {} pieces", o.pieces)) } else { (BAD, "the limits are not met".into()) };
+                let (col, said) = if o.holds { (if o.verdict() == Verdict::Holds { DONE } else { NEED }, o.verdict().words().to_string()) } else if o.pieces > 1 { (BAD, format!("does not hold: it is in {} pieces", o.pieces)) } else { (BAD, "the limits are not met".into()) };
                 ui.colored_label(col, said);
                 if !fresh.get(i).copied().unwrap_or(false) {
                     ui.colored_label(NEED, "Out of date: the study or the design changed.");
@@ -323,7 +336,8 @@ impl App {
                 } else {
                     ui.label(RichText::new("with the steps of its cells").weak().small());
                 }
-                let r = ui.small_button("Add the shape to the design");
+                let making = t.adding.as_ref().map(|a| a.0);
+                let r = ui.add_enabled(making.is_none(), egui::Button::new(if making == Some(i) { "Making the shape…" } else { "Add the shape to the design" }).small());
                 mark(ui, &format!("try-add-{i}"), &r);
                 if r.clicked() {
                     add = Some(i);
@@ -348,14 +362,15 @@ impl App {
             all.remove(i);
             self.apply(Command::SetOutcomes { outcomes: all });
         } else if let Some(i) = add {
-            let made = match self.scene.clone() {
-                Some(sc) => outcome_mesh(&sc, &self.doc, &all[i]),
-                None => Err("the design has no model yet".into()),
-            };
-            match made {
-                Ok(m) => drop(self.add_shape(&m, "Joining part", vec![], "The new part is in the design as a mesh body. The places it joins stay bodies of their own.")),
-                Err(e) => self.error(format!("This shape cannot be added: {e}.")),
-            }
+            // a quarter of a second for a bracket of 40,000 cells, seconds for a large part
+            let (tx, rx) = channel();
+            let (doc, o, ctx) = (self.doc.clone(), all[i].clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outcome_mesh(&super::sim::fresh_scene(&doc), &doc, &o)));
+                let _ = tx.send(r.unwrap_or_else(|_| Err("making it failed".into())));
+                ctx.request_repaint();
+            });
+            t.adding = Some((i, rx));
         }
     }
 
@@ -363,7 +378,7 @@ impl App {
         let t = &self.sim.tries;
         println!("sim tries: {} queued, timed {:?}", t.queue.len(), t.timed.as_ref().map(|t| &t.1));
         for (i, o) in self.doc.outcomes.iter().enumerate() {
-            println!("sim outcome: {} {} {:.2} g holds {} {:?} failed {:?} fresh {:?}", o.study, short(&o.material, &o.wishes.made, &o.wishes.member), o.mass, o.holds, o.worst(), o.failed, t.fresh.as_ref().and_then(|f| f.1.get(i)));
+            println!("sim outcome: {} {} {:.2} g holds {} {:?} failed {:?} fresh {:?}", o.study, short(&o.material, &o.wishes.made, &o.wishes.member), o.mass, o.verdict().words(), o.worst(), o.failed, t.fresh.as_ref().and_then(|f| f.1.get(i)));
         }
     }
 }

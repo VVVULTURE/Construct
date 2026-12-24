@@ -404,6 +404,40 @@ pub struct Smoothed {
     /// The least safety by a study with cells half as large.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finer: Option<f64>,
+    /// Whether that study keeps all that was asked for as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finer_holds: Option<bool>,
+}
+
+/// How far it can be said that an outcome holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Verdict {
+    No,
+    /// With the cells it was found with, but not with cells half as large.
+    CoarseOnly,
+    /// With the cells it was found with; finer ones were not tried.
+    CoarseTried,
+    Holds,
+}
+
+impl Verdict {
+    pub fn new(holds: bool, finer: Option<bool>) -> Verdict {
+        match (holds, finer) {
+            (false, _) => Verdict::No,
+            (true, Some(false)) => Verdict::CoarseOnly,
+            (true, None) => Verdict::CoarseTried,
+            (true, Some(true)) => Verdict::Holds,
+        }
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Verdict::No => "limits not met",
+            Verdict::CoarseOnly => "holds with coarse cells only",
+            Verdict::CoarseTried => "holds with coarse cells, finer ones not tried",
+            Verdict::Holds => "holds",
+        }
+    }
 }
 
 /// One answer to a study, kept with the design.
@@ -444,16 +478,21 @@ pub struct JoinOutcome {
 }
 
 impl JoinOutcome {
+    pub fn verdict(&self) -> Verdict {
+        Verdict::new(self.holds, self.smooth.as_ref().and_then(|s| s.finer_holds))
+    }
+
     /// The least safety and the largest movement over all cases.
     pub fn worst(&self) -> Option<(f64, f64)> {
         let v = self.cases.iter().map(|c| c.safety.zip(c.movement)).collect::<Option<Vec<_>>>()?;
         v.into_iter().reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
-    /// Whether this one is as good as another in weight, safety and movement, and better in one.
+    /// Whether this one is as good as another in weight, safety and movement, and better in one. One that
+    /// holds less surely beats none.
     pub fn beats(&self, other: &JoinOutcome) -> bool {
         let (Some(a), Some(b)) = (self.worst(), other.worst()) else { return false };
-        let good = self.holds && other.holds && self.mass <= other.mass && a.0 >= b.0 && a.1 <= b.1;
+        let good = self.holds && other.holds && self.verdict() >= other.verdict() && self.mass <= other.mass && a.0 >= b.0 && a.1 <= b.1;
         good && (self.mass < other.mass || a.0 > b.0 || a.1 < b.1)
     }
 }

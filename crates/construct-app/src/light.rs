@@ -215,8 +215,15 @@ pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &
 }
 
 /// Makes the shape to add of what was found, and may put its own figures in the place of those of the
-/// cells. Beside it what to say about the check.
-pub(super) type Finish = Box<dyn FnOnce(&mut Lightest, &AtomicBool) -> Result<(TriMesh, String), String>>;
+/// cells.
+pub(super) type Finish = Box<dyn FnOnce(&mut Lightest, &AtomicBool) -> Result<Finished, String>>;
+
+/// The shape, how it was checked, and what to say in the place of "it holds" when that is less sure.
+pub(super) struct Finished {
+    pub shape: TriMesh,
+    pub said: String,
+    pub unsure: Option<&'static str>,
+}
 
 /// What was said of a shape that has the steps of its cells.
 pub(super) const STEPS: &str = "Checked by a stress study of this shape with the same cells. It still has their steps: smooth it, model over it, and check the final part again with a finer detail.";
@@ -228,6 +235,7 @@ pub(super) struct Found {
     pub shape: TriMesh,
     /// How the shape was checked.
     pub said: String,
+    pub unsure: Option<&'static str>,
 }
 
 /// A run in the background, of a study `Q`, and its answer.
@@ -277,8 +285,8 @@ fn start(doc: Document, ctx: egui::Context, work: impl FnOnce(&Scene, &Document)
                 ctx.request_repaint();
                 true
             })?;
-            let (shape, said) = shape(&mut light, &halt)?;
-            Ok(Found { light, asked, shape, said })
+            let Finished { shape, said, unsure } = shape(&mut light, &halt)?;
+            Ok(Found { light, asked, shape, said, unsure })
         }));
         let _ = tx.send(r.unwrap_or_else(|_| Err("the calculation failed; try another detail or thickness".into())));
         ctx.request_repaint();
@@ -360,7 +368,10 @@ impl<Q: Clone + PartialEq> Work<Q> {
             ui.colored_label(NEED, "Out of date: the study, the wishes or the design changed. Run it again.");
         }
         let r = &f.light;
-        let (col, text) = verdict(r);
+        let (col, text) = match f.unsure {
+            Some(t) if r.holds => (NEED, t),
+            _ => verdict(r),
+        };
         ui.colored_label(col, RichText::new(text).strong().size(15.0));
         for a in advice(r, &f.asked) {
             ui.colored_label(NEED, a);
@@ -556,7 +567,7 @@ impl App {
                         }
                     }
                 }
-                Ok((p, w.light, Box::new(|r: &mut Lightest, _: &AtomicBool| Ok((r.outcome.shape(), STEPS.into())))))
+                Ok((p, w.light, Box::new(|r: &mut Lightest, _: &AtomicBool| Ok(Finished { shape: r.outcome.shape(), said: STEPS.into(), unsure: None }))))
             });
         }
         if l.work.take() {
