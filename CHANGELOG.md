@@ -296,6 +296,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: Delete Face on the round of a half circle, such as the end of a slot, gave a damaged body.
 * Fixed: Press Pull on a part that had a ring-shaped round anywhere (such as at the foot of a boss) could give a damaged body with a wrong volume, without saying so.
 * Studies draw the part as it moves, at its true size or enlarged, and the shape it buckles in; they say how far they are, and stop within about a second.
+* 3D Print: supports as **trees**, which join on the way down and go round the part to the bed. On a ball on a stem they take less than half the material.
+* Fixed: supports were left out, or came out as dots, under slopes between the angle set (50° from upright) and about 71°. Such parts get more support now than before.
+* The printer's program says what each line is (`;TYPE:`), for previews in other programs.
 * File > Version history: **Release** a version under a revision (A, B …), with what changed and who approved it. A drawing takes its revision table from the releases.
 * Parts List: **Number the parts**, with equal parts sharing a number and those there are kept.
 * Fixed: some hollow parts, such as a closed shell with a cut-off cone in it, counted the hollow as material: volume and weight came out far too high.

@@ -20,6 +20,7 @@ pub mod even;
 pub mod mill;
 mod steep;
 mod thin;
+mod tree;
 pub use thin::LeftOut;
 pub mod turn;
 pub mod resin;
@@ -43,6 +44,10 @@ pub struct Settings {
     /// 0..=1
     pub infill_density: f64,
     pub supports: bool,
+    /// Supports as trees, which stand on fewer places and take less material, in place of lines
+    /// straight down.
+    #[serde(default)]
+    pub support_trees: bool,
     /// Overhangs steeper than this from vertical get support (degrees).
     pub support_angle: f64,
     /// Horizontal gap between support and part (mm).
@@ -129,6 +134,7 @@ impl Default for Settings {
             bottom_layers: 3,
             infill_density: 0.2,
             supports: false,
+            support_trees: false,
             support_angle: 50.0,
             support_gap: 0.6,
             support_spacing: 2.0,
@@ -159,6 +165,20 @@ pub enum PathKind {
     SolidInfill,
     Infill,
     Support,
+}
+
+impl PathKind {
+    /// The word for it in the G-code, as Cura writes it: other programs colour their previews by
+    /// it.
+    fn word(self) -> &'static str {
+        match self {
+            PathKind::ExternalPerimeter => "WALL-OUTER",
+            PathKind::Perimeter => "WALL-INNER",
+            PathKind::SolidInfill => "SKIN",
+            PathKind::Infill => "FILL",
+            PathKind::Support => "SUPPORT",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -780,10 +800,15 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
     // the support layers that carry the part directly, hatched densely so the surface above
     // them comes out smoother
     let mut interface: Vec<Bits> = vec![vec![0u64; words]; n];
+    let mut trees: Vec<Vec<tree::Branch>> = vec![vec![]; n];
+    let mut kept_out: Vec<Bits> = vec![];
     if s.supports {
         let mut carry = vec![0u64; words];
-        // distance from the part, outside it, per layer
-        let outside = par_map(n.saturating_sub(1), |i| distance_inside(&g, &masks[i], false));
+        let mut needed: Vec<Bits> = if s.support_trees { vec![vec![0u64; words]; n] } else { vec![] };
+        // distance from the part, outside it, for some layers at a time: all would not fit in
+        // memory for a large part
+        const AT_ONCE: usize = 16;
+        let mut outside: Vec<Vec<f64>> = vec![];
         // Where each box applies. `g.centre` is already in bed coordinates (the grid origin comes
         // from the part after it was moved onto the bed), and a box is given in model
         // coordinates, so the shift has to come off before comparing.
@@ -805,9 +830,29 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
         let enforcers: Vec<Bits> = par_map(n, |li| blocked_at(zs[li].0, &s.enforcers));
         // how many layers down each column is from the part over it, 1 being right under it
         let mut under = vec![0usize; g.nx * g.ny];
+        let mut waiting = vec![0u64; words];
         for i in (0..n.saturating_sub(1)).rev() {
-            let d_out = &outside[i];
+            if i % AT_ONCE == AT_ONCE - 1 || outside.is_empty() {
+                let from = i - i % AT_ONCE;
+                outside = par_map(i + 1 - from, |k| distance_inside(&g, &masks[from + k], false));
+            }
+            let d_out = &outside[i % AT_ONCE];
             let reach = zs[i + 1].1 * s.support_angle.to_radians().tan();
+            // under a slope the part is closer than the gap at first: there the gap gives way for
+            // as many layers as the slope takes to get past it, or nothing would carry it
+            let slope = s.support_z_gap + (s.support_gap / reach.max(1e-9)).ceil().min(1e6) as usize;
+            let close = (0.5 * w + 0.5 * g.cell).min(s.support_gap);
+            // what sticks out too far over this layer, and with it the rest of the step it is the
+            // edge of
+            let mut steep = vec![0u64; words];
+            let mut any = false;
+            for c in 0..g.nx * g.ny {
+                if bit(&masks[i + 1], c) && !bit(&masks[i], c) && !bit(&blockers[i], c) && (d_out[c] + 0.5 * g.cell > reach || bit(&enforcers[i + 1], c)) {
+                    set(&mut steep, c);
+                    any = true;
+                }
+            }
+            let to_steep = any.then(|| distance_inside(&g, &steep, false));
             let mut sup = vec![0u64; words];
             let mut itfc = vec![0u64; words];
             // what the column below wants, whether or not this layer may hold support: a z gap
@@ -816,20 +861,38 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
             for c in 0..g.nx * g.ny {
                 let above = bit(&masks[i + 1], c);
                 under[c] = if above { 1 } else { under[c] + 1 };
-                // a blocker wins over an enforcer, so it is tested first and simply removes the cell
+                // a blocker wins over an enforcer
                 let blocked = bit(&blockers[i], c);
-                let enforced = bit(&enforcers[i + 1], c) && !blocked;
-                let needs = above && !bit(&masks[i], c) && (d_out[c] > reach || enforced);
-                if (needs || bit(&carry, c)) && !bit(&masks[i], c) && d_out[c] > s.support_gap && !blocked {
+                let open = !bit(&masks[i], c);
+                let needs = above && open && to_steep.as_ref().is_some_and(|d| d[c] <= reach);
+                let lately = under[c] <= slope;
+                let room = d_out[c] > s.support_gap || (lately && d_out[c] > close);
+                if s.support_trees {
+                    // a tip goes where there is room a little further down
+                    if needs && !blocked {
+                        set(&mut waiting, c);
+                    } else if !open || blocked || !lately {
+                        clear(&mut waiting, c);
+                    }
+                    if bit(&waiting, c) && d_out[c] > s.support_gap {
+                        clear(&mut waiting, c);
+                        set(&mut needed[i + under[c] - 1], c);
+                    }
+                }
+                if (needs || bit(&carry, c)) && open && (room || lately) && !blocked {
                     set(&mut want, c);
+                    if !room {
+                        continue;
+                    }
                     if under[c] > s.support_z_gap {
                         set(&mut sup, c);
                         if under[c] <= s.support_z_gap + s.support_interface_layers {
                             set(&mut itfc, c);
                         }
                     }
-                } else if blocked && bit(&carry, c) {
-                    // what is above would stand on nothing
+                } else if open && bit(&carry, c) && (blocked || under[c] == slope + 1) {
+                    // what is above would stand on nothing: on what is kept out, or beside a wall
+                    // that does not go back
                     for j in i + 1..n {
                         if bit(&masks[j], c) {
                             break;
@@ -855,6 +918,11 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
                     }
                 }
             }
+        }
+        if s.support_trees {
+            let ground = tree::Ground { g: &g, zs: &zs, part: &masks, kept_out: &blockers, needs: &needed };
+            trees = tree::grow(&ground, s);
+            kept_out = blockers;
         }
     }
     // layers are independent now: share them out over the CPU's threads
@@ -942,9 +1010,13 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
                     clear(&mut plain, c);
                 }
             }
-            for mut p in hatch(&g, &plain, s.support_spacing, true, 0.0) {
-                p.kind = PathKind::Support;
-                paths.push(p);
+            if s.support_trees {
+                paths.extend(tree::draw(&g, li, &trees[li], &masks, &kept_out[li], s));
+            } else {
+                for mut p in hatch(&g, &plain, s.support_spacing, true, 0.0) {
+                    p.kind = PathKind::Support;
+                    paths.push(p);
+                }
             }
             if s.support_interface_layers > 0 {
                 for mut p in hatch(&g, &interface[li], dense, true, 0.0) {
@@ -987,8 +1059,13 @@ pub fn gcode(sl: &Sliced) -> (String, Stats) {
             o += "M106 S255 ; fan on\n";
         }
         let speed = if i == 0 { s.first_layer_speed } else { s.print_speed };
+        let mut kind = None;
         for p in &l.paths {
             let Some(&first) = p.pts.first() else { continue };
+            if kind != Some(p.kind) {
+                kind = Some(p.kind);
+                let _ = writeln!(o, ";TYPE:{}", p.kind.word());
+            }
             let travel = (first - at).length();
             if travel > 1e-6 {
                 if travel > 2.0 && !retracted && s.retract_length > 0.0 {

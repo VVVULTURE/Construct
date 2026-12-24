@@ -140,7 +140,16 @@ impl App {
         marks.push(("print-supports".to_string(), r.rect));
         if ps.supports {
             ui.indent("supports", |ui| {
-                ui.add(egui::Slider::new(&mut ps.support_spacing, 0.5..=6.0).text("line spacing mm"));
+                ui.horizontal(|ui| {
+                    for (trees, key, label, tip) in [(false, "lines", "Lines", "straight down from all that hangs over"), (true, "trees", "Trees", "thin tips that join into branches and go round the part to the bed: less material and fewer marks")] {
+                        let r = ui.selectable_label(ps.support_trees == trees, label).on_hover_text(tip);
+                        marks.push((format!("supports-{key}"), r.rect));
+                        if r.clicked() {
+                            ps.support_trees = trees;
+                        }
+                    }
+                });
+                ui.add(egui::Slider::new(&mut ps.support_spacing, 0.5..=6.0).text(if ps.support_trees { "tip spacing mm" } else { "line spacing mm" }));
                 ui.add(egui::Slider::new(&mut ps.support_z_gap, 0..=3).text("empty layers to the part")).on_hover_text("a gap makes the support easier to break off, and the side over it rougher");
                 ui.add(egui::Slider::new(&mut ps.support_interface_layers, 0..=6).text("dense layers on top")).on_hover_text("closer lines right under the part, for a smoother side");
                 if ps.support_interface_layers > 0 {

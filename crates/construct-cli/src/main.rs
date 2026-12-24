@@ -37,7 +37,7 @@ USAGE:
       sends a sliced program to a printer on your network; its API key, if it wants one, comes from the
       environment variable CONSTRUCT_PRINTER_KEY; --start prints it right away
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
-                  [--supports [--support-spacing MM] [--support-interface LAYERS] [--support-interface-spacing MM]
+                  [--supports [--support-trees] [--support-spacing MM] [--support-interface LAYERS] [--support-interface-spacing MM]
                   [--support-gap LAYERS]] [--no-support-in X,Y,Z,X,Y,Z]... [--support-in X,Y,Z,X,Y,Z]...
                   [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto]
                   [--arrange [--copies N] [--gap MM]] [--force]   --arrange lays the bodies out on the bed
@@ -1777,7 +1777,8 @@ fn main() -> ExitCode {
                 let (w, h) = b.split_once('x').ok_or("--bed is like 220x220")?;
                 s.bed = [w.parse().map_err(|_| "bad --bed")?, h.parse().map_err(|_| "bad --bed")?];
             }
-            s.supports = args.iter().any(|a| a == "--supports");
+            s.support_trees = args.iter().any(|a| a == "--support-trees");
+            s.supports = s.support_trees || args.iter().any(|a| a == "--supports");
             let boxes = |flag: &str| -> Result<Vec<construct_slice::SupportBox>, String> {
                 let mut out = Vec::new();
                 for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == flag) {
