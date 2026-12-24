@@ -1,7 +1,7 @@
 //! A static study with elements that follow the surface: the supports and loads of a [`Study`], put on
 //! the real faces of the part.
 
-use super::fill::{Sharp, Surface, filled};
+use super::fill::{Filled, Surface};
 use super::tet::{pull_in, solve_warm};
 use super::*;
 
@@ -17,9 +17,17 @@ pub struct SurfaceResults {
     /// The fewest elements there are through a wall, where fewer than three are, and how much of the
     /// outside is so thin (0 to 1).
     pub thin: Option<(usize, f64)>,
+    /// How long its elements are, about (mm), and whether some were made smaller where the stress was in doubt.
+    pub size: f64,
+    pub finer: bool,
+    /// Why the highest stress can be far off, in a few words to stand beside it.
+    pub doubt: Option<String>,
     /// What to know before the figures are relied on.
     pub notes: Vec<String>,
 }
+
+/// How a refusal ends that smaller elements would settle.
+const SMALLER: &str = "take a smaller size";
 
 /// More of the volume than this may not be missing (%), and from this on it is told.
 const MISSED: f64 = 5.0;
@@ -27,15 +35,16 @@ const TOLD: f64 = 1.0;
 
 /// A study put on its elements, ready to be worked out.
 pub(crate) struct Ready {
-    pub mesh: TetMesh,
-    /// Places where a sharp edge stayed blunt.
-    left: usize,
+    pub fill: Filled,
     /// How much of the part's volume the elements miss (%).
     missed: f64,
     /// Where a hole is missing in them, and how much of its surface.
     hole: Option<Missed>,
-    /// The same for a small piece of a thin wall.
-    wall: Option<Missed>,
+    /// The same for small pieces of thin walls: the largest, and all of them added up.
+    wall: Option<(Missed, f64)>,
+    /// Whether a side of an element runs through the part's inside, where a bit of a thin wall is missing: smaller
+    /// elements beside it would take that for a crack.
+    notched: bool,
     /// Node, direction and how far it is moved.
     pub given: Vec<(u32, usize, f64)>,
     pub force: Vec<DVec3>,
@@ -45,6 +54,10 @@ pub(crate) struct Ready {
 
 /// Fills the part with elements about `study.cell` long and puts supports and loads on their nodes.
 pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
+    ready_on(part, study, None)
+}
+
+fn ready_on(part: &TriMesh, study: &Study, made: Option<Filled>) -> Result<Ready, String> {
     let m = &study.material;
     if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
         return Err("the material needs E > 0 and -1 < ν < 0.5".into());
@@ -58,17 +71,25 @@ pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
     if size > 0.0 && 7.0 * real / size.powi(3) > 2.5e6 {
         return Err(format!("this takes about {:.0} million nodes, 2.5 are the most: take a larger size", 7e-6 * real / size.powi(3)));
     }
-    let (mesh, left) = filled(part, size)?;
+    let fill = match made { Some(f) => f, None => Filled::new(part, size)? };
+    let mesh = &fill.mesh;
     // what is thinner than the elements can be missed without a trace
     let missed = 100.0 * (1.0 - mesh.volume() / real);
     if missed.abs() > MISSED {
         return Err(format!("elements of {size} mm {} {:.0} % of the part's volume: take a smaller size", if missed > 0.0 { "miss" } else { "add" }, missed.abs()));
     }
-    let (hole, wall) = overlooked(part, &mesh, size);
+    let (hole, wall) = overlooked(part, mesh, size);
     // a small piece less makes the part a few per cent softer; more can leave nothing of the wall
-    if let Some((at, area)) = wall.filter(|w| w.1 > 0.25 * size * size) {
+    if let Some(((at, area), _)) = wall.filter(|w| w.0.1 > 0.25 * size * size) {
         return Err(format!("elements of {size} mm leave out a thin wall near ({:.1}, {:.1}, {:.1}), {area:.1} mm² of its surface: take a smaller size", at.x, at.y, at.z));
     }
+    let skin = Surface::new(part, 1.5 * size);
+    let notched = mesh.sides.iter().any(|s| {
+        let p = s.map(|n| mesh.nodes[n as usize]);
+        let mid = (p[3] + p[4] + p[5]) * (4.0 / 9.0) - (p[0] + p[1] + p[2]) / 9.0;
+        let way = |a: DVec3, b: DVec3, c: DVec3| (b - a).cross(c - a).normalize_or_zero();
+        skin.nearest_of(mid).is_none_or(|(q, t)| { let t = skin.tris[t]; q.distance(mid) > NOTCH * size && way(t[0], t[1], t[2]).dot(way(p[0], p[1], p[2])) < 0.5 })
+    });
     // to a face a node belongs that lies on it, edges and all
     let near = 0.02 * size;
     let on = |patch: &Patch| { let s = Surface::of(patch.clone(), size); move |p: DVec3| s.nearest_of(p).is_some_and(|q| q.0.distance(p) < near) };
@@ -109,8 +130,12 @@ pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
         return Err(format!("the supports still let the whole part {free}, so there is no single answer; hold it in those directions as well"));
     }
     // each body of its own has to be held: together they may seem to be
-    let body = bodies(&mesh);
+    let body = bodies(mesh);
     let many = body.iter().filter(|b| **b != u32::MAX).max().map_or(0, |b| b + 1);
+    let apart = solids(part);
+    if (many as usize) < apart {
+        return Err(format!("elements of {size} mm join bodies of the part that lie apart, or leave one out: {many} where there are {apart}: {SMALLER}"));
+    }
     let whole = super::fill::by_sides(&mesh.tets.iter().map(|t| [t[0], t[1], t[2], t[3]]).collect::<Vec<_>>()).iter().max().map_or(0, |p| p + 1);
     if whole > many {
         return Err(format!("elements of {size} mm leave {whole} pieces that hang together by an edge or a corner alone, where a wall or a gap of the part is narrower than they are: take a smaller size"));
@@ -131,23 +156,30 @@ pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
                     return Err("a gravity acceleration must be a finite number".into());
                 }
                 let q = *acceleration * (m.density * 1e-9);
-                pull_in(&mesh, |_| q)
+                pull_in(mesh, |_| q)
             }
             Load::Pressure { patch, pressure } => {
-                let own = Loaded::new(&mesh, &whole, patch, near)?;
+                let own = Loaded::new(mesh, &whole, patch, near)?;
                 let p = *pressure;
-                own.push(&mesh, |_, out| -out * p)
+                let mut of = (DVec3::ZERO, DVec3::ZERO, 0.0);
+                for t in patch {
+                    let n = (t[1] - t[0]).cross(t[2] - t[0]) / 2.0;
+                    of = (of.0 - n * p, of.1 - ((t[0] + t[1] + t[2]) / 3.0).cross(n * p), of.2 + n.length() * p.abs());
+                }
+                own.righted(mesh, own.push(mesh, |_, out| -out * p), of.0, of.1, of.2)
             }
             Load::Force { patch, force } => {
-                let own = Loaded::new(&mesh, &whole, patch, near)?;
+                let own = Loaded::new(mesh, &whole, patch, near)?;
                 let q = *force / own.area;
-                own.push(&mesh, |_, _| q)
+                let area = |t: &[DVec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length() / 2.0;
+                let mid = patch.iter().map(|t| (t[0] + t[1] + t[2]) / 3.0 * area(t)).sum::<DVec3>() / patch.iter().map(area).sum::<f64>();
+                own.righted(mesh, own.push(mesh, |_, _| q), *force, mid.cross(*force), force.length())
             }
-            Load::Remote { patch, force, at } => Loaded::new(&mesh, &whole, patch, near)?.spread(&mesh, *force, Some(*at), DVec3::ZERO)?,
-            Load::Moment { patch, moment } => Loaded::new(&mesh, &whole, patch, near)?.spread(&mesh, DVec3::ZERO, None, *moment)?,
+            Load::Remote { patch, force, at } => Loaded::new(mesh, &whole, patch, near)?.spread(mesh, *force, Some(*at), DVec3::ZERO)?,
+            Load::Moment { patch, moment } => Loaded::new(mesh, &whole, patch, near)?.spread(mesh, DVec3::ZERO, None, *moment)?,
             Load::Within { body, force, at, moment } => {
                 let places: std::cell::RefCell<Vec<DVec3>> = Default::default();
-                let first = pull_in(&mesh, |p| { places.borrow_mut().push(p); DVec3::ZERO });
+                let first = pull_in(mesh, |p| { places.borrow_mut().push(p); DVec3::ZERO });
                 drop(first);
                 let inside = within(body, &places.into_inner());
                 if !inside.contains(&true) {
@@ -156,7 +188,7 @@ pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
                 // the same places come in the same order again
                 let count = std::cell::Cell::new(0);
                 let mine = |v: DVec3| { let i = count.get(); count.set(i + 1); if inside[i] { v } else { DVec3::ZERO } };
-                let sum = |f: &dyn Fn(DVec3) -> DVec3| { count.set(0); pull_in(&mesh, |p| mine(f(p))) };
+                let sum = |f: &dyn Fn(DVec3) -> DVec3| { count.set(0); pull_in(mesh, |p| mine(f(p))) };
                 let even = Even::of(&|f| sum(f).into_iter().sum())?;
                 let (q, w) = even.by(*force, Some(*at), *moment)?;
                 sum(&|p| q + w.cross(p - even.mid))
@@ -172,14 +204,117 @@ pub(crate) fn ready(part: &TriMesh, study: &Study) -> Result<Ready, String> {
         Some(TemperatureField::Uniform(t)) => Some(vec![*t; mesh.nodes.len()]),
         Some(TemperatureField::Nodes { .. }) => return Err("the temperatures of a heat study are on its cells: take cells for this study as well".into()),
     };
-    Ok(Ready { mesh, left, missed, hole, wall, given, force, warm })
+    Ok(Ready { fill, missed, hole, wall, notched, given, force, warm })
 }
 
 /// Works a study out with elements about `study.cell` long.
 pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults, String> {
-    let Ready { mesh, left, missed, hole, wall, given, force, warm } = ready(part, study)?;
+    let r = ready(part, study)?;
+    let at = r.solve(study)?;
+    told(study, r, at)
+}
+
+/// The stress is in doubt from this share of the highest on, so often are elements halved there, and down to this
+/// share of their size.
+const DOUBT: f64 = 0.05;
+const ROUNDS: usize = 3;
+const LEAST: f64 = 0.2;
+/// So deep in the part, by their size, a side of an element that looks another way than the surface is a notch and
+/// no roughness.
+const NOTCH: f64 = 0.05;
+
+/// The same, then with smaller elements where the stress is in doubt, and there only. Where walls are thinner than
+/// the elements, smaller ones are taken from the start.
+pub fn solve_finer(part: &TriMesh, study: &Study) -> Result<SurfaceResults, String> {
+    let mut study = study.clone();
+    let asked = study.cell;
+    let mut r = ready(part, &study);
+    let good = |r: &Result<Ready, String>| r.as_ref().is_ok_and(|r| !r.notched);
+    for k in 1..=3 {
+        if good(&r) || r.as_ref().is_err_and(|e| !e.ends_with(SMALLER)) {
+            break;
+        }
+        let next = Study { cell: asked / 1.5f64.powi(k), ..study.clone() };
+        let made = ready(part, &next);
+        if good(&made) || made.is_ok() && r.is_err() {
+            (r, study) = (made, next);
+        } else if made.is_err_and(|e| !e.ends_with(SMALLER)) {
+            // (what was wrong at first is said, not that so many small ones are too many)
+            break;
+        }
+    }
+    let mut r = r?;
+    let mut at = r.solve(&study)?;
+    let mut finer = false;
+    let mut high = vec![];
+    // (beside a notch smaller elements would find the stress of a crack)
+    for _ in 0..if r.notched { 0 } else { ROUNDS } {
+        let (split, top) = r.in_doubt(&at, study.cell);
+        high.push(top);
+        if split.is_empty() || !at.converged || r.fill.mesh.nodes.len() > 1_500_000 {
+            break;
+        }
+        r = ready_on(part, &study, Some(r.fill.finer(&split)))?;
+        at = r.solve(&study)?;
+        finer = true;
+    }
+    if finer {
+        high.push(r.in_doubt(&at, study.cell).1);
+    }
+    let mut r = told(&study, r, at)?;
+    r.finer = finer;
+    if let [.., (a, _), (b, p)] = high[..] && finer && b > 1.1 * a {
+        r.notes.insert(0, format!("the highest stress near ({:.1}, {:.1}, {:.1}) still rose by {:.0} % when the elements there were made smaller, so it is not settled: take a smaller size", p.x, p.y, p.z, 100.0 * (b / a - 1.0)));
+        r.doubt.get_or_insert_with(|| "can be far off: it is not settled".into());
+    }
+    if study.cell < asked {
+        r.notes.insert(0, format!("elements of {:.2} mm were taken, as those of {asked:.2} mm are too large for the thinnest walls or gaps", study.cell));
+    }
+    Ok(r)
+}
+
+impl Ready {
+    fn solve(&self, study: &Study) -> Result<TetResults, String> {
+        solve_warm(&self.fill.mesh, &study.material, &self.given, &self.force, self.warm.as_deref(), study.tolerance, study.max_iterations)
+    }
+
+    /// The elements whose stress is in doubt by more than a share of the highest, and that with its place. Where stress has no
+    /// bounds, at sharp inner corners and round what is held, smaller elements would settle nothing: those are left.
+    fn in_doubt(&self, at: &TetResults, size: f64) -> (Vec<usize>, (f64, DVec3)) {
+        use rayon::prelude::*;
+        let m = &self.fill.mesh;
+        let mut held = vec![false; m.nodes.len()];
+        self.given.iter().for_each(|g| held[g.0 as usize] = true);
+        // the outline of what is held
+        let mut round: std::collections::HashMap<[i64; 3], Vec<DVec3>> = Default::default();
+        let cell = |p: DVec3| (p / size).floor().to_array().map(|v| v as i64);
+        for s in m.sides.iter().filter(|s| !s.iter().all(|n| held[*n as usize])) {
+            s.iter().filter(|n| held[**n as usize]).for_each(|n| { let p = m.nodes[*n as usize]; round.entry(cell(p)).or_default().push(p) });
+        }
+        let close = |p: DVec3| {
+            let c = cell(p);
+            self.fill.sharp.within(p, size) || (0..27).any(|k| round.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1]).is_some_and(|v| v.iter().any(|q| q.distance(p) < size)))
+        };
+        let near: Vec<bool> = m.nodes.par_iter().map(|p| close(*p)).collect();
+        let top = (0..m.nodes.len()).filter(|n| !near[*n]).map(|n| (at.von_mises[n], m.nodes[n])).fold((0.0, DVec3::ZERO), |a, b| if b.0 > a.0 { b } else { a });
+        let high = top.0;
+        let split = (0..m.tets.len())
+            .into_par_iter()
+            .filter(|t| {
+                let t4 = &m.tets[*t][..4];
+                let long = (0..6).map(|k| { let [a, b] = super::tet::MIDDLE[k]; m.nodes[t4[a] as usize].distance(m.nodes[t4[b] as usize]) }).fold(0.0, f64::max);
+                at.doubt[*t] > DOUBT * high && long > 2.0 * LEAST * size && !t4.iter().any(|n| near[*n as usize] || self.fill.sharp.fine_enough(m.nodes[*n as usize], long))
+            })
+            .collect();
+        (split, top)
+    }
+}
+
+/// What a study found, with what to know of it.
+fn told(study: &Study, r: Ready, at: TetResults) -> Result<SurfaceResults, String> {
+    let Ready { fill, missed, hole, wall, .. } = r;
+    let Filled { mesh, left, sharp, .. } = fill;
     let (m, size) = (&study.material, study.cell);
-    let at = solve_warm(&mesh, m, &given, &force, warm.as_deref(), study.tolerance, study.max_iterations)?;
     let max_von_mises = at.von_mises.iter().copied().fold(0.0, f64::max);
     let thin = thin(&mesh);
     let mut notes = vec![];
@@ -190,14 +325,14 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
         notes.push(format!("a wall has only {least} element{} through it, on {:.0} % of the outside: the stress there can be far off; take a smaller size", if least == 1 { "" } else { "s" }, (100.0 * share).max(1.0)));
     }
     let top = (0..mesh.nodes.len()).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b])).map(|n| mesh.nodes[n]);
-    if let Some(p) = top.filter(|p| Sharp::of(part, 3.0 * size).within(*p, 0.75 * size)) {
+    if let Some(p) = top.filter(|p| sharp.within(*p, 0.75 * size)) {
         notes.push(format!("the highest stress is in a sharp inner corner, at ({:.1}, {:.1}, {:.1}): there it rises with every smaller size and has no true value; give the corner its real radius to judge it", p.x, p.y, p.z));
     }
     if missed.abs() > TOLD {
         notes.push(format!("the elements have {:.1} % {} volume than the part; a smaller size follows it better", missed.abs(), if missed > 0.0 { "less" } else { "more" }));
     }
-    if let Some((at, area)) = wall {
-        notes.push(format!("a piece of a thin wall is missing in the elements near ({:.1}, {:.1}, {:.1}), {area:.1} mm² of its surface: the part is stiffer than this, and the stress there can be far off; take a smaller size", at.x, at.y, at.z));
+    if let Some(((at, _), area)) = wall {
+        notes.push(format!("a piece of a thin wall is missing in the elements near ({:.1}, {:.1}, {:.1}), {area:.1} mm² of the surface in all: the part is stiffer than this, and the stress there can be far off; take a smaller size", at.x, at.y, at.z));
     }
     if let Some((at, area)) = hole {
         notes.push(format!("something smaller than the elements, such as a hole or a slot, is missing in them near ({:.1}, {:.1}, {:.1}), {area:.1} mm² of it: take a smaller size if it matters", at.x, at.y, at.z));
@@ -206,6 +341,9 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
         notes.push(format!("at {left} places a sharp edge of the part is blunt in the elements; a smaller size follows it"));
     }
     Ok(SurfaceResults {
+        size,
+        finer: false,
+        doubt: thin.map(|(least, _)| format!("can be far off: a wall is only {least} element{} thick", if least == 1 { "" } else { "s" })),
         max_displacement: at.displacement.iter().map(|u| u.length()).fold(0.0, f64::max),
         max_von_mises,
         safety_factor: m.yield_strength / max_von_mises,
@@ -221,8 +359,8 @@ pub fn solve_on_surface(part: &TriMesh, study: &Study) -> Result<SurfaceResults,
 type Missed = (DVec3, f64);
 
 /// Where most of the part's own surface has no outside of an element beside it that looks the same way: there a
-/// small hole or slot was filled in (the first), or a thin wall left out (the second). The volume hardly tells that.
-fn overlooked(part: &TriMesh, m: &TetMesh, size: f64) -> (Option<Missed>, Option<Missed>) {
+/// small hole or slot was filled in (the first), or a thin wall left out (the second, the most in one place and all of them added up). The volume hardly tells that.
+fn overlooked(part: &TriMesh, m: &TetMesh, size: f64) -> (Option<Missed>, Option<(Missed, f64)>) {
     use rayon::prelude::*;
     let sides: Vec<[DVec3; 3]> = m.sides.iter().flat_map(|s| { let p = s.map(|n| m.nodes[n as usize]); [[p[0], p[3], p[5]], [p[3], p[1], p[4]], [p[5], p[4], p[2]], [p[3], p[4], p[5]]] }).collect();
     let skin = Surface::of(sides, 0.6 * size);
@@ -268,7 +406,37 @@ fn overlooked(part: &TriMesh, m: &TetMesh, size: f64) -> (Option<Missed>, Option
         // a place that is missed, not one between them
         mine().map(|m| m.0).min_by(|x, y| x.distance_squared(p / a).total_cmp(&y.distance_squared(p / a))).map(|p| (p, a))
     };
-    (of(true, 0.25), of(false, 0.04))
+    let all: f64 = missed.iter().zip(&there).filter(|m| !m.1).map(|m| m.0.1).sum();
+    (of(true, 0.25), of(false, 0.0).filter(|_| all > 0.04 * size * size).map(|w| (w, all)))
+}
+
+/// How many closed surfaces a part has with material inside, so bodies that lie apart.
+fn solids(part: &TriMesh) -> usize {
+    let m = part.welded(part.slack());
+    let mut to: Vec<u32> = (0..m.positions.len() as u32).collect();
+    let root = |to: &mut Vec<u32>, mut a: u32| {
+        while to[a as usize] != a {
+            to[a as usize] = to[to[a as usize] as usize];
+            a = to[a as usize];
+        }
+        a
+    };
+    let real = |t: &&[u32]| t[0] != t[1] && t[1] != t[2] && t[0] != t[2];
+    for t in m.indices.chunks_exact(3).filter(real) {
+        for k in 1..3 {
+            let (x, y) = (root(&mut to, t[0]), root(&mut to, t[k]));
+            to[x.max(y) as usize] = x.min(y);
+        }
+    }
+    // volume, and how often each edge is run along one way more than the other: a closed one has none left
+    let mut each: std::collections::HashMap<u32, (f64, std::collections::HashMap<(u32, u32), i32>)> = Default::default();
+    for t in m.indices.chunks_exact(3).filter(real) {
+        let e = each.entry(root(&mut to, t[0])).or_default();
+        let p = [0, 1, 2].map(|k| DVec3::from(m.positions[t[k] as usize].map(f64::from)));
+        e.0 += p[0].dot(p[1].cross(p[2])) / 6.0;
+        (0..3).for_each(|k| { let (a, b) = (t[k], t[(k + 1) % 3]); *e.1.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 } });
+    }
+    each.values().filter(|e| e.0 > 0.0 && e.1.values().all(|n| *n == 0)).count()
 }
 
 /// Which body each node belongs to, by what hangs together through elements.
@@ -355,6 +523,16 @@ impl Loaded {
         push_on(m, &self.sides, q)
     }
 
+    /// Where an edge stayed blunt the elements have a little less of the face on one side: this puts right what that
+    /// takes from the force and its moment about the origin. `most` is the whole load, to tell a little from a lot.
+    fn righted(&self, m: &TetMesh, mut have: Vec<DVec3>, force: DVec3, moment: DVec3, most: f64) -> Vec<DVec3> {
+        let (f, t) = have.iter().zip(&m.nodes).fold((DVec3::ZERO, DVec3::ZERO), |(f, t), (v, p)| (f + *v, t + p.cross(*v)));
+        if (force - f).length() < 0.1 * most && let Ok(more) = self.spread(m, force - f, Some(DVec3::ZERO), moment - t) && more.iter().all(|v| v.is_finite()) {
+            have.iter_mut().zip(more).for_each(|(a, b)| *a += b);
+        }
+        have
+    }
+
     fn spread(&self, m: &TetMesh, force: DVec3, at: Option<DVec3>, moment: DVec3) -> Result<Vec<DVec3>, String> {
         let even = Even::of(&|f| self.push(m, |p, _| f(p)).into_iter().sum())?;
         let (q, w) = even.by(force, at, moment)?;
@@ -420,7 +598,7 @@ fn thin(m: &TetMesh) -> Option<(usize, f64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fill::tests::block;
+    use super::super::fill::{filled, tests::block};
     use super::*;
 
     fn faces(m: &TriMesh, on: impl Fn(DVec3) -> bool) -> Patch {
@@ -485,6 +663,26 @@ mod tests {
         assert!((weight.z + 2.0 * 6000.0).abs() < 1e-7);
         let inside = within(&block(DVec3::ZERO, DVec3::splat(1.0)), &[DVec3::splat(0.4), DVec3::new(0.4, 0.4, 1.2), DVec3::new(-0.2, 0.5, 0.5)]);
         assert_eq!(inside, [true, false, false]);
+    }
+
+    /// A pull or a push on a face acts at its middle, also where the elements have not all of it: a side less, and
+    /// the bar would bend.
+    #[test]
+    fn a_blunt_edge_does_not_shift_a_load() {
+        let (b, _) = bar();
+        let (mesh, _) = filled(&b, 4.0).unwrap();
+        let whole = Surface::new(&b, 6.0);
+        let end = faces(&b, |p| p.x > 60.0 - 1e-6);
+        let mut own = Loaded::new(&mesh, &whole, &end, 0.08).unwrap();
+        let least = own.sides.iter().enumerate().max_by(|a, c| { let y = |s: &[u32; 6]| s[..3].iter().map(|n| mesh.nodes[*n as usize].y).sum::<f64>(); y(a.1).total_cmp(&y(c.1)) }).unwrap().0;
+        own.sides.remove(least);
+        own.area = push_on(&mesh, &own.sides, |_, _| DVec3::X).iter().map(|f| f.x).sum();
+        let force = DVec3::X * 1000.0;
+        let about = |n: &[DVec3]| n.iter().zip(&mesh.nodes).fold((DVec3::ZERO, DVec3::ZERO), |(s, t), (f, p)| (s + *f, t + (*p - DVec3::new(60.0, 5.0, 5.0)).cross(*f)));
+        let before = own.push(&mesh, |_, _| force / own.area);
+        assert!(own.area < 99.0 && about(&before).1.length() > 20.0);
+        let (f, t) = about(&own.righted(&mesh, before, force, DVec3::new(60.0, 5.0, 5.0).cross(force), 1000.0));
+        assert!((f - force).length() < 1e-9 && t.length() < 1e-7, "{f} {t}");
     }
 
     /// A bar held at one end and bent, against the same study on cubes: both near F L³ / 3 E I + F L / κ G A.
@@ -660,10 +858,79 @@ mod tests {
         assert!(e.contains("miss 9 %") && e.contains("smaller"), "{e}");
         // across a gap narrower than they are elements would join what is apart
         let e = solve_on_surface(&part, &Study { cell: 1.0, ..s.clone() }).unwrap_err();
-        assert!(e.contains("a gap of the part is narrower"), "{e}");
+        assert!(e.contains("join bodies of the part that lie apart"), "{e}");
         let part = two(3.0);
         let r = solve_on_surface(&part, &Study { cell: 1.0, fixed: vec![faces(&part, |p| p.z < 1e-6)], ..s }).unwrap();
         assert!((r.mass_g / (8790.0 * 7.85e-3) - 1.0).abs() < 1e-3, "{}", r.mass_g);
+    }
+
+    /// Smaller elements come where the stress changes fast, and the answer is that of small ones all over, of which
+    /// it takes more than three times as many.
+    #[test]
+    fn smaller_elements_come_where_they_help() {
+        // a bar held at one end with a notch half round on top: the stress is high in its ground alone
+        let ring: Vec<(f32, f32)> = std::iter::once((0.0, 0.0)).chain([(60.0, 0.0), (60.0, 12.0)]).chain((0..=48).map(|k| { let a = std::f32::consts::PI * k as f32 / 48.0; (30.0 + 3.0 * a.cos(), 12.0 - 3.0 * a.sin()) })).chain([(0.0, 12.0)]).collect();
+        let part = {
+            let n = ring.len() as u32;
+            let mut m = TriMesh::default();
+            for y in [0.0, 6.0] { ring.iter().for_each(|p| m.positions.push([p.0, y, p.1])); }
+            for k in 0..n { let l = (k + 1) % n; m.indices.extend([k, k + n, l + n, k, l + n, l]); }
+            // the sides, from the two lower corners to the notch: seen from y = 0 the ring runs to the left
+            let half = 3 + 24;
+            let mut fan = |c: u32, from: u32, to: u32| for k in from..to { m.indices.extend([c, k, k + 1]); m.indices.extend([c + n, k + 1 + n, k + n]); };
+            fan(1, 2, half);
+            fan(0, half, n - 1);
+            m.indices.extend([0, 1, half, n, half + n, 1 + n]);
+            m
+        };
+        let a = construct_mesh::analyse(&part, 45.0);
+        let hole = 48.0 / 2.0 * 9.0 * (std::f64::consts::PI / 48.0).sin();
+        assert!(a.watertight() && (a.volume - 6.0 * (720.0 - hole)).abs() < 0.1, "{} {:?}", a.volume, a.watertight());
+        let mut s = Study::new(Material::STEEL, 2.0);
+        s.fixed = vec![faces(&part, |p| p.x < 1e-6)];
+        s.loads = vec![Load::Force { patch: faces(&part, |p| p.x > 60.0 - 1e-6), force: DVec3::X * 1000.0 }];
+        let even = |size: f64| solve_on_surface(&part, &Study { cell: size, ..s.clone() }).unwrap();
+        let (first, fine, r) = (even(2.0), even(0.7), solve_finer(&part, &s).unwrap());
+        println!("even {} elements {:.2} MPa, finer {} {:.2}, small all over {} {:.2}; moves {:.6} {:.6} {:.6}", first.mesh.tets.len(), first.max_von_mises, r.mesh.tets.len(), r.max_von_mises, fine.mesh.tets.len(), fine.max_von_mises, first.max_displacement, r.max_displacement, fine.max_displacement);
+        assert!(r.finer && r.mesh.tets.len() * 3 < fine.mesh.tets.len());
+        // (even ones give 60.2 to 60.6 from 1.4 down to 0.45)
+        assert!((r.max_von_mises / 60.55 - 1.0).abs() < 0.02 && (fine.max_von_mises / 60.55 - 1.0).abs() < 0.01);
+        assert!((r.max_displacement / fine.max_displacement - 1.0).abs() < 0.003);
+        // small ones lie at the notch and nowhere far from it
+        let small: Vec<DVec3> = r.mesh.tets.iter().filter(|t| (0..4).all(|k| (0..k).all(|j| r.mesh.nodes[t[j] as usize].distance(r.mesh.nodes[t[k] as usize]) < 1.1))).map(|t| r.mesh.nodes[t[0] as usize]).collect();
+        assert!(small.len() > 100 && small.iter().filter(|p| (p.x - 30.0).abs() > 8.0).count() * 5 < small.len(), "{}", small.len());
+    }
+
+    /// Two blocks a little apart stay two: elements as large as the gap and larger would make them one, across whole
+    /// sides, and pull on both.
+    #[test]
+    fn bodies_apart_are_not_joined() {
+        let two = |gap: f64| {
+            let mut part = block(DVec3::ZERO, DVec3::splat(20.0));
+            let other = block(DVec3::new(20.0 + gap, 0.0, 0.0), DVec3::new(40.0 + gap, 20.0, 20.0));
+            part.positions.extend(other.positions);
+            part.indices.extend(other.indices.iter().map(|i| i + 8));
+            part
+        };
+        assert_eq!((solids(&two(0.3)), solids(&block(DVec3::ZERO, DVec3::ONE)), solids(&angle())), (2, 1, 1));
+        // a hollow is not a body
+        let mut hollow = block(DVec3::ZERO, DVec3::splat(20.0));
+        let inner = block(DVec3::splat(5.0), DVec3::splat(15.0));
+        hollow.positions.extend(inner.positions);
+        hollow.indices.extend(inner.indices.chunks_exact(3).flat_map(|t| [t[0] + 8, t[2] + 8, t[1] + 8]));
+        assert_eq!(solids(&hollow), 1);
+        let study = |part: &TriMesh, size: f64| {
+            let mut s = Study::new(Material::STEEL, size);
+            s.fixed = vec![faces(part, |p| p.z < 1e-6)];
+            s.loads = vec![Load::Force { patch: faces(part, |p| p.x > 40.0), force: DVec3::X * 1000.0 }];
+            solve_on_surface(part, &s)
+        };
+        for size in [5.0, 4.0, 3.0, 2.5] {
+            let e = study(&two(0.3), size).unwrap_err();
+            println!("{size}: {e}");
+            assert!(e.contains("lie apart") || e.contains("narrower"), "{e}");
+        }
+        assert!(study(&two(8.0), 3.0).unwrap().at.converged);
     }
 
     /// Beside a hole a bar is thinner than its elements: they were left out there, and its halves turned on six nodes

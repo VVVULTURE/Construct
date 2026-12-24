@@ -80,6 +80,12 @@ fn real_slopes(p: &[DVec3; 10], l: [f64; 4]) -> ([[f64; 3]; 10], f64) {
 }
 
 impl TetMesh {
+    /// Whether one of two tetrahedra is the other way round.
+    pub(crate) fn turned(p: [DVec3; 4], q: [DVec3; 4]) -> bool {
+        let v = |p: [DVec3; 4]| (p[1] - p[0]).cross(p[2] - p[0]).dot(p[3] - p[0]);
+        v(p) * v(q) <= 0.0
+    }
+
     /// From tetrahedra of four corners each, whichever way round they are; middles lie halfway.
     pub fn from_corners(points: Vec<DVec3>, tets: &[[u32; 4]]) -> TetMesh {
         let mut m = TetMesh { nodes: points, ..Default::default() };
@@ -265,6 +271,8 @@ pub struct TetResults {
     /// xx, yy, zz, xy, yz, zx at every node (MPa), from the elements round it, see [`at_nodes`].
     pub stress: Vec<[f64; 6]>,
     pub von_mises: Vec<f64>,
+    /// How far the stress inside each element lies from that of its nodes, as von Mises (MPa): how much it is in doubt.
+    pub doubt: Vec<f64>,
     pub iterations: usize,
     pub converged: bool,
 }
@@ -432,8 +440,10 @@ pub(crate) fn solve_by(m: &TetMesh, material: &Material, given: &[(u32, usize, f
         })
         .collect();
     let stress = at_nodes(m, &best);
-    let von_mises = stress.iter().map(|[x, y, z, a, b, c]| (((x - y).powi(2) + (y - z).powi(2) + (z - x).powi(2)) / 2.0 + 3.0 * (a * a + b * b + c * c)).sqrt()).collect();
-    Ok(TetResults { displacement: u, stress, von_mises, iterations, converged })
+    let mises = |[x, y, z, a, b, c]: &[f64; 6]| (((x - y).powi(2) + (y - z).powi(2) + (z - x).powi(2)) / 2.0 + 3.0 * (a * a + b * b + c * c)).sqrt();
+    let von_mises = stress.iter().map(mises).collect();
+    let doubt = m.tets.par_iter().zip(&best).map(|(t, own)| places().iter().zip(own).map(|(l, (_, s))| { let w = weights(*l); mises(&std::array::from_fn(|j| (0..10).map(|n| w[n] * stress[t[n] as usize][j]).sum::<f64>() - s[j])) }).fold(0.0, f64::max)).collect();
+    Ok(TetResults { displacement: u, stress, von_mises, doubt, iterations, converged })
 }
 
 /// Stress at the nodes from what it is at the best places of the elements, as Zienkiewicz and Zhu have it (The
@@ -464,9 +474,10 @@ fn at_nodes(m: &TetMesh, best: &[[(DVec3, [f64; 6]); 4]]) -> Vec<[f64; 6]> {
             let far = all.iter().flat_map(|t| best[*t as usize].iter().map(|b| b.0.distance(at))).fold(0.0, f64::max).max(1e-300);
             let (mut a, mut b) = (SMatrix::<f64, 10, 10>::zeros(), SMatrix::<f64, 10, 6>::zeros());
             // counted alike, a steep corner at the rim of the ring would bend the polynomial far off in its middle
-            let near = round[v].iter().flat_map(|t| best[*t as usize].iter().map(|b| b.0.distance(at))).fold(far, f64::min);
+            // (and the very nearest alone, where small elements meet large ones, would make it swing)
+            let ring = round[v].iter().flat_map(|t| best[*t as usize].iter().map(|b| b.0.distance(at))).sum::<f64>() / (4 * round[v].len()) as f64;
             for (p, s) in all.iter().flat_map(|t| best[*t as usize]) {
-                let w = (near / p.distance(at).max(near)).powi(4);
+                let w = 1.0 / (1.0 + (p.distance(at) / (0.5 * ring)).powi(4));
                 let q = powers((p - at) / far);
                 for i in 0..10 {
                     for j in 0..10 {

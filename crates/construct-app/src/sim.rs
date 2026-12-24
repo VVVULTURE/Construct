@@ -966,7 +966,7 @@ impl App {
         egui::Grid::new("stress-numbers").num_columns(2).show(ui, |ui| {
             for (a, b) in [
                 ("Safety factor", format!("{sf:.2}  (strength ÷ highest stress)")),
-                ("Highest stress", format!("{:.3} MPa (von Mises)", r.max_von_mises)),
+                ("Highest stress, von Mises", r.highest()),
                 ("Moves at most", format!("{} mm", neat(r.max_displacement))),
                 ("Made with", made_with(&r)),
             ] {
@@ -1159,7 +1159,7 @@ impl App {
             }
             let answer = vec![
                 row("Safety factor", format!("{:.2}", r.safety_factor)),
-                row("Highest stress (von Mises)", format!("{:.3} MPa", r.max_von_mises)),
+                row("Highest stress (von Mises)", r.highest()),
                 row("Moves at most", format!("{} mm", neat(r.max_displacement))),
                 row("Made with", made_with(r)),
             ];
@@ -1754,7 +1754,7 @@ fn neat(v: f64) -> String {
 fn made_with(r: &construct_fea::Answer) -> String {
     match r.kind {
         construct_fea::Kind::Cubes => format!("{} cubes of {:.3} mm", grouped(r.elements), r.cell),
-        construct_fea::Kind::Surface => format!("{} elements on the surface, {:.3} mm", grouped(r.elements), r.cell),
+        construct_fea::Kind::Surface => format!("{} elements on the surface, {:.3} mm{}", grouped(r.elements), r.cell, if r.finer { ", smaller where needed" } else { "" }),
     }
 }
 
@@ -1764,6 +1764,8 @@ const NOT_SETTLED: &str = "The solver did not settle, so these numbers cannot be
 fn stress_verdict(r: &construct_fea::Answer) -> (Color32, &'static str) {
     if !r.converged {
         (BAD, NOT_SETTLED)
+    } else if r.safety_factor >= 1.0 && r.doubt.is_some() {
+        (NEED, "It seems to hold, but the highest stress can be far off")
     } else if r.safety_factor >= 2.0 {
         (DONE, "It holds, with room to spare")
     } else if r.safety_factor >= 1.0 {

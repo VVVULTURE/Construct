@@ -101,31 +101,18 @@ fn a_study_takes_the_best_elements_it_can() {
 
 /// Beside its hole the bar is 2.5 thick. Elements of 3 once left that out: its halves turned on six nodes, it moved
 /// 0.0094 mm where 0.00537 is right (with elements of 0.7 and by CalculiX with those of 1), and said 151 MPa.
-/// Now each size gives the movement or no answer, with the place; and a study that may takes cubes then.
+/// Now smaller ones are taken by themselves, with a note, and the stress at the hole is that of the handbook.
 #[test]
-fn walls_beside_a_hole_are_there_or_told() {
-    use construct_model::StudyElements;
-    let mut refused = 0;
-    for cell in ["5 mm", "4 mm", "3.5 mm", "3 mm", "2.4 mm", "2 mm"] {
+fn walls_beside_a_hole_are_there() {
+    for (cell, smaller) in [("3 mm", true), ("2.4 mm", false)] {
         let (doc, sc) = bar_of(100, cell);
         let mut st = doc.studies[0].clone();
-        st.elements = StudyElements::Surface;
-        match construct_io::stress_answer(&sc, &doc, &st) {
-            Ok(a) => {
-                println!("{cell}: moves {:.6} mm, {:.1} MPa", a.max_displacement, a.max_von_mises);
-                assert!((a.max_displacement / 0.005_374 - 1.0).abs() < 0.03 && a.max_von_mises < 1.15 * 43.1, "{cell}: {} {}", a.max_displacement, a.max_von_mises);
-            }
-            Err(e) => {
-                println!("{cell}: {e}");
-                assert!(e.contains("leave out a thin wall near (") || e.contains("by an edge or a corner alone"), "{e}");
-                refused += 1;
-                if refused == 1 {
-                    st.elements = StudyElements::Auto;
-                    let a = construct_io::stress_answer(&sc, &doc, &st).unwrap();
-                    assert!(a.kind == construct_fea::Kind::Cubes && a.notes[0].contains(&e), "{:?}", a.notes);
-                }
-            }
-        }
+        st.elements = construct_model::StudyElements::Surface;
+        let a = construct_io::stress_answer(&sc, &doc, &st).unwrap();
+        println!("{cell}: {}, moves {:.6} mm, {}, {:?}", a.made_with(), a.max_displacement, a.highest(), a.notes);
+        assert!((a.max_displacement / 0.005_374 - 1.0).abs() < 0.005, "{cell}: {}", a.max_displacement);
+        assert!((a.max_von_mises / 43.1 - 1.0).abs() < 0.05, "{cell}: {}", a.max_von_mises);
+        assert_eq!(a.notes.iter().any(|n| n.contains("were taken, as those of")), smaller);
+        assert_eq!(a.highest().contains("can be far off"), a.notes.iter().any(|n| n.contains("through it")));
     }
-    assert!(refused < 5, "small elements are enough");
 }

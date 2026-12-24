@@ -1253,11 +1253,11 @@ fn main() -> ExitCode {
             for st in &studies {
                 let r = construct_io::stress_answer(&scene, &doc, st)?;
                 println!(
-                    "{}: {}, max displacement {:.6} mm, max von Mises {:.3} MPa, safety factor {:.2}{}",
+                    "{}: {}, max displacement {:.6} mm, max von Mises {}, safety factor {:.2}{}",
                     st.name,
                     r.made_with(),
                     r.max_displacement,
-                    r.max_von_mises,
+                    r.highest(),
                     r.safety_factor,
                     if r.converged { "" } else { " (NOT converged)" }
                 );

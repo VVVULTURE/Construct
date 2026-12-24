@@ -17,6 +17,10 @@ pub struct Answer {
     /// How many elements, about how long (mm).
     pub elements: usize,
     pub cell: f64,
+    /// Whether some were made smaller where the stress changes fast.
+    pub finer: bool,
+    /// Why the highest stress can be far off, to stand beside it.
+    pub doubt: Option<String>,
     pub converged: bool,
     pub max_displacement: f64,
     pub max_von_mises: f64,
@@ -74,6 +78,8 @@ impl Answer {
             kind: Kind::Cubes,
             elements: r.elements.len(),
             cell: r.cell,
+            finer: false,
+            doubt: None,
             converged: r.converged,
             max_displacement: r.max_displacement,
             max_von_mises: r.max_von_mises,
@@ -85,7 +91,8 @@ impl Answer {
         }
     }
 
-    pub fn of_surface(r: SurfaceResults, size: f64) -> Answer {
+    pub fn of_surface(r: SurfaceResults) -> Answer {
+        let size = r.size;
         let mesh = Arc::new(r.mesh);
         let mut by: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
         for (i, t) in mesh.tets.iter().enumerate() {
@@ -104,6 +111,8 @@ impl Answer {
             kind: Kind::Surface,
             elements: mesh.tets.len(),
             cell: size,
+            finer: r.finer,
+            doubt: r.doubt,
             converged: r.at.converged,
             max_displacement: r.max_displacement,
             max_von_mises: r.max_von_mises,
@@ -115,11 +124,16 @@ impl Answer {
         }
     }
 
+    /// The highest stress in words, and beside it why it can be far off.
+    pub fn highest(&self) -> String {
+        format!("{:.3} MPa{}", self.max_von_mises, self.doubt.as_ref().map_or(String::new(), |d| format!(" ({d})")))
+    }
+
     /// What it was made with, in words.
     pub fn made_with(&self) -> String {
         match self.kind {
             Kind::Cubes => format!("{} cubes of {:.3} mm", self.elements, self.cell),
-            Kind::Surface => format!("{} elements that follow the surface, about {:.3} mm", self.elements, self.cell),
+            Kind::Surface => format!("{} elements that follow the surface, about {:.3} mm{}", self.elements, self.cell, if self.finer { ", smaller where the stress changes fast" } else { "" }),
         }
     }
 }
@@ -137,7 +151,7 @@ mod tests {
         let mut s = Study::new(Material { poisson: 0.0, ..Material::STEEL }, 4.0);
         s.fixed = vec![end];
         s.loads = vec![Load::Gravity { acceleration: DVec3::X * 9_810_000.0 }];
-        let a = Answer::of_surface(solve_on_surface(&b, &s).unwrap(), 4.0);
+        let a = Answer::of_surface(solve_on_surface(&b, &s).unwrap());
         assert_eq!(a.kind, Kind::Surface);
         for p in [DVec3::new(20.3, 4.1, 7.7), DVec3::new(0.0, 0.0, 0.0), DVec3::new(33.0, 10.0, 5.0), DVec3::new(59.0, 9.9, 0.1)] {
             let expected = 7.85e-9 * 9.81e6 * (60.0 - p.x);

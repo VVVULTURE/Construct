@@ -60,6 +60,8 @@ pub(crate) struct Sharp {
     lines: Vec<[DVec3; 2]>,
     /// Those that go inwards, where the part is round them.
     inner: Vec<[DVec3; 2]>,
+    /// The slight bends inwards between the flat facets a round face is made of, and how wide those are.
+    bends: Vec<([DVec3; 2], f64)>,
     corners: Vec<DVec3>,
 }
 
@@ -79,6 +81,11 @@ impl Sharp {
         // inwards where the one face rises over the other
         let inwards = |e: &[u32; 2]| beside.get(e).is_some_and(|n| (n[1].1 - at(e[0])).dot(n[0].0) > 0.0);
         let sharp: Vec<[u32; 2]> = beside.iter().filter(|(_, n)| n.len() == 2 && n[0].0.dot(n[1].0) < 30f64.to_radians().cos()).map(|e| *e.0).collect();
+        let bends = beside
+            .iter()
+            .filter(|(e, n)| n.len() == 2 && (30f64.to_radians().cos()..1f64.to_radians().cos()).contains(&n[0].0.dot(n[1].0)) && inwards(e))
+            .map(|([a, b], n)| { let (a, b) = (at(*a), at(*b)); let d = (b - a).normalize_or_zero(); ([a, b], n.iter().map(|n| (n.1 - a).cross(d).length()).fold(f64::INFINITY, f64::min)) })
+            .collect();
         let mut to: HashMap<u32, u32> = HashMap::new();
         fn root(to: &mut HashMap<u32, u32>, mut a: u32) -> u32 {
             while let Some(b) = to.get(&a).copied().filter(|b| *b != a) {
@@ -102,12 +109,18 @@ impl Sharp {
             ways.entry(*b).or_default().push(-d);
         }
         let turns = |w: &Vec<DVec3>| w.len() != 2 || w[0].dot(w[1]) > -(30f64.to_radians().cos());
-        Sharp { inner: sharp.iter().filter(|e| inwards(e)).map(|[a, b]| [at(*a), at(*b)]).collect(), lines: sharp.iter().map(|[a, b]| [at(*a), at(*b)]).collect(), corners: ways.iter().filter(|w| turns(w.1)).map(|w| at(*w.0)).collect() }
+        Sharp { bends, inner: sharp.iter().filter(|e| inwards(e)).map(|[a, b]| [at(*a), at(*b)]).collect(), lines: sharp.iter().map(|[a, b]| [at(*a), at(*b)]).collect(), corners: ways.iter().filter(|w| turns(w.1)).map(|w| at(*w.0)).collect() }
     }
 
     /// Whether a place is this near to a sharp edge that goes inwards.
     pub fn within(&self, p: DVec3, far: f64) -> bool {
         Sharp::on(&self.inner, p, far).is_some()
+    }
+
+    /// Whether an element here, `long` across, would when halved be about as small as the facets of a round face: then it
+    /// would find the stress of their bends, which the face itself does not have.
+    pub fn fine_enough(&self, p: DVec3, long: f64) -> bool {
+        self.bends.iter().any(|(e, wide)| long < 3.0 * wide && Sharp::on(std::slice::from_ref(e), p, long).is_some())
     }
 
     /// The place on a sharp edge nearest to `p`, up to `far` away.
@@ -227,7 +240,7 @@ fn ease(points: &mut [DVec3], tets: &[[u32; 4]], round: &[Vec<u32>], outer: &[bo
 }
 
 /// Quality of a tetrahedron with straight edges: 1 for an even one, 0 for a flat one, below for one inside out.
-fn quality(p: [DVec3; 4]) -> f64 {
+pub(crate) fn quality(p: [DVec3; 4]) -> f64 {
     let v = (p[1] - p[0]).cross(p[2] - p[0]).dot(p[3] - p[0]);
     let long: f64 = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)].iter().map(|(a, b)| p[*a].distance_squared(p[*b])).sum::<f64>() / 6.0;
     v * std::f64::consts::SQRT_2 / long.powf(1.5)
@@ -240,6 +253,95 @@ pub fn tetrahedra(mesh: &TriMesh, size: f64) -> Result<TetMesh, String> {
 
 /// The same, with how many outer edges still cut across a sharp edge of the part.
 pub(crate) fn filled(mesh: &TriMesh, size: f64) -> Result<(TetMesh, usize), String> {
+    Filled::new(mesh, size).map(|f| (f.mesh, f.left))
+}
+
+/// A part filled with elements, and what it takes to make some of them smaller.
+pub(crate) struct Filled {
+    pub mesh: TetMesh,
+    /// Outer edges that cut across a sharp edge of the part.
+    pub left: usize,
+    /// Nodes that lie on a sharp edge.
+    line: Vec<bool>,
+    surface: Surface,
+    pub sharp: Sharp,
+}
+
+impl Filled {
+    pub fn new(mesh: &TriMesh, size: f64) -> Result<Filled, String> {
+        first(mesh, size)
+    }
+
+    /// The same with these elements halved each way, and as many beside them as it takes to go over from small to
+    /// large. New nodes lie where the middles of the edges were, so on the surface and its sharp edges.
+    pub fn finer(self, split: &[usize]) -> Filled {
+        let m = &self.mesh;
+        let long = |a: u32, b: u32| m.nodes[a as usize].distance_squared(m.nodes[b as usize]);
+        // the longest first, always in the same order, so that both sides of a triangle are cut alike
+        let first = |x: &(f64, [u32; 2]), y: &(f64, [u32; 2])| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1));
+        let edges = |t: &[u32; 10]| { let mut e = tet::MIDDLE.map(|[a, b]| { let (a, b) = (t[a].min(t[b]), t[a].max(t[b])); (long(a, b), [a, b]) }); e.sort_by(first); e };
+        let mut cut: HashMap<[u32; 2], u32> = HashMap::new();
+        let middles: HashMap<[u32; 2], u32> = m.tets.iter().flat_map(|t| tet::MIDDLE.into_iter().enumerate().map(|(k, [a, b])| ([t[a].min(t[b]), t[a].max(t[b])], t[4 + k]))).collect();
+        for t in split {
+            edges(&m.tets[*t]).iter().for_each(|e| { cut.insert(e.1, middles[&e.1]); });
+        }
+        // an element that is cut anywhere is cut at its longest edge: that keeps them well formed
+        loop {
+            let more: Vec<[u32; 2]> = m.tets.par_iter().filter_map(|t| { let e = edges(t); (!cut.contains_key(&e[0].1) && e.iter().any(|e| cut.contains_key(&e.1))).then_some(e[0].1) }).collect();
+            if more.is_empty() {
+                break;
+            }
+            more.into_iter().for_each(|e| { cut.insert(e, middles[&e]); });
+        }
+        let mut tets: Vec<[u32; 4]> = vec![];
+        for t in &m.tets {
+            let order: Vec<([u32; 2], u32)> = edges(t).iter().filter_map(|e| cut.get(&e.1).map(|v| (e.1, *v))).collect();
+            let mut now = vec![[t[0], t[1], t[2], t[3]]];
+            for ([a, b], v) in order {
+                now = now.into_iter().flat_map(|t| if t.contains(&a) && t.contains(&b) { vec![t.map(|n| if n == a { v } else { n }), t.map(|n| if n == b { v } else { n })] } else { vec![t] }).collect();
+            }
+            tets.extend(now);
+        }
+        // the nodes that are corners now, in the order they had
+        let mut number = vec![u32::MAX; m.nodes.len()];
+        tets.iter().flatten().for_each(|n| number[*n as usize] = 0);
+        let kept: Vec<usize> = (0..number.len()).filter(|n| number[*n] == 0).collect();
+        kept.iter().enumerate().for_each(|(i, n)| number[*n] = i as u32);
+        tets.iter_mut().for_each(|t| *t = t.map(|n| number[n as usize]));
+        let mut points: Vec<DVec3> = kept.iter().map(|n| m.nodes[*n]).collect();
+        let mut line: Vec<bool> = kept.iter().map(|n| self.line[*n]).collect();
+        // where the surface bends so much that an element would be spoiled, the node stays halfway
+        let halfway: HashMap<u32, DVec3> = cut.iter().map(|([a, b], v)| (number[*v as usize], (m.nodes[*a as usize] + m.nodes[*b as usize]) / 2.0)).collect();
+        for _ in 0..20 {
+            let bad: Vec<u32> = tets.par_iter().filter(|t| quality(t.map(|v| points[v as usize])).abs() < 0.03 || TetMesh::turned(t.map(|v| points[v as usize]), t.map(|v| halfway.get(&v).copied().unwrap_or(points[v as usize])))).flat_map_iter(|t| *t).filter(|v| halfway.get(v).is_some_and(|h| *h != points[*v as usize])).collect();
+            if bad.is_empty() {
+                break;
+            }
+            bad.into_iter().for_each(|v| { points[v as usize] = halfway[&v]; line[v as usize] = false; });
+        }
+        // halving leaves some elements narrow: their nodes are evened out, on the surface along it
+        let mut round: Vec<Vec<u32>> = vec![vec![]; points.len()];
+        let mut seen: HashMap<[u32; 3], u32> = HashMap::new();
+        for (i, t) in tets.iter_mut().enumerate() {
+            if quality(t.map(|v| points[v as usize])) < 0.0 {
+                t.swap(0, 1);
+            }
+            t.iter().for_each(|v| round[*v as usize].push(i as u32));
+            for s in [[0, 1, 2], [0, 1, 3], [1, 2, 3], [0, 2, 3]] {
+                let mut k = s.map(|n| t[n]);
+                k.sort_unstable();
+                *seen.entry(k).or_default() += 1;
+            }
+        }
+        let mut outer = vec![false; points.len()];
+        seen.iter().filter(|s| *s.1 == 1).for_each(|s| s.0.iter().for_each(|v| outer[*v as usize] = true));
+        ease(&mut points, &tets, &round, &outer, &line, &self.surface);
+        let (mesh, line) = bend(points, &tets, &line, &self.surface, &self.sharp);
+        Filled { mesh, line, ..self }
+    }
+}
+
+fn first(mesh: &TriMesh, size: f64) -> Result<Filled, String> {
     if !(size.is_finite() && size > 0.0) {
         return Err("the element size must be positive".into());
     }
@@ -411,7 +513,13 @@ pub(crate) fn filled(mesh: &TriMesh, size: f64) -> Result<(TetMesh, usize), Stri
     }
     let sharp = Sharp::of(mesh, 3.0 * size);
     let (there, left) = sharpen(&mut points, &tets, &round, &outer, &surface, &sharp, size);
-    let mut m = TetMesh::from_corners(points, &tets);
+    let (m, line) = bend(points, &tets, &there, &surface, &sharp);
+    Ok(Filled { mesh: m, left, line, surface, sharp })
+}
+
+/// Ten nodes for each of these, the middles on the surface and its sharp edges; and which nodes are on such an edge.
+fn bend(points: Vec<DVec3>, tets: &[[u32; 4]], there: &[bool], surface: &Surface, sharp: &Sharp) -> (TetMesh, Vec<bool>) {
+    let mut m = TetMesh::from_corners(points, tets);
     // the middles of outer edges as well: these bend the elements, back again where one is bent too much
     let mut middles: Vec<u32> = m.sides.iter().flat_map(|s| [s[3], s[4], s[5]]).collect();
     middles.sort_unstable();
@@ -452,7 +560,8 @@ pub(crate) fn filled(mesh: &TriMesh, size: f64) -> Result<(TetMesh, usize), Stri
             }
         }
     }
-    Ok((m, left))
+    let line = (0..m.nodes.len()).map(|v| there.get(v).copied().unwrap_or_else(|| on_line.get(&(v as u32)).is_some_and(|long| sharp.nearest(m.nodes[v], 1e-6 * long).is_some()))).collect();
+    (m, line)
 }
 
 /// Which piece each element belongs to, by what shares whole sides.
@@ -517,6 +626,36 @@ pub(crate) mod tests {
             m.indices.extend([a, b, c, a, c, d]);
         } }
         m
+    }
+
+    /// Some elements halved, then some of the new ones: still closed inside and out, on the surface and well formed.
+    #[test]
+    fn halved_elements_fit_their_neighbours() {
+        for (name, t, size) in [("block", block(DVec3::ZERO, DVec3::new(30.0, 20.0, 10.0)), 4.0), ("tube", turned(&[(10.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0)], 96), 3.0)] {
+            let mut f = Filled::new(&t, size).unwrap();
+            let v = construct_mesh::analyse(&t, 45.0).volume;
+            for round in 0..3 {
+                let many = f.mesh.tets.len();
+                let split: Vec<usize> = (0..many).filter(|i| { let p = f.mesh.nodes[f.mesh.tets[*i][0] as usize]; p.distance(DVec3::new(10.0, 0.0, 5.0)) < 6.0 / (1 << round) as f64 }).collect();
+                assert!(!split.is_empty());
+                f = f.finer(&split);
+                let m = &f.mesh;
+                let least = m.tets.iter().map(|t| quality([0, 1, 2, 3].map(|i| m.nodes[t[i] as usize]))).fold(f64::INFINITY, f64::min);
+                println!("{name} {round}: {many} to {} elements, worst {least:.3}, form {:.3}, volume {:+.4} %", m.tets.len(), m.least_form(), 100.0 * (m.volume() / v - 1.0));
+                assert!(m.tets.len() > many + split.len() && least > 0.02 && m.least_form() > 0.0);
+                assert!((m.volume() / v - 1.0).abs() < 2e-3);
+                // each triangle is between two elements or on the outside, whose edges are each between two of it
+                let mut sides: HashMap<[u32; 3], u32> = HashMap::new();
+                for t in &m.tets { for s in [[0, 1, 2], [0, 1, 3], [1, 2, 3], [0, 2, 3]] { let mut k = s.map(|n| t[n]); k.sort_unstable(); *sides.entry(k).or_default() += 1; } }
+                assert!(sides.values().all(|n| *n <= 2) && sides.values().filter(|n| **n == 1).count() == m.sides.len());
+                let mut ways: HashMap<(u32, u32), i32> = HashMap::new();
+                for s in &m.sides { for i in 0..3 { let (a, b) = (s[i], s[(i + 1) % 3]); *ways.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 }; } }
+                assert!(ways.values().all(|n| *n == 0));
+                // no hidden seam: every outer side lies on the part, its corners within a hundredth of the size
+                let on = Surface::new(&t, 2.0 * size);
+                assert!(m.sides.iter().flatten().all(|n| on.nearest(m.nodes[*n as usize]).is_some_and(|q| q.distance(m.nodes[*n as usize]) < 0.05 * size)));
+            }
+        }
     }
 
     fn look(name: &str, t: &TriMesh, size: f64) -> TetMesh {

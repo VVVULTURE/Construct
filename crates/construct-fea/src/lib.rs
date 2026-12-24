@@ -28,7 +28,7 @@ mod calculix;
 pub use answer::{Answer, Kind};
 pub use calculix::calculix;
 pub use fill::tetrahedra;
-pub use surface::{SurfaceResults, solve_on_surface};
+pub use surface::{SurfaceResults, solve_finer, solve_on_surface};
 pub use tet::{TetMesh, TetResults, push_on, solve_tets};
 pub use grid::{GridCase, cells_inside, free_motion, grid_case};
 

@@ -1013,8 +1013,8 @@ pub fn stress_answer(scene: &Scene, doc: &Document, study: &construct_model::Str
     if study.elements == StudyElements::Cubes {
         return cubes();
     }
-    match construct_fea::solve_on_surface(&tm, &s) {
-        Ok(r) => Ok(Answer::of_surface(r, s.cell)),
+    match construct_fea::solve_finer(&tm, &s) {
+        Ok(r) => Ok(Answer::of_surface(r)),
         Err(e) if study.elements == StudyElements::Surface || e == construct_fea::STOPPED => Err(e),
         // what is wrong with the study itself the cubes say as well
         Err(e) => cubes().map(|mut a| { a.notes.push(format!("made with cubes, as elements that follow the surface could not be used: {e}")); a }),

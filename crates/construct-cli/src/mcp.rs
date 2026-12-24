@@ -449,11 +449,11 @@ impl Server {
                     match construct_io::stress_answer(&scene, &self.doc, st) {
                         Ok(r) => {
                             out += &format!(
-                                "{}: {}, max displacement {:.6} mm, max von Mises {:.3} MPa, safety factor {:.2}{}\n",
+                                "{}: {}, max displacement {:.6} mm, max von Mises {}, safety factor {:.2}{}\n",
                                 st.name,
                                 r.made_with(),
                                 r.max_displacement,
-                                r.max_von_mises,
+                                r.highest(),
                                 r.safety_factor,
                                 if r.converged { "" } else { " (not converged)" }
                             );

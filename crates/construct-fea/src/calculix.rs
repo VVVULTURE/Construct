@@ -6,6 +6,7 @@ use super::*;
 use std::fmt::Write;
 
 /// The study as [`solve_on_surface`] works it out, in mm, N and MPa: the loads as forces on the nodes.
+/// The elements are all about as long as asked for, without the smaller ones of [`solve_finer`].
 pub fn calculix(part: &TriMesh, study: &Study) -> Result<String, String> {
     let r = ready(part, study)?;
     Ok(written(&r, &study.material))
@@ -14,11 +15,11 @@ pub fn calculix(part: &TriMesh, study: &Study) -> Result<String, String> {
 pub(crate) fn written(r: &Ready, m: &Material) -> String {
     let mut s = String::from("** A static study from Construct. Units: mm, N, MPa.\n** Supports hold nodes, loads are forces on nodes.\n*NODE, NSET=NALL\n");
     // (a number may have no more than 20 characters)
-    for (n, p) in r.mesh.nodes.iter().enumerate() {
+    for (n, p) in r.fill.mesh.nodes.iter().enumerate() {
         let _ = writeln!(s, "{}, {:.11e}, {:.11e}, {:.11e}", n + 1, p.x, p.y, p.z);
     }
     s += "*ELEMENT, TYPE=C3D10, ELSET=EALL\n";
-    for (e, t) in r.mesh.tets.iter().enumerate() {
+    for (e, t) in r.fill.mesh.tets.iter().enumerate() {
         let _ = write!(s, "{}", e + 1);
         t.iter().for_each(|n| { let _ = write!(s, ", {}", n + 1); });
         s.push('\n');
@@ -80,21 +81,21 @@ mod tests {
                 None => by.entry(card).or_default().push(l.split(',').map(|v| v.trim().parse().unwrap_or(f64::NAN)).collect()),
             }
         }
-        assert_eq!((by["NODE"].len(), by["ELEMENT"].len(), by["BOUNDARY"].len()), (r.mesh.nodes.len(), r.mesh.tets.len(), r.given.len()));
-        for (l, p) in by["NODE"].iter().zip(&r.mesh.nodes) {
+        assert_eq!((by["NODE"].len(), by["ELEMENT"].len(), by["BOUNDARY"].len()), (r.fill.mesh.nodes.len(), r.fill.mesh.tets.len(), r.given.len()));
+        for (l, p) in by["NODE"].iter().zip(&r.fill.mesh.nodes) {
             assert!(DVec3::new(l[1], l[2], l[3]).distance(*p) < 1e-9);
         }
-        for (l, t) in by["ELEMENT"].iter().zip(&r.mesh.tets) {
+        for (l, t) in by["ELEMENT"].iter().zip(&r.fill.mesh.tets) {
             assert!(l[1..].iter().zip(t).all(|(a, b)| *a == (*b + 1) as f64) && l.len() == 11);
         }
         // held is just the end at x = 0, all ways
-        assert!(by["BOUNDARY"].iter().all(|l| r.mesh.nodes[l[0] as usize - 1].x.abs() < 1e-6 && l[1] == l[2] && l[3] == 0.0));
-        assert_eq!(by["BOUNDARY"].len(), 3 * r.mesh.nodes.iter().filter(|p| p.x.abs() < 1e-6).count());
+        assert!(by["BOUNDARY"].iter().all(|l| r.fill.mesh.nodes[l[0] as usize - 1].x.abs() < 1e-6 && l[1] == l[2] && l[3] == 0.0));
+        assert_eq!(by["BOUNDARY"].len(), 3 * r.fill.mesh.nodes.iter().filter(|p| p.x.abs() < 1e-6).count());
         let mut sum = [0.0; 3];
         by["CLOAD"].iter().for_each(|l| sum[l[1] as usize - 1] += l[2]);
         assert!((sum[0] - 100.0).abs() < 1e-6 && sum[1].abs() < 1e-6 && (sum[2] + 7.0).abs() < 1e-6, "{sum:?}");
         assert_eq!((by["ELASTIC"][0].clone(), by["EXPANSION"][0][0]), (vec![200_000.0, 0.3], 12e-6));
-        assert!(by["TEMPERATURE"].len() == r.mesh.nodes.len() && by["TEMPERATURE"].iter().all(|l| l[1] == 50.0));
+        assert!(by["TEMPERATURE"].len() == r.fill.mesh.nodes.len() && by["TEMPERATURE"].iter().all(|l| l[1] == 50.0));
     }
 
     /// Beside a held edge, where stress has no bounds, that of the nodes further on is still right: a bar held at one
