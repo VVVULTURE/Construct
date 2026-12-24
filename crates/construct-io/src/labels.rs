@@ -49,6 +49,60 @@ pub struct Label {
     /// The middle of its words, and half the room they take.
     pub centre: DVec2,
     pub half: DVec2,
+    /// How far they are from where they were put, in pixels, to keep clear of others.
+    pub moved: DVec2,
+}
+
+/// Room between the words of two, in mm.
+const GAP: f64 = 0.6;
+
+/// How far each of these boxes, given by its middle and half its size, has to go so that none is
+/// over another: from its own place, by the shortest way out of each other, so that they go on
+/// steadily while the view turns. The one that is held stays.
+pub fn apart(boxes: &[(DVec2, DVec2)], held: Option<usize>) -> Vec<DVec2> {
+    let mut by = vec![DVec2::ZERO; boxes.len()];
+    // (a few rounds, but forty at one place are a stack that is pushed out from its middle)
+    for _ in 0..2500 {
+        let mut met = false;
+        for i in 0..boxes.len() {
+            for j in i + 1..boxes.len() {
+                let d = boxes[j].0 + by[j] - boxes[i].0 - by[i];
+                let over = boxes[i].1 + boxes[j].1 - d.abs();
+                if over.min_element() <= 1e-6 {
+                    continue;
+                }
+                met = true;
+                // (a hair more, or the last bit is never over)
+                let push = if over.y <= over.x { DVec2::new(0.0, over.y.copysign(d.y)) } else { DVec2::new(over.x.copysign(d.x), 0.0) } * 1.001;
+                let (a, b) = match held {
+                    Some(h) if h == i => (0.0, 1.0),
+                    Some(h) if h == j => (1.0, 0.0),
+                    _ => (0.5, 0.5),
+                };
+                by[i] -= push * a;
+                by[j] += push * b;
+            }
+        }
+        if !met {
+            break;
+        }
+    }
+    by
+}
+
+/// Lays out several for one view, their words clear of each other; each is its number in the
+/// list, itself, where it stands and its offset. The one with the number `held` stays put.
+pub fn lay(all: &[(usize, &Callout, Placed, DVec3)], held: Option<usize>, spec: &Spec, scale: f64, px: &dyn Fn(DVec3) -> Option<DVec2>) -> Vec<Option<Label>> {
+    let one = |k: usize, by: DVec2| label(all[k].0, all[k].1, &all[k].2, all[k].3, by, spec, scale, px);
+    let mut out: Vec<Option<Label>> = (0..all.len()).map(|k| one(k, DVec2::ZERO)).collect();
+    let there: Vec<usize> = (0..all.len()).filter(|k| out[*k].is_some()).collect();
+    let boxes: Vec<_> = there.iter().filter_map(|k| out[*k].as_ref()).map(|l| (l.tip + DVec2::new(l.centre.x, -l.centre.y) * scale, (l.half + GAP / 2.0) * scale)).collect();
+    for (k, by) in there.iter().zip(apart(&boxes, there.iter().position(|k| Some(all[*k].0) == held))) {
+        if by != DVec2::ZERO {
+            out[*k] = one(*k, by);
+        }
+    }
+    out
 }
 
 /// Where the line from `from` to the middle of a box comes to the box; none from inside it.
@@ -58,14 +112,16 @@ pub fn entry(from: DVec2, centre: DVec2, half: DVec2) -> Option<DVec2> {
     (t < 1.0).then(|| centre + d * t)
 }
 
-/// Lays out the one with number `i` of the list, `offset` from what it stands on, for a view
+/// Lays out the one with number `i` of the list, `offset` from what it stands on and `by` so many
+/// pixels further, for a view
 /// where `px` says which pixel a place is at and a millimetre is `scale` pixels.
-pub fn label(i: usize, c: &Callout, p: &Placed, offset: DVec3, spec: &Spec, scale: f64, px: &dyn Fn(DVec3) -> Option<DVec2>) -> Option<Label> {
+#[allow(clippy::too_many_arguments)]
+fn label(i: usize, c: &Callout, p: &Placed, offset: DVec3, by: DVec2, spec: &Spec, scale: f64, px: &dyn Fn(DVec3) -> Option<DVec2>) -> Option<Label> {
     // a distance is written on its line, which stands off square to it
     let from = p.span.map_or(p.tips[0], |[a, b]| (a + b) / 2.0);
     let (tip, at) = (px(from)?, px(from + offset)?);
     let mm = |q: DVec2| DVec2::new(q.x - tip.x, tip.y - q.y) / scale;
-    let off = mm(at);
+    let off = mm(at + by);
     let (items, centre, half) = match (&c.says, p.value) {
         (Says::Symbol(k), _) => sheet::mark(Standard::Plain, Some(DVec2::ZERO), i, off, k).map(|(items, b)| (items, b.centre, b.half + 1.0)).ok()?,
         (Says::Size { of, prefix, suffix, tolerance }, Some(v)) => {
@@ -82,6 +138,11 @@ pub fn label(i: usize, c: &Callout, p: &Placed, offset: DVec3, spec: &Spec, scal
                 let shift = offset - dir * offset.dot(dir);
                 if let [Some(a), Some(b), Some(x), Some(y)] = [a, b, a + shift, b + shift].map(px) {
                     let [a, b, x, y] = [a, b, x, y].map(mm);
+                    // the line goes along with its words, as far as they went from the part
+                    let (out, dir) = ((x - a).normalize_or_zero(), (y - x).normalize_or_zero());
+                    let far = out.perp_dot(dir);
+                    let out = if far.abs() > 0.1 { out * (DVec2::new(by.x, -by.y) / scale).perp_dot(dir) / far } else { DVec2::ZERO };
+                    let [x, y] = [x + out, y + out];
                     items.extend([line(a, x), line(b, y), arrow(x, y), arrow(y, x)]);
                     // the line, left open where the words are, and on to them where they are beside it
                     let ends = [x, y].into_iter().filter_map(|e| entry(e, off, half).map(|q| line(e, q)));
@@ -100,7 +161,7 @@ pub fn label(i: usize, c: &Callout, p: &Placed, offset: DVec3, spec: &Spec, scal
         }
         _ => return None,
     };
-    Some(Label { items, tip, centre, half })
+    Some(Label { items, tip, centre, half, moved: by })
 }
 
 /// Writes annotations into a picture made by `cam` of `traced`: those of the design, or only
@@ -113,7 +174,7 @@ pub fn annotate(img: &mut Image, traced: &construct_render::Scene, cam: &Camera,
     let px = |p: DVec3| cam.project(p.as_vec3(), img.width, img.height).map(|q| q.as_dvec2());
     let spec = Spec { unit: doc.units.symbol().into(), ..Default::default() };
     let mut pen = Pencil::new();
-    let mut n = 0;
+    let mut all = vec![];
     for (i, (c, p)) in doc.callouts.iter().zip(&scene.callouts).enumerate() {
         let Ok(p) = p else { continue };
         let bodies: Vec<_> = c.on.iter().map(|s| s.on.body()).collect();
@@ -125,7 +186,11 @@ pub fn annotate(img: &mut Image, traced: &construct_render::Scene, cam: &Camera,
         }
         let at = |v: &DVec3| to.transform_point3(*v);
         let p = Placed { tips: p.tips.iter().map(at).collect(), out: to.transform_vector3(p.out), value: p.value, span: p.span.map(|s| s.map(|v| at(&v))) };
-        let Some(l) = label(i, c, &p, to.transform_vector3(c.offset), &spec, scale, &px) else { continue };
+        all.push((i, c, p, to.transform_vector3(c.offset)));
+    }
+    let mut n = 0;
+    for ((_, _, p, _), l) in all.iter().zip(lay(&all, None, &spec, scale, &px)) {
+        let Some(l) = l else { continue };
         let far = p.tips.iter().all(|t| traced.covers(cam, t.as_vec3()));
         pen.write(&l, if far { ink.faint } else { ink.line }, ink.under, scale);
         n += 1;
@@ -262,6 +327,34 @@ mod tests {
                     assert_eq!(img.pixel(x, y), if within { [100, 100, 0, 255] } else { [0, 200, 0, 255] }, "{x} {y}");
                 }
             }
+        }
+    }
+
+    /// Two over each other by 2 go 1 each, the short way; one that is held stays; many at one
+    /// place all find room, and what is clear stays where it is.
+    #[test]
+    fn words_keep_apart() {
+        let b = |x: f64, y: f64| (DVec2::new(x, y), DVec2::new(10.0, 3.0));
+        let near = |a: &[DVec2], b: &[[f64; 2]]| assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance((*b).into()) < 0.02), "{a:?} {b:?}");
+        near(&apart(&[b(0.0, 0.0), b(5.0, 4.0), b(50.0, 0.0)], None), &[[0.0, -1.0], [0.0, 1.0], [0.0, 0.0]]);
+        near(&apart(&[b(0.0, 0.0), b(5.0, 4.0)], Some(0)), &[[0.0, 0.0], [0.0, 2.0]]);
+        near(&apart(&[b(0.0, 0.0), b(19.0, 1.0)], None), &[[-0.5, 0.0], [0.5, 0.0]]);
+        assert!(apart(&[], None).is_empty());
+        for n in [2, 7, 40] {
+            let all: Vec<_> = (0..n).map(|i| b(f64::from(i % 3), f64::from(i % 5) * 0.5)).collect();
+            let by = apart(&all, None);
+            for i in 0..all.len() {
+                for j in i + 1..all.len() {
+                    let d = (all[j].0 + by[j] - all[i].0 - by[i]).abs();
+                    assert!(d.x > 19.99 || d.y > 5.99, "{n}: {i} {j} {d}");
+                }
+            }
+        }
+        // a little further on the view they are only a little elsewhere
+        let at = |t: f64| apart(&[b(t, 0.0), b(5.0, 4.0), b(8.0, -3.0)], None);
+        for k in 0..100 {
+            let (p, q) = (at(f64::from(k) * 0.02), at(f64::from(k + 1) * 0.02));
+            assert!(p.iter().zip(&q).all(|(p, q)| p.distance(*q) < 0.1), "{k}: {p:?} {q:?}");
         }
     }
 

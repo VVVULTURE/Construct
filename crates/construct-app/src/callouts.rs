@@ -234,19 +234,25 @@ impl App {
         };
         let spec = Spec { unit: self.doc.units.symbol().into(), ..Default::default() };
         let (mut marks, mut taken, mut done) = (vec![], false, None);
-        for (i, (c, p)) in all.iter().zip(&s.callouts).enumerate() {
-            let Ok(p) = p else { continue };
-            if !self.callout_seen(i, c.id) {
-                continue;
-            }
-            let offset = self.callouts.moving.as_ref().filter(|m| m.0 == i).map_or(c.offset, |m| m.3);
+        // the words keep apart, but for one that is being moved
+        let held = self.callouts.moving.as_ref().map(|m| m.0);
+        let shown: Vec<_> = all
+            .iter()
+            .zip(&s.callouts)
+            .enumerate()
+            .filter(|(i, (c, _))| self.callout_seen(*i, c.id))
+            .filter_map(|(i, (c, p))| Some((i, c, p.as_ref().ok()?.clone(), self.callouts.moving.as_ref().filter(|m| m.0 == i).map_or(c.offset, |m| m.3))))
+            .collect();
+        let laid = labels::lay(&shown, held, &spec, SCALE, &|p| px(p).map(|q| DVec2::new(f64::from(q.x), f64::from(q.y))));
+        for ((i, c, p, offset), l) in shown.iter().zip(laid) {
+            let (i, offset) = (*i, *offset);
             let from = p.span.map_or(p.tips[0], |[a, b]| (a + b) / 2.0);
             let place = from + offset;
             let sel = self.callouts.sel == Some(i);
             // fainter where all it points at is behind the model
             let behind = !sel && p.tips.iter().all(|t| self.covered(&s, *t));
             let ink = if sel { Color32::from_rgb(255, 196, 90) } else if behind { labels::FAINT } else { Color32::from_rgb(214, 232, 255) };
-            let Some(Label { items, tip, centre, half }) = labels::label(i, c, p, offset, &spec, SCALE, &|p| px(p).map(|q| DVec2::new(f64::from(q.x), f64::from(q.y)))) else { continue };
+            let Some(Label { items, tip, centre, half, moved }) = l else { continue };
             let to = |q: DVec2| egui::pos2((tip.x + q.x * SCALE) as f32, (tip.y - q.y * SCALE) as f32);
             let words = egui::Rect::from_two_pos(to(centre - half), to(centre + half));
             painter.rect_filled(words, 2.0, Color32::from_rgba_unmultiplied(22, 25, 32, 170));
@@ -266,7 +272,9 @@ impl App {
                 && let Some(q) = ui.input(|i| i.pointer.press_origin())
             {
                 // (from where it was taken: a drag is one only after some pixels)
-                self.callouts.moving = Some((i, hit(&self.cam, q, place), c.offset, c.offset));
+                // and from where it is seen, which may be beside its own place
+                let seen = px(place).filter(|_| moved != DVec2::ZERO).map_or(c.offset, |a| hit(&self.cam, a + egui::vec2(moved.x as f32, moved.y as f32), place) - from);
+                self.callouts.moving = Some((i, hit(&self.cam, q, place), seen, seen));
             }
             if let (Some(m), Some(q), true) = (&mut self.callouts.moving, r.interact_pointer_pos(), r.dragged()) {
                 m.3 = m.2 + hit(&self.cam, q, m.1) - m.1;

@@ -180,6 +180,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Pictures are traced on the graphics card in strips of about a tenth of a second, so large ones no longer hold up the desktop.
 * A graphics card that does not answer for 30 seconds while rendering is told of, and the processor goes on, instead of waiting for ever.
 * STEP import: a tolerance to a common datum (A-B) keeps both letters, each hole of a group its own annotation, and the depth of a hole is no longer taken for its diameter.
+* The words of annotations on the model keep clear of each other, in the view and in pictures.
 * The annotations on the model can be written into pictures and videos.
 * Named views keep which annotations are shown.
 * The view can show materials in the light of the render (style menu), with soft shadows and darker corners, without its mirrored parts.

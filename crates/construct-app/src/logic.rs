@@ -1152,3 +1152,33 @@ fn baked_up_to_the_marker() {
     r.shown();
     assert!((size(&r) - was).abs() < 1e-9);
 }
+
+/// The words of two annotations at one place stand clear of each other, and one that stands aside
+/// goes with the pointer from where it is seen, not from its own place.
+#[test]
+fn words_that_stand_aside_are_dragged_from_there() {
+    use construct_drawing::AnnotationKind;
+    use construct_model::callout::{Callout, On, Says, Spot};
+    let mut r = Run::new();
+    let body = BodyId(r.add("20"), 0);
+    r.shown();
+    let on = Spot { on: On::Face(FaceRef { body, name: r.a.scene.as_ref().unwrap().body(body).unwrap().face_names[0].clone(), hint: None }), at: DVec3::splat(0.5) };
+    let note = |text: &str| Callout { id: 0, on: vec![on.clone()], says: Says::Symbol(AnnotationKind::Note { text: text.into() }), offset: DVec3::new(0.0, 0.0, 15.0) };
+    r.a.apply(Command::SetCallouts { callouts: vec![note("DEBURR"), note("DRY")] });
+    r.shown();
+    let see = |r: &mut Run| {
+        (0..4).for_each(|_| r.frame(vec![]));
+        ["callout0", "callout1"].map(|n| r.a.handle_rects[n])
+    };
+    let [a, b] = see(&mut r);
+    assert!(!a.intersects(b), "{a:?} {b:?}");
+    // they are left where they were put, in the design
+    assert_eq!(r.a.doc.callouts[0].offset, r.a.doc.callouts[1].offset);
+    let by = egui::vec2(90.0, -60.0);
+    r.drag(b.center(), b.center() + by, egui::Modifiers::NONE);
+    let [a2, b2] = see(&mut r);
+    assert!((b2.center() - b.center() - by).length() < 1.5, "{b:?} {b2:?}");
+    // the other has room now, and is where it was put: half of what they were apart
+    assert!((a2.min.y - a.min.y - (b.min.y - a.min.y) / 2.0).abs() < 1.0 && (a2.min.x - a.min.x).abs() < 1.0, "{a:?} {b:?} {a2:?}");
+    assert_ne!(r.a.doc.callouts[0].offset, r.a.doc.callouts[1].offset);
+}
