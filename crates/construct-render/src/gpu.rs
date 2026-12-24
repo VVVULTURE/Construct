@@ -12,7 +12,7 @@
 use crate::{Camera, Cover, Image, Layer, Picture, Scene, Settings};
 use glam::Vec3;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 /// The procedural textures in WGSL, for any shader that draws Construct's materials.
@@ -38,8 +38,14 @@ fn software_asked() -> bool {
     std::env::var_os("CONSTRUCT_SOFTWARE_GPU").is_some()
 }
 
-/// So long a graphics card may take to answer: a batch of samples takes well under a second, and
-/// Windows resets a card that is stuck after a few.
+/// So long a piece of a picture is to take: the desktop is drawn between two of them, and Windows
+/// resets a card that is at one for a few seconds.
+const PIECE: Duration = Duration::from_millis(80);
+/// The pixels of the first piece, times the samples of each, before it is known how fast the
+/// card is.
+const FIRST: u64 = 1 << 16;
+
+/// So long a graphics card may take to answer. No more than one piece is ever waited for.
 pub const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Waits for all that was given to the card, and no longer than `most`.
@@ -133,6 +139,7 @@ struct Params {
     misc: [f32; 4],    // x: extent, y: ground reflection, z: exposure, w: node count
     lens: [f32; 4],    // x: lens radius, y: focus distance, z: lights, w: how far off a surface a ray begins
     dims: [u32; 4],    // width, height, samples so far, samples this dispatch
+    rows: [u32; 4],    // the first row of this piece
     lamps: [[f32; 4]; 2 * crate::LIGHTS], // place (w: radius) and strength × distance², lens.z of them
 }
 
@@ -149,6 +156,12 @@ pub struct GpuTracer {
     width: u32,
     height: u32,
     samples: u32,
+    /// The row the next piece begins at, and the samples its picture gets.
+    row: u32,
+    spp: u32,
+    /// Pixels times samples in a piece, and how long the last took that was not waited for.
+    pub(crate) much: u64,
+    last: Arc<std::sync::Mutex<Option<Duration>>>,
     /// The middle of the model, which the lights go by, its size, and how far off a surface a ray begins.
     centre: Vec3,
     all: (Vec3, f32),
@@ -376,7 +389,7 @@ impl GpuTracer {
         base.misc = [scene.extent, 0.0, 1.0, scene.nodes.len() as f32];
         base.ground[3] = scene.ground_z;
         base.dims = [width, height, 0, 1];
-        Ok(GpuTracer { device: device.clone(), queue: queue.clone(), pipeline, bind, params, acc, out, base, width, height, samples: 0, centre: scene.centre, all: scene.all, eps: scene.eps })
+        Ok(GpuTracer { device: device.clone(), queue: queue.clone(), pipeline, bind, params, acc, out, base, width, height, samples: 0, row: 0, spp: 1, much: FIRST, last: Default::default(), centre: scene.centre, all: scene.all, eps: scene.eps })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -424,7 +437,7 @@ impl GpuTracer {
             n += 1;
         }
         p.lens = [s.depth_of_field.max(0.0) * focus, focus, n as f32, self.eps];
-        self.samples = 0;
+        (self.samples, self.row) = (0, 0);
         guarded(&self.device, || {
             let mut enc = self.device.create_command_encoder(&Default::default());
             enc.clear_buffer(&self.acc, 0, None);
@@ -433,11 +446,46 @@ impl GpuTracer {
         })
     }
 
-    /// Adds `spp` samples per pixel (queued on the GPU; this does not wait for them).
+    /// Adds `spp` samples per pixel, piece by piece; the last of them is only queued.
     pub fn step(&mut self, spp: u32) -> Result<(), String> {
-        let spp = spp.max(1);
+        loop {
+            let began = Instant::now();
+            if self.piece(spp)? {
+                return Ok(());
+            }
+            self.wait()?;
+            self.took(began.elapsed());
+        }
+    }
+
+    /// Queues the next piece of a picture with `spp` more samples per pixel, then `done` once
+    /// the GPU has finished it (call [`poll`](Self::poll) now and then for it to run), so pieces
+    /// never pile up. [`samples`](Self::samples) are more when all of the picture has them.
+    pub fn step_then(&mut self, spp: u32, done: impl FnOnce() + Send + 'static) -> Result<(), String> {
+        let last = std::mem::take(&mut *self.last.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(t) = last {
+            self.took(t);
+        }
+        let (began, last) = (Instant::now(), self.last.clone());
+        self.piece(spp)?;
+        guarded(&self.device, || {
+            self.queue.on_submitted_work_done(move || {
+                *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(began.elapsed());
+                done();
+            });
+            Ok(())
+        })
+    }
+
+    /// Queues so many rows as should take about [`PIECE`]; whether they were the last.
+    pub(crate) fn piece(&mut self, spp: u32) -> Result<bool, String> {
+        // (all of one picture get the same)
+        let (spp, from) = if self.row == 0 { (spp.max(1), 0) } else { (self.spp, self.row) };
+        let rows = (self.much / (u64::from(self.width) * u64::from(spp)) / u64::from(WG) * u64::from(WG)).clamp(u64::from(WG), u64::from(self.height).next_multiple_of(u64::from(WG))) as u32;
+        let to = (from + rows).min(self.height);
         let mut p = self.base;
         p.dims = [self.width, self.height, self.samples, spp];
+        p.rows = [from, 0, 0, 0];
         guarded(&self.device, || {
             self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
             let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("trace") });
@@ -445,23 +493,23 @@ impl GpuTracer {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("trace"), timestamp_writes: None });
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.bind, &[]);
-                pass.dispatch_workgroups(self.width.div_ceil(WG), self.height.div_ceil(WG), 1);
+                pass.dispatch_workgroups(self.width.div_ceil(WG), (to - from).div_ceil(WG), 1);
             }
             self.queue.submit([enc.finish()]);
             Ok(())
         })?;
-        self.samples += spp;
-        Ok(())
+        let all = to == self.height;
+        (self.row, self.spp) = (if all { 0 } else { to }, spp);
+        if all {
+            self.samples += spp;
+        }
+        Ok(all)
     }
 
-    /// [`step`](Self::step), then `done` once the GPU has finished those samples (call
-    /// [`poll`](Self::poll) now and then for it to run), so steps never pile up.
-    pub fn step_then(&mut self, spp: u32, done: impl FnOnce() + Send + 'static) -> Result<(), String> {
-        self.step(spp)?;
-        guarded(&self.device, || {
-            self.queue.on_submitted_work_done(done);
-            Ok(())
-        })
+    /// The next piece is larger or smaller by how long one took, but no more than twice as large.
+    pub(crate) fn took(&mut self, t: Duration) {
+        let by = (PIECE.as_secs_f64() / t.as_secs_f64().max(1e-4)).clamp(0.05, 2.0);
+        self.much = ((self.much as f64 * by) as u64).clamp(1 << 12, 1 << 26);
     }
 
     /// Lets finished work report back without waiting.
@@ -522,7 +570,7 @@ pub fn render_gpu(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, cam
     let mut t = GpuTracer::new(device, queue, scene, s.width as u32, s.height as u32)?;
     t.restart(cam, s)?;
     let total = s.samples.max(1) as u32;
-    // a few samples per dispatch keeps each one short (desktops reset GPUs that hang)
+    // (a small picture is one piece)
     let per = (4_000_000 / (s.width * s.height).max(1)).clamp(1, 16) as u32;
     while t.samples() < total {
         t.step(per.min(total - t.samples()))?;

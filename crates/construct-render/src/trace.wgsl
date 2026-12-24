@@ -15,6 +15,7 @@ struct Params {
     misc: vec4f,
     lens: vec4f,
     dims: vec4u,
+    rows: vec4u, // x: the first row of this piece
     // lens.z lights: place (w: radius), then strength times the distance squared
     lamps: array<vec4f, 8>,
 };
@@ -403,7 +404,8 @@ fn aces(x0: f32) -> f32 {
 }
 
 @compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) gid: vec3u) {
+fn main(@builtin(global_invocation_id) here: vec3u) {
+    let gid = here + vec3u(0u, p.rows.x, 0u);
     let w = p.dims.x;
     let h = p.dims.y;
     if (gid.x >= w || gid.y >= h) { return; }

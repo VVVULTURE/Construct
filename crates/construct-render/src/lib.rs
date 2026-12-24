@@ -1952,6 +1952,49 @@ mod tests {
         assert_eq!(t.read().unwrap().rgba.len(), 4 << 20);
     }
 
+    /// Drawn in pieces a picture is the same to the last bit as in one, also where one ends amid
+    /// a picture and it is begun again; and the pieces go by how long they take.
+    #[test]
+    fn pieces_make_the_same_picture() {
+        let Ok((dev, q, _)) = device() else { return eprintln!("no GPU adapter: not tested") };
+        let meshes = vec![cube(Vec3::ZERO, 10.0)];
+        let (cam, s) = (Camera::fit(&meshes, -60.0, 30.0), Settings { width: 101, height: 77, ..Default::default() });
+        let mut t = gpu::GpuTracer::new(&dev, &q, &Scene::new(&meshes), 101, 77).unwrap();
+        let mut picture = |much: u64| {
+            t.restart(&cam, &s).unwrap();
+            let mut n = 0;
+            for spp in [3, 2] {
+                t.much = much;
+                while !t.piece(spp).unwrap() { n += 1 }
+                n += 1;
+            }
+            assert_eq!(t.samples(), 5);
+            (n, t.read().unwrap().rgba)
+        };
+        let whole = picture(1 << 26);
+        // 8 rows at the least, so 10 pieces of 77; 16 rows of 101 with 3 samples are 4848
+        let (small, some) = (picture(1), picture(4848));
+        assert_eq!((whole.0, small.0, some.0), (2, 20, 5 + 4));
+        assert!(whole.1 == small.1 && whole.1 == some.1);
+        t.restart(&cam, &s).unwrap();
+        t.much = 1;
+        assert!(!t.piece(3).unwrap() && t.samples() == 0);
+        assert!(picture_of(&mut t, &cam, &s) == whole.1);
+        // twice as long as it should: half as much; at most twice as much
+        t.much = 100_000;
+        t.took(std::time::Duration::from_millis(160));
+        assert_eq!(t.much, 50_000);
+        t.took(std::time::Duration::from_millis(1));
+        assert_eq!(t.much, 100_000);
+    }
+
+    fn picture_of(t: &mut gpu::GpuTracer, cam: &Camera, s: &Settings) -> Vec<u8> {
+        t.restart(cam, s).unwrap();
+        t.step(3).unwrap();
+        t.step(2).unwrap();
+        t.read().unwrap().rgba
+    }
+
     /// A turntable GIF: frames added one at a time, scaled down to the width limit, looping;
     /// it decodes back to the same number of frames, and an existing file is not replaced.
     #[test]
@@ -1999,5 +2042,51 @@ mod compile_time {
         let g = crate::gpu::GpuTracer::new(&dev, &q, &sc, 16, 16);
         let _ = dev.poll(wgpu::PollType::wait_indefinitely());
         println!("{name}: {:.2} s, {}", t.elapsed().as_secs_f64(), g.is_ok());
+    }
+
+    /// How long the longest batch takes that is ever waited for, on a heavy scene: many small
+    /// balls, a third of them clear, filling the picture.
+    #[test]
+    #[ignore = "a measurement"]
+    fn of_the_longest_batch() {
+        use crate::*;
+        let (dev, q, name) = crate::gpu::headless_device().unwrap();
+        let ball = |c: Vec3, clear: f32| {
+            let (n, m) = (32u32, 24u32);
+            let mut positions = vec![];
+            for j in 0..=m {
+                for i in 0..=n {
+                    let (a, b) = (i as f32 / n as f32 * std::f32::consts::TAU, j as f32 / m as f32 * std::f32::consts::PI);
+                    positions.push((c + Vec3::new(a.cos() * b.sin(), a.sin() * b.sin(), b.cos()) * 1.2).to_array());
+                }
+            }
+            let indices = (0..m).flat_map(|j| (0..n).flat_map(move |i| { let k = j * (n + 1) + i; [k, k + n + 1, k + 1, k + 1, k + n + 1, k + n + 2] })).collect();
+            Mesh { positions, indices, color: [0.7; 3], finish: Finish { transmission: clear, roughness: 0.1, ..Finish::default() }, cover: None, layers: vec![], place: glam::Affine3A::IDENTITY }
+        };
+        let meshes: Vec<Mesh> = (0..1000).map(|i| ball(Vec3::new((i % 10) as f32, (i / 10 % 10) as f32, (i / 100) as f32) * 2.0, if i % 3 == 0 { 0.9 } else { 0.0 })).collect();
+        let sc = Scene::new(&meshes);
+        let cam = Camera { eye: Vec3::new(26.0, -14.0, 22.0), target: Vec3::splat(9.0), up: Vec3::Z, fov_y: 0.6, ortho_half_height: None };
+        println!("{name}, {} triangles", meshes.iter().map(|m| m.indices.len() / 3).sum::<usize>());
+        for (w, h) in [(1280, 720), (3840, 2160), (7680, 4320), (8000, 8000)] {
+            let per = (4_000_000 / (w * h) as usize).clamp(1, 16) as u32;
+            let mut t = match crate::gpu::GpuTracer::new(&dev, &q, &sc, w, h) { Ok(t) => t, Err(e) => { println!("{w} x {h}: {e}"); continue } };
+            t.restart(&cam, &Settings { width: w as usize, height: h as usize, ..Default::default() }).unwrap();
+            t.step(1).unwrap();
+            t.wait().unwrap();
+            let all: Vec<f64> = (0..8).map(|_| { let s = std::time::Instant::now(); t.step(per).unwrap(); t.wait().unwrap(); s.elapsed().as_secs_f64() * 1e3 }).collect();
+            let mut longest = 0.0f64;
+            for _ in 0..2 {
+                loop {
+                    let s = std::time::Instant::now();
+                    let done = t.piece(per).unwrap();
+                    t.wait().unwrap();
+                    longest = longest.max(s.elapsed().as_secs_f64() * 1e3);
+                    t.took(s.elapsed());
+                    if done { break }
+                }
+            }
+            println!("longest piece {longest:.0} ms");
+            println!("{w} x {h}, {per} samples: batches of {all:.0?} ms");
+        }
     }
 }

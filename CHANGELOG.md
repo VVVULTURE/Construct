@@ -177,6 +177,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `construct render --named NAME` renders from a named view, `--all-named` a picture of every one into a folder; the Render panel has a button for that.
 * Drawings take views from named views, in the panel of the sheet and with `construct drawing --named NAME`.
 * The parts list can stand on sheets of its own, going on from one to the next, while the views keep their balloons.
+* Pictures are traced on the graphics card in strips of about a tenth of a second, so large ones no longer hold up the desktop.
 * A graphics card that does not answer for 30 seconds while rendering is told of, and the processor goes on, instead of waiting for ever.
 * STEP import: a tolerance to a common datum (A-B) keeps both letters, each hole of a group its own annotation, and the depth of a hole is no longer taken for its diameter.
 * The annotations on the model can be written into pictures and videos.
