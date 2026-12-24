@@ -318,7 +318,7 @@ fn refine(a: DVec3, b: DVec3, f: &dyn Fn(DVec2) -> DVec3, tol: f64, depth: u32, 
 }
 
 /// Drops points that lie within `tol` of the line through their kept neighbours.
-fn simplify(pts: &[DVec3], tol: f64) -> Vec<DVec3> {
+pub(crate) fn simplify(pts: &[DVec3], tol: f64) -> Vec<DVec3> {
     if pts.len() < 3 {
         return pts.to_vec();
     }

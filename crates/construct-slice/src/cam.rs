@@ -80,6 +80,10 @@ pub struct Pass {
     /// The end of the pass before this one, when the straight way from there to this one's start
     /// was found clear of the part at this depth: only from there may the tool stay down.
     pub from: Option<DVec2>,
+    /// Where it starts nothing is in the way from above, down to its own depth.
+    pub open: bool,
+    /// It goes down in a helix of this radius about its one point, from this height.
+    pub helix: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -295,12 +299,36 @@ pub(crate) struct Room<'a> {
     /// What the walls keep of the stock.
     pub walls: Option<f64>,
     pub drill: bool,
+    /// Roughing keeps the angle of contact below this (rad), in `there`: the material as it is.
+    pub even: Option<(f64, &'a Field)>,
     /// Set from elsewhere, it ends the work.
     pub stop: &'a std::sync::atomic::AtomicBool,
 }
 
 /// How far the cutter stays away from what holds the part, beside it and over it (mm).
 pub(crate) const CLEAR: f64 = 1.0;
+
+/// The passes that clear one height with an even load.
+#[allow(clippy::too_many_arguments)]
+fn even_load(g: &Grid, d: &[f64], first: f64, limit: &[f64], r: f64, most: f64, there: &Field, z: f64, over: f64, gone: &mut Bits, stop: &std::sync::atomic::AtomicBool) -> Vec<Pass> {
+    let mut solid = vec![0u64; (g.nx * g.ny).div_ceil(64)];
+    for k in 0..g.nx * g.ny {
+        let q = ((g.centre(k % g.nx, k / g.nx) - there.lo) / there.cell).floor();
+        if q.x >= 0.0 && q.y >= 0.0 && (q.x as usize) < there.nx && (q.y as usize) < there.ny && there.z[q.y as usize * there.nx + q.x as usize] > z + even::FILM {
+            set(&mut solid, k);
+        }
+    }
+    solid.iter_mut().zip(gone.iter()).for_each(|(s, g)| *s &= !g);
+    let (ways, took) = even::clear(&even::Area { g, to_part: d, first, limit, r, most, stop }, solid);
+    gone.iter_mut().zip(&took).for_each(|(g, t)| *g |= t);
+    let pass = |w: even::Stretch| {
+        // only what lies on a straight line is left out: the angle is kept by the places as they are
+        let line: Vec<DVec3> = w.pts.iter().map(|p| p.extend(z)).collect();
+        let pts = if line.len() > 2 { cam3d::simplify(&line, 1e-6) } else { line }.iter().map(|p| p.truncate()).collect();
+        Pass { kind: MoveKind::Rough, z, pts, closed: false, from: w.from, open: true, helix: w.helix.map(|h| (h, over)) }
+    };
+    ways.into_iter().map(pass).collect()
+}
 
 /// Plans 2.5D toolpaths for a part, in a box round it.
 pub fn plan(mesh: &TriMesh, s: &MillSettings) -> Result<Toolpath, String> {
@@ -316,6 +344,7 @@ pub fn plan(mesh: &TriMesh, s: &MillSettings) -> Result<Toolpath, String> {
         rough: true,
         walls: s.finish.then_some(0.0),
         drill: s.drill_max_diameter > 0.0,
+        even: None,
         stop: &std::sync::atomic::AtomicBool::new(false),
     };
     plan_in(mesh, s, &room)
@@ -346,9 +375,11 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
     // what holds the part may reach in from the sides
     let pad = 4.0 * s.cell + 1.0 + if room.fixtures.is_some() { r + CLEAR } else { 0.0 };
     let size = (stock_max - stock_min).truncate() + 2.0 * (reach + DVec2::splat(pad));
-    let cell = s.cell.max((size.x * size.y / 4.0e6).sqrt());
+    // an even load is planned on the very cells it is measured on afterwards
+    let cell = room.even.map_or(s.cell.max((size.x * size.y / 4.0e6).sqrt()), |e| e.1.cell);
+    let o = stock_min.truncate() - reach - DVec2::splat(pad);
     let g = Grid {
-        o: stock_min.truncate() - reach - DVec2::splat(pad),
+        o: room.even.map_or(o, |e| e.1.lo - ((e.1.lo - o) / cell).ceil() * cell),
         cell,
         nx: (size.x / cell).ceil() as usize + 1,
         ny: (size.y / cell).ceil() as usize + 1,
@@ -402,7 +433,9 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
         keep_out.push(acc.clone());
     }
     // cells inside the region the tool centre may visit (a rectangle)
-    let (cmin, cmax) = (stock_min.truncate() - DVec2::splat(r), stock_max.truncate() + DVec2::splat(r));
+    // (with an even load it begins beside the stock, not at its edge)
+    let beside = DVec2::splat(r + if room.even.is_some() { 4.0 * g.cell } else { 0.0 });
+    let (cmin, cmax) = (stock_min.truncate() - beside, stock_max.truncate() + beside);
     let rect: Vec<f64> = (0..g.nx * g.ny)
         .map(|c| {
             let p = g.centre(c % g.nx, c / g.nx);
@@ -417,7 +450,7 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
         // with nothing to go round, the loops go in from the edge of the stock
         let free = avoid.iter().all(|w| *w == 0);
         let d: &[f64] = &if free { rect.iter().map(|q| q + first).collect() } else { distance_inside(&g, avoid, false) };
-        let pass = |kind: MoveKind| move |pts: Vec<DVec2>| Pass { kind, z, pts, closed: true, from: None };
+        let pass = |kind: MoveKind| move |pts: Vec<DVec2>| Pass { kind, z, pts, closed: true, from: None, open: false, helix: None };
         let mut rough: Vec<Pass> = if room.rough { rings(&g, d, limit, first, so, r).into_iter().map(pass(MoveKind::Rough)).collect() } else { vec![] };
         let mut walls = Vec::new();
         if free {
@@ -438,9 +471,26 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
         }
         let over = if k == 0 { top } else { levels[k - 1] };
         let (mut rough, mut walls) = (Vec::new(), Vec::new());
+        // with an even load the level goes first: then the floors can be begun from beside them
+        let even = room.even.filter(|_| room.rough);
+        let mut gone = vec![0u64; if even.is_some() { slabs[0].len() } else { 0 }];
+        let mut evenly = |z: f64, avoid: &Bits| {
+            let (most, there) = even.expect("asked for");
+            let free = avoid.iter().all(|w| *w == 0);
+            let d: Vec<f64> = if free { rect.iter().map(|q| q + first).collect() } else { distance_inside(&g, avoid, false) };
+            even_load(&g, &d, first, &rect, r, most, there, z, over, &mut gone, room.stop)
+        };
+        if even.is_some() {
+            rough.extend(evenly(levels[k], &keep_out[k]));
+        }
         // floors between this level and the one above are cut at their own height: the level
         // above leaves them too high and this one goes round them
-        for (z, tris) in floors.iter().rev().filter(|f| f.0 > levels[k] + 1e-3 && f.0 < over - 1e-3) {
+        let mut between: Vec<_> = floors.iter().filter(|f| f.0 > levels[k] + 1e-3 && f.0 < over - 1e-3).collect();
+        if even.is_none() {
+            between.reverse();
+        }
+        // (with an even load the deeper first: what went there is gone for the higher as well)
+        for (z, tris) in between {
             let mut floor = vec![0u64; slabs[0].len()];
             tris.iter().for_each(|t| cover(&g, t, &mut floor));
             let mut above = if k == 0 { vec![0u64; floor.len()] } else { keep_out[k - 1].clone() };
@@ -451,12 +501,19 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
             if floor.iter().all(|w| *w == 0) {
                 continue;
             }
+            if even.is_some() {
+                rough.extend(evenly(*z, &above));
+                continue;
+            }
             let to_floor = distance_inside(&g, &floor, false);
             // beside a wall the tool's middle may have to stay a whole radius off a narrow floor
             let limit: Vec<f64> = to_floor.iter().zip(&rect).map(|(f, q)| (r - f).min(*q)).collect();
             let (a, b) = work(*z, &above, &limit);
             rough.extend(a);
             walls.extend(b);
+        }
+        if even.is_some() {
+            return (rough, walls);
         }
         let (a, b) = work(levels[k], &keep_out[k], &rect);
         rough.extend(a);
@@ -481,7 +538,7 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
             });
         }
         for (c, _, zb) in &holes {
-            passes.push(Pass { kind: MoveKind::Drill, z: *zb, pts: vec![*c], closed: false, from: None });
+            passes.push(Pass { kind: MoveKind::Drill, z: *zb, pts: vec![*c], closed: false, from: None, open: false, helix: None });
         }
     }
     let over = room.fixtures.iter().flat_map(|f| &f.positions).map(|p| p[2] as f64).fold(top, f64::max);
@@ -556,6 +613,26 @@ pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
             at = DVec3::new(first.x, first.y, safe);
             continue;
         }
+        if let Some((wide, over)) = p.helix {
+            // a turn goes down a twentieth of its length, about 3 degrees
+            let turns = ((over - p.z) / (2.0 * PI * wide / 20.0)).ceil().max(1.0);
+            let on = |t: f64| first + DVec2::from_angle(2.0 * PI * t) * wide;
+            let (a, top) = (on(0.0), (over + 1.0).min(tp.stock_max.z + 1.0).min(safe));
+            let _ = writeln!(o, "(helix down into full material)\nG0 Z{safe:.3}\nG0 X{:.3} Y{:.3}\nG0 Z{top:.3}\nG1 Z{over:.3} F{:.0}", a.x, a.y, s.plunge_feed);
+            st.rapid_length += (safe - at.z).max(0.0) + (a - at.truncate()).length() + (safe - top);
+            // and once round at the bottom
+            let n = 36 * (turns as usize + 1);
+            for k in 1..=n {
+                let t = k as f64 / 36.0;
+                let (q, z) = (on(t), (over + (p.z - over) * t / turns).max(p.z));
+                let _ = writeln!(o, "G1 X{:.3} Y{:.3} Z{z:.3}", q.x, q.y);
+            }
+            let _ = writeln!(o, "G1 X{:.3} Y{:.3}\n(even load from here)", first.x, first.y);
+            let long = 2.0 * PI * wide * (turns + 1.0) + (top - over) + wide;
+            st.cut(p.kind, long, long / s.plunge_feed);
+            at = first.extend(p.z);
+            continue;
+        }
         let start = DVec3::new(first.x, first.y, p.z);
         // stay down only where the plan found the way clear, from the very place it looked from
         let hop = (start - at).truncate().length();
@@ -566,7 +643,8 @@ pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
             let up = safe - at.z;
             // rapids end above the stock, or above where the tool has been at this very place:
             // from there on there may be material in the way
-            let down = been.depth(first).map_or(f64::INFINITY, |z| z.max(p.z) + 1.0).min(tp.stock_max.z + 1.0).min(safe);
+            let known = if p.open { Some(p.z) } else { been.depth(first) };
+            let down = known.map_or(f64::INFINITY, |z| z.max(p.z) + 1.0).min(tp.stock_max.z + 1.0).min(safe);
             let _ = writeln!(o, "G0 Z{safe:.3}\nG0 X{:.3} Y{:.3}\nG0 Z{down:.3}", start.x, start.y);
             let _ = writeln!(o, "G1 Z{:.3} F{:.0}", p.z, s.plunge_feed);
             st.rapid_length += up.max(0.0) + hop + (safe - down);
@@ -896,8 +974,13 @@ impl Field {
         let (level, long) = (p.z == q.z, l2.sqrt());
         let slope = (q.z - p.z) / long;
         let mut most = 0.0f64;
+        let lowest = p.z.min(q.z);
         for j in j0..=j1 {
             for i in i0..=i1 {
+                // most of what is under a cutter has gone before
+                if stock[j * nx + i] <= lowest {
+                    continue;
+                }
                 let c = lo + DVec2::new((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell);
                 let t = if l2 > 0.0 { ((c - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
                 let off = (a + d * t - c).length_squared();
@@ -1279,7 +1362,7 @@ mod tests {
         assert!(!h.contains("Drilling") && !h.contains("CHECK") && h.matches("<svg").count() == 1);
         // a hole the cutter does not fit, zero off the stock, and no simulation
         tp.holes.push((DVec2::new(1.0, 2.0), 5.0, 0.0));
-        tp.passes.push(Pass { kind: MoveKind::Drill, z: 0.0, pts: vec![DVec2::new(1.0, 2.0)], closed: false, from: None });
+        tp.passes.push(Pass { kind: MoveKind::Drill, z: 0.0, pts: vec![DVec2::new(1.0, 2.0)], closed: false, from: None, open: false, helix: None });
         (tp.stock_min.x, tp.stock_max.z) = (3.0, -2.0);
         let h = setup_sheet(&tp, &mill_gcode(&tp).1, &job(None));
         for want in ["<td>3.00 mm outside the left side of the stock</td>", "<td>2.00 mm above the top of the stock</td>", "which drills them all: 1.", "<td>1.00, 2.00</td><td>5.00</td><td>0.00</td>", "Not simulated"] {

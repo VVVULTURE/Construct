@@ -2055,6 +2055,7 @@ fn mill_setup(p: &str, out: &str, name: &str, sheet: Option<&str>, args: &[Strin
     println!("{}: zero, G{}, is {}; up is {}", m.name, m.wcs, m.zero, m.up);
     for (d, o) in m.work.done.iter().map(|d| (d, &m.operations[d.op])) {
         println!("  {}: T{} {}, cutting {:.0} mm, about {:.1} min", o.name, o.cutter.number, o.cutter.name, d.stats.length, d.stats.time_min);
+        d.load().iter().for_each(|l| println!("    even load: {l}"));
         d.notes.iter().for_each(|n| println!("    check: {n}"));
     }
     println!("followed: nothing cuts into the part; up to {:.3} mm of material left on it", m.work.left.rest);

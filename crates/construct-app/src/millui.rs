@@ -277,7 +277,7 @@ impl App {
         (o.rpm, o.feed, o.plunge) = (sf.rpm.round(), sf.feed.round(), sf.plunge.round());
         let deep = format!("{} mm", sim::trim(sf.stepdown));
         match &mut o.kind {
-            MillKind::Clear(k) => (k.stepdown, k.stepover) = (deep, if sf.stepover > 0.0 { sf.stepover } else { k.stepover }),
+            MillKind::Clear(k) => (k.stepdown, k.stepover) = (deep, if sf.stepover > 0.0 { sf.stepover.min(if k.even { 0.5 } else { 1.0 }) } else { k.stepover }),
             MillKind::Walls(k) => k.stepdown = deep,
             MillKind::Drill(k) => k.peck = deep,
             MillKind::Finish(_) => {}
@@ -293,7 +293,7 @@ impl App {
         let lib = self.camlib.selected.and_then(|i| self.camlib.tools.get(i)).filter(|t| t.cam_tool() == m.tool);
         let c = lib.map_or_else(|| Cutter { name: mm(m.tool.diameter), diameter: m.tool.diameter, flutes: m.tool.flutes, flute_length: m.tool.flute_length, ..Default::default() }, cutter);
         let op = |id, kind: MillKind| MillOperation { id, name: kind.title().into(), off: false, cutter: c.clone(), rpm: m.spindle_rpm, feed: m.feed, plunge: m.plunge_feed, kind };
-        let mut operations = vec![op(1, MillKind::Clear(Clear { stepover: m.stepover, stepdown: mm(m.stepdown), leave: mm(m.allowance), bottom: String::new() }))];
+        let mut operations = vec![op(1, MillKind::Clear(Clear { even: false, stepover: m.stepover, stepdown: mm(m.stepdown), leave: mm(m.allowance), bottom: String::new() }))];
         if m.finish {
             operations.push(op(2, MillKind::Walls(Walls { stepdown: mm(m.stepdown), ..Default::default() })));
         }
@@ -744,8 +744,16 @@ impl App {
         match &mut o.kind {
             MillKind::Clear(k) => {
                 let mut share = k.stepover * 100.0;
-                if number(ui, "mill-stepover", "stepover, of its Ø", &mut share, 5.0..=100.0, " %") {
+                if number(ui, "mill-stepover", "stepover, of its Ø", &mut share, 5.0..=if k.even { 50.0 } else { 100.0 }, " %") {
                     k.stepover = share / 100.0;
+                }
+                let r = ui.checkbox(&mut k.even, "even load").on_hover_text("The cutter is never in more material than a cut of this stepover along a straight wall. It goes in curves instead of rounds, and may leave a little in inner corners.");
+                mark(ui, "mill-even", &r);
+                if r.changed() && k.even {
+                    k.stepover = k.stepover.min(0.5);
+                }
+                if k.even {
+                    ui.label(RichText::new(format!("in material over {:.0}° at most", construct_slice::even::contact_of(k.stepover).to_degrees())).small());
                 }
                 field(ui, "mill-stepdown", "stepdown", &mut k.stepdown, scene, mm);
                 field(ui, "mill-leave", "leaves on walls", &mut k.leave, scene, mm);
@@ -781,6 +789,9 @@ impl App {
                 for d in &m.work.done {
                     let o = &m.operations[d.op];
                     ui.label(RichText::new(format!("{}: {:.1} min{}", o.name, d.stats.time_min, if d.holes > 0 { format!(", {} holes", d.holes) } else { String::new() })).small());
+                    if let Some(l) = d.load() {
+                        ui.label(RichText::new(format!("{l}, measured from the program")).small());
+                    }
                     d.notes.iter().for_each(|n| drop(ui.colored_label(NEED, format!("Check: {}: {n}.", o.name))));
                 }
                 let l = &m.work.left;

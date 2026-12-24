@@ -278,6 +278,7 @@ pub fn work_sheet(w: &Work, held: &Held, ops: &[Operation], c: &Clamped) -> Stri
     });
     tables.push(("Steps, in order".into(), ["Step", "Cutter", "Down to Z", "rpm", "Feed, mm/min", "Minutes", "File"].map(String::from).to_vec(), steps.collect()));
     let mut notes: Vec<String> = w.done.iter().flat_map(|d| d.notes.iter().map(|n| format!("CHECK: {}: {n}.", ops[d.op].name))).collect();
+    notes.extend(w.done.iter().filter_map(|d| Some(format!("{}: {}, measured from the program.", ops[d.op].name, d.load()?))));
     if w.programs.len() > 1 {
         notes.push("There is a file for each cutter. After a change of cutter set Z0 again; X0 and Y0 stay.".into());
     }

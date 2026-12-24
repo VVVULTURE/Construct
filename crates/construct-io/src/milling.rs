@@ -156,7 +156,7 @@ fn operation(n: &Numbers, o: &MillOperation) -> Result<Operation, String> {
     let of = |what: &str, t: &str| n.of(&format!("{}: {what}", o.name), t, Dim::LENGTH);
     let maybe = |what: &str, t: &str| n.maybe(&format!("{}: {what}", o.name), t, Dim::LENGTH);
     let kind = match &o.kind {
-        MillKind::Clear(c) => Kind::Clear { stepover: c.stepover, stepdown: more("the stepdown", of("the stepdown", &c.stepdown)?)?, leave: not_less("what stays on the walls", maybe("what stays on the walls", &c.leave)?)?, bottom: maybe("how deep to go", &c.bottom)? },
+        MillKind::Clear(c) => Kind::Clear { even: c.even, stepover: c.stepover, stepdown: more("the stepdown", of("the stepdown", &c.stepdown)?)?, leave: not_less("what stays on the walls", maybe("what stays on the walls", &c.leave)?)?, bottom: maybe("how deep to go", &c.bottom)? },
         MillKind::Walls(w) => Kind::Walls { stepdown: more("the stepdown", of("the stepdown", &w.stepdown)?)?, leave: not_less("what stays on the walls", maybe("what stays on the walls", &w.leave)?)?, bottom: maybe("how deep to go", &w.bottom)? },
         MillKind::Drill(d) => Kind::Drill { largest: maybe("the largest hole", &d.largest)?.map(|v| more("the largest hole", v)).transpose()?, peck: more("the peck", of("the peck", &d.peck)?)? },
         MillKind::Finish(f) => Kind::Finish { stepover: more("the stepover", of("the stepover", &f.stepover)?)?, along_y: f.along_y, tolerance: more("the tolerance", of("the tolerance", &f.tolerance)?)? },

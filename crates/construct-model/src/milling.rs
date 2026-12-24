@@ -161,6 +161,10 @@ pub enum MillKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Clear {
+    /// Keeps the load on the cutter even: it is never in material over a larger angle than a cut
+    /// of this stepover along a straight wall has.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub even: bool,
     /// How far one round is from the next, as a share of the cutter's diameter.
     pub stepover: f64,
     pub stepdown: String,
@@ -250,7 +254,7 @@ impl Default for MillKind {
 }
 impl Default for Clear {
     fn default() -> Self {
-        Clear { stepover: 0.4, stepdown: "2 mm".into(), leave: "0.3 mm".into(), bottom: String::new() }
+        Clear { even: false, stepover: 0.4, stepdown: "2 mm".into(), leave: "0.3 mm".into(), bottom: String::new() }
     }
 }
 impl Default for Walls {
@@ -571,6 +575,16 @@ mod tests {
         // and so does a parameter
         h.apply(&mut doc, &Command::SetParam { name: "wide".into(), expr: "17 mm".into(), comment: String::new() }).unwrap();
         assert!(mark(&doc, 1) != first);
+    }
+
+    #[test]
+    fn an_even_load_is_written_only_when_it_is_wanted() {
+        // what was written before there was such a thing reads and writes as it did, and its mark stays
+        let plain = serde_json::to_string(&Clear::default()).unwrap();
+        assert!(!plain.contains("even"), "{plain}");
+        assert!(!serde_json::from_str::<Clear>(&plain).unwrap().even);
+        let even = Clear { even: true, ..Default::default() };
+        assert_eq!(serde_json::from_str::<Clear>(&serde_json::to_string(&even).unwrap()).unwrap(), even);
     }
 
     #[test]

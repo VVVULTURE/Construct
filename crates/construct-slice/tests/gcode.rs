@@ -241,7 +241,7 @@ fn a_program_is_checked_as_it_is_written() {
     let mut tp = plan(&mesh, &MillSettings::default()).unwrap();
     // a hole through the floor of the pocket, as if one had been found
     tp.holes.push((glam::DVec2::new(20.0, 15.0), 6.0, 5.0));
-    tp.passes.push(Pass { kind: MoveKind::Drill, z: 5.0, pts: vec![glam::DVec2::new(20.0, 15.0)], closed: false, from: None });
+    tp.passes.push(Pass { kind: MoveKind::Drill, z: 5.0, pts: vec![glam::DVec2::new(20.0, 15.0)], closed: false, from: None, open: false, helix: None });
     let (g, _) = mill_gcode(&tp);
     for post in Post::ALL {
         let code = post_process(&g, post, 3);

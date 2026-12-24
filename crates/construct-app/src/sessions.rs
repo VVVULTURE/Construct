@@ -405,7 +405,7 @@ fn setups(d: &mut Dice, s: &Scene) -> Vec<construct_model::milling::MillSetup> {
         for n in 1..2 + d.below(4) as u32 {
             let step = mm(1.0 + d.below(5) as f64);
             let (shape, kind) = match d.below(6) {
-                0 | 1 => (CutterShape::Flat, MillKind::Clear(Clear { stepover: 0.2 + 0.2 * d.below(5) as f64, stepdown: step, leave: mm(0.1 * d.below(6) as f64), bottom: String::new() })),
+                0 | 1 => (CutterShape::Flat, MillKind::Clear(Clear { even: d.below(3) == 0, stepover: 0.1 + 0.1 * d.below(5) as f64 + if d.below(4) == 0 { 0.5 } else { 0.0 }, stepdown: step, leave: mm(0.1 * d.below(6) as f64), bottom: String::new() })),
                 2 | 3 => (CutterShape::Flat, MillKind::Walls(Walls { stepdown: step, ..Default::default() })),
                 4 => (CutterShape::Drill, MillKind::Drill(Drill { largest: ["", "12 mm"][d.below(2)].into(), peck: step })),
                 _ => ([CutterShape::Flat, CutterShape::Ball][d.below(2)], MillKind::Finish(Finish { stepover: mm(0.5 + d.below(4) as f64 / 2.0), along_y: d.below(2) == 0, ..Default::default() })),
@@ -423,7 +423,7 @@ fn setups(d: &mut Dice, s: &Scene) -> Vec<construct_model::milling::MillSetup> {
 
 /// A refusal that is the planner's own fault: it made a program that must not be run.
 fn unsound(e: &str) -> bool {
-    [" cuts ", "is a rapid move", "cannot be read", "is not known here", "broke down", "kernel failed"].iter().any(|w| e.contains(w))
+    [" cuts ", "is a rapid move", "in material over", "cannot be read", "is not known here", "broke down", "kernel failed"].iter().any(|w| e.contains(w))
 }
 
 /// Files for a session to take: designs that have others in them, and changed ones.

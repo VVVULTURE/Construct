@@ -44,8 +44,9 @@ pub struct Operation {
 /// Lengths in mm, heights over zero.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
-    /// `stepover` is a share of the cutter's diameter.
-    Clear { stepover: f64, stepdown: f64, leave: f64, bottom: Option<f64> },
+    /// `stepover` is a share of the cutter's diameter. With `even` the cutter is never in material
+    /// over a larger angle than such a stepover has along a straight wall, but for the helix down.
+    Clear { even: bool, stepover: f64, stepdown: f64, leave: f64, bottom: Option<f64> },
     Walls { stepdown: f64, leave: f64, bottom: Option<f64> },
     /// Round holes that go through, up to `largest`; none: as wide as the drill.
     Drill { largest: Option<f64>, peck: f64 },
@@ -61,8 +62,18 @@ pub struct Done {
     pub lines: Vec<Vec<DVec3>>,
     pub stats: OpStats,
     pub holes: usize,
+    /// With an even load: over what angle the cutter was in material at most (rad), measured
+    /// from the program.
+    pub contact: Option<f64>,
     /// What to know before it is run.
     pub notes: Vec<String>,
+}
+
+impl Done {
+    /// With an even load: how it was kept, in words.
+    pub fn load(&self) -> Option<String> {
+        self.contact.map(|c| format!("in material over {:.0} degrees of the cutter at most, but for the helix down", c.to_degrees()))
+    }
 }
 
 /// One file for the machine.
@@ -266,9 +277,26 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
     }
     let base = MillSettings { tool: c.cam_tool(), spindle_rpm: o.rpm, feed: o.feed, plunge_feed: o.plunge, clearance: held.clearance, finish: false, drill_max_diameter: 0.0, ..Default::default() };
     let down_to = |bottom: Option<f64>| DVec3::new(stock[0].x, stock[0].y, bottom.unwrap_or(part[0].z).max(stock[0].z));
-    let room = |bottom: Option<f64>| Room { stock_min: down_to(bottom), stock_max: stock[1], fixtures: held.fixtures.as_ref(), rough: false, walls: None, drill: false, stop };
+    let room = |bottom: Option<f64>| Room { stock_min: down_to(bottom), stock_max: stock[1], fixtures: held.fixtures.as_ref(), rough: false, walls: None, drill: false, even: None, stop };
     let (s, room) = match &o.kind {
-        Kind::Clear { stepover, stepdown, leave, bottom } => (MillSettings { stepover: *stepover, stepdown: *stepdown, allowance: *leave, ..base }, Room { rough: true, ..room(*bottom) }),
+        Kind::Clear { even, stepover, stepdown, leave, bottom } => {
+            // over more there is no load to keep even: the cutter would only turn on the spot
+            if *even && *stepover > 0.5 {
+                return Err(format!("an even load goes with a stepover of at most half the cutter, not {:.0} %", stepover * 100.0));
+            }
+            let even = match there.filter(|_| *even) {
+                Some(t) => {
+                    let most = even::contact_of(*stepover) - SPARE * t.cell / (c.diameter / 2.0);
+                    if most < 0.1 {
+                        return Err(format!("so little load cannot be kept to on this stock: it is looked at in cells of {:.2} mm. A larger stepover or cutter can", t.cell));
+                    }
+                    Some((most, t))
+                }
+                None => None,
+            };
+            let s = MillSettings { stepover: *stepover, stepdown: *stepdown, allowance: *leave, ..base };
+            (s, Room { rough: true, even, ..room(*bottom) })
+        }
         Kind::Walls { stepdown, leave, bottom } => (MillSettings { stepdown: *stepdown, ..base }, Room { walls: Some(*leave), ..room(*bottom) }),
         Kind::Drill { largest, peck } => {
             // a hole of the drill's own size may measure a little less or more in the mesh
@@ -293,7 +321,7 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
             path.top = path.top.max(top_of(held, stock));
             let (code, length) = cam3d::finish_gcode(&path);
             let lowest = path.lines.iter().flatten().map(|p| p.z).fold(f64::INFINITY, f64::min);
-            let done = Done { op: 0, lines: path.lines, stats: OpStats { length, time_min: length / o.feed }, holes: 0, notes: too_short(o, stock[1].z - lowest) };
+            let done = Done { op: 0, lines: path.lines, stats: OpStats { length, time_min: length / o.feed }, holes: 0, contact: None, notes: too_short(o, stock[1].z - lowest) };
             return Ok((code, done, vec![]));
         }
     };
@@ -304,7 +332,13 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
     let mut tp = tp;
     tp.passes.retain(|p| p.kind != MoveKind::Drill || holes.iter().any(|h| h.0 == p.pts[0]));
     let mut notes = Vec::new();
-    if let Some(there) = there.filter(|_| !tp.passes.is_empty()) {
+    let even = matches!(o.kind, Kind::Clear { even: true, .. });
+    if even {
+        // it goes only where there is something
+        if tp.passes.is_empty() {
+            notes.push("has nothing to take away within that load: the steps before have left nothing, or places too narrow for it".to_string());
+        }
+    } else if let Some(there) = there.filter(|_| !tp.passes.is_empty()) {
         let (mut there, tool) = (there.clone(), Shape { r: c.diameter / 2.0, ball: false });
         let mut by = vec![0; there.z.len()];
         tp.passes.retain(|p| {
@@ -327,13 +361,14 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
         .iter()
         .map(|p| match p.kind {
             MoveKind::Drill => vec![p.pts[0].extend(stock[1].z), p.pts[0].extend(p.z)],
+            _ if let Some((wide, _)) = p.helix => (0..=24).map(|k| (p.pts[0] + DVec2::from_angle(k as f64 * PI / 12.0) * wide).extend(p.z)).collect(),
             _ => p.pts.iter().chain(p.closed.then(|| &p.pts[0])).map(|q| q.extend(p.z)).collect(),
         })
         .collect();
     let lowest = tp.passes.iter().map(|p| p.z).fold(stock[1].z, f64::min);
     notes.extend(too_short(o, stock[1].z - lowest));
     let sum = stats.ops.iter().fold(OpStats::default(), |a, b| OpStats { length: a.length + b.length, time_min: a.time_min + b.time_min });
-    Ok((code, Done { op: 0, lines, stats: sum, holes: holes.len(), notes }, holes))
+    Ok((code, Done { op: 0, lines, stats: sum, holes: holes.len(), contact: None, notes }, holes))
 }
 
 /// The top of the stock and of what holds it.
@@ -386,7 +421,8 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
     for (i, o) in ops.iter().enumerate() {
         let again = |o: &Operation, c: Option<f64>| matches!(o.kind, Kind::Clear { leave, .. } if c.is_some_and(|c| leave >= c));
         // slivers thinner than a cell go unseen: only what was meant to be left may be passed by
-        let rest = again(o, cleared);
+        let even = |o: &Operation| matches!(o.kind, Kind::Clear { even: true, .. });
+        let rest = again(o, cleared) || even(o);
         if rest && there.is_none() {
             there = Some(grid(held, ops, stock).2);
         }
@@ -394,7 +430,7 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
         if let Kind::Clear { leave, bottom: None, .. } = o.kind {
             cleared = Some(cleared.map_or(leave, |c| c.min(leave)));
         }
-        if ops[i + 1..].iter().any(|o| again(o, cleared)) {
+        if ops[i + 1..].iter().any(|o| again(o, cleared) || even(o)) {
             let f = there.get_or_insert_with(|| grid(held, ops, stock).2);
             let (mut by, mut m) = (vec![0; f.z.len()], Machine { at: DVec3::new(f.lo.x, f.lo.y, f64::INFINITY), rapid: true });
             let tool = Shape { r: o.cutter.diameter / 2.0, ball: o.cutter.kind == CutterKind::BallEnd };
@@ -457,20 +493,62 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
         texts.push((if post == Post::Fanuc { o.to_ascii_uppercase() } else { o }, from));
     }
 
-    let left = Left { cleared, ..follow(held, ops, &drilled, &texts, stock, stop)? };
+    let (left, contacts) = follow(held, ops, &drilled, &texts, stock, stop)?;
+    let left = Left { cleared, ..left };
+    done.iter_mut().zip(contacts).for_each(|(d, c)| d.contact = c);
     let programs = texts.into_iter().zip(runs).map(|((text, _), run)| Program { text, cutters: run.iter().map(|i| ops[*i].cutter.number).fold(vec![], |mut v, n| { if v.last() != Some(&n) { v.push(n); } v }), ops: run }).collect();
     Ok(Work { done, programs, left, stock, part })
+}
+
+/// How many cells there are to the radius of a cutter with an even load, where the stock is not too
+/// large for that, and how many of them the planner stays below the limit: the program is rounded
+/// and smoothed, and neither it nor the measuring sees less than a cell.
+const EVEN: f64 = 30.0;
+const SPARE: f64 = 2.5;
+
+/// Goes the way of a line, if it is level and cuts, in steps of a cell, and gives over what angle
+/// the leading half of the cutter was in material at most: in what goes by the end (`after`).
+fn contact(m: &Machine, f: &Field, after: &[f64], n: u32, text: &str, tool: Shape) -> Result<f64, String> {
+    let mut nothing = Field { lo: DVec2::ZERO, cell: 1.0, nx: 0, ny: 0, z: vec![], top: f64::NEG_INFINITY };
+    let mut ghost = Machine { ..*m };
+    ghost.line(&mut nothing, n, text, tool, &|_| None, &mut [], &mut vec![])?;
+    let (a, b) = (m.at, ghost.at);
+    let way = (b - a).truncate();
+    if ghost.rapid || a.z != b.z || way.length() < 1e-9 {
+        return Ok(0.0);
+    }
+    let steps = (way.length() / f.cell).ceil() as usize;
+    let along = way.normalize();
+    // just outside the cutter, from its right side over the front to its left
+    let out = tool.r + 0.75 * f.cell;
+    let points = (PI * out / (0.7 * f.cell)).ceil() as usize;
+    let round: Vec<DVec2> = (0..points).map(|k| DVec2::from_angle(((k as f64 + 0.5) / points as f64 - 0.5) * PI).rotate(along) * out).collect();
+    let mut most = 0;
+    for k in 1..=steps {
+        // (what goes on this very line lies behind)
+        let p = a.lerp(b, k as f64 / steps as f64);
+        let hits = round.iter().filter(|u| {
+            let q = ((p.truncate() + **u - f.lo) / f.cell).floor();
+            q.x >= 0.0 && q.y >= 0.0 && (q.x as usize) < f.nx && (q.y as usize) < f.ny && {
+                let c = q.y as usize * f.nx + q.x as usize;
+                f.z[c] > p.z + 2.0 * even::FILM && after[c] <= p.z + 2.0 * even::FILM
+            }
+        });
+        most = most.max(hits.count());
+    }
+    Ok(PI * most as f64 / points as f64)
 }
 
 /// The stock from above, in cells fit for the cutters, with room round it where something holds
 /// it: how many cells, its height in each (`NEG_INFINITY` where there is none), and as material.
 fn grid(held: &Held, ops: &[Operation], stock: [DVec3; 2]) -> ([usize; 2], Vec<f64>, Field) {
-    let finest = ops.iter().map(|o| o.cutter.diameter / 30.0).fold(f64::INFINITY, f64::min).max(0.05);
+    // an angle of contact wants a closer look
+    let finest = ops.iter().map(|o| o.cutter.diameter / if matches!(o.kind, Kind::Clear { even: true, .. }) { 2.0 * EVEN } else { 30.0 }).fold(f64::INFINITY, f64::min).max(0.05);
     // what stands beside the stock may be in the way as well
     let beside = if held.fixtures.is_some() { ops.iter().map(|o| o.cutter.diameter).fold(0.0, f64::max) + 2.0 * CLEAR } else { 0.0 };
     let (lo, hi) = (stock[0].truncate() - DVec2::splat(beside), stock[1].truncate() + DVec2::splat(beside));
     let size = hi - lo;
-    let cell = finest.max((size.x * size.y / 6.0e6).sqrt());
+    let cell = finest.max((size.x * size.y / if ops.iter().any(|o| matches!(o.kind, Kind::Clear { even: true, .. })) { 3.0e6 } else { 6.0e6 }).sqrt());
     let dims = [(size.x / cell).ceil() as usize, (size.y / cell).ceil() as usize];
     let material = cam::tops(&held.stock, lo, cell, dims);
     let z: Vec<f64> = material.iter().map(|z| z.max(stock[0].z)).collect();
@@ -480,7 +558,7 @@ fn grid(held: &Held, ops: &[Operation], stock: [DVec3; 2]) -> ([usize; 2], Vec<f
 
 /// Follows the programs through the stock, one after the other. An error says what must not
 /// happen, and where.
-fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: &[(String, Vec<(usize, usize)>)], stock: [DVec3; 2], stop: &AtomicBool) -> Result<Left, String> {
+fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: &[(String, Vec<(usize, usize)>)], stock: [DVec3; 2], stop: &AtomicBool) -> Result<(Left, Vec<Option<f64>>), String> {
     let (dims, material, mut field) = grid(held, ops, stock);
     let ([nx, ny], lo, cell, floor) = (dims, field.lo, field.cell, stock[0].z);
     // a hair smaller, as a wall right on the edge of a cell is a matter of the last digit
@@ -509,9 +587,11 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
     kept.iter_mut().zip(&material).for_each(|(p, m)| *p = p.min(*m));
     let mut gripped = holds.as_ref().map(|h| cam::shrunk(h, nx, ny, side / cell));
     let mut gouge = 0.0f64;
+    let mut contacts: Vec<Option<f64>> = vec![None; ops.len()];
     for (n, (text, from)) in texts.iter().enumerate() {
         let file = if texts.len() > 1 { format!("program {}, ", n + 1) } else { String::new() };
         let mut machine = Machine { at: DVec3::new(lo.x, lo.y, f64::INFINITY), rapid: true };
+        let (mut after, mut helix) = (Vec::new(), false);
         let mut by = vec![0u32; nx * ny];
         let mut crashes: Vec<Crash> = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
@@ -525,6 +605,36 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
             let tool = Shape { r: o.cutter.diameter / 2.0, ball: o.cutter.kind == CutterKind::BallEnd };
             if line.starts_with('%') || line.starts_with('O') {
                 continue;
+            }
+            // into full material there is no other way than a helix, in contact all round
+            // (some machines read capitals only)
+            let says = |what: &str| line.get(..what.len()).is_some_and(|l| l.eq_ignore_ascii_case(what));
+            if says("(helix") {
+                helix = true;
+            } else if says("(even load") {
+                helix = false;
+            }
+            if let Some(op) = op.filter(|_| !helix).filter(|op| matches!(ops[*op].kind, Kind::Clear { even: true, .. })) {
+                if from.iter().any(|f| f.0 == k + 1) {
+                    // what this operation takes in all: only that is in the cutter's way, not
+                    // what it goes past
+                    let (mut f, mut m, last) = (field.clone(), Machine { ..machine }, from.iter().find(|f| f.0 > k + 1).map_or(lines.len(), |f| f.0 - 1));
+                    for l in lines[k..last].iter().filter(|l| !l.starts_with('%')) {
+                        if stop.load(Relaxed) {
+                            return Err(STOPPED.into());
+                        }
+                        m.line(&mut f, 0, l, tool, &|_| None, &mut by, &mut vec![])?;
+                    }
+                    by.fill(0);
+                    after = f.z;
+                }
+                let most = contact(&machine, &field, &after, k as u32 + 1, line, tool)?;
+                let Kind::Clear { stepover, .. } = o.kind else { unreachable!() };
+                let asked = even::contact_of(stepover);
+                if most > asked + 1e-9 {
+                    return Err(format!("{}: {file}line {} ({}) has the cutter in material over {:.0} degrees, and {:.0} were asked for", o.name, k + 1, line.trim(), most.to_degrees(), asked.to_degrees()));
+                }
+                contacts[op] = Some(contacts[op].unwrap_or(0.0).max(most));
             }
             machine.line(&mut field, k as u32 + 1, line, tool, &|_| None, &mut by, &mut crashes)?;
             // looked at when an operation ends, so that its own exactness counts
@@ -581,7 +691,7 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
         field.z.iter_mut().zip(&material).for_each(|(z, m)| *z = z.min(m.max(floor)));
     }
     let rest = field.z.iter().zip(&part).filter(|(_, p)| **p > f64::NEG_INFINITY).map(|(z, p)| z - p).fold(0.0, f64::max);
-    Ok(Left { field, low: floor, gouge, rest, uncut, cleared: None })
+    Ok((Left { field, low: floor, gouge, rest, uncut, cleared: None }, contacts))
 }
 
 #[cfg(test)]
@@ -599,7 +709,7 @@ mod tests {
         Operation { name: name.into(), cutter, rpm: 12000.0, feed: 800.0, plunge: 200.0, kind }
     }
     fn clear(d: f64, n: u32) -> Operation {
-        op("Clear", cutter(CutterKind::FlatEnd, d, n), Kind::Clear { stepover: 0.4, stepdown: 2.0, leave: 0.3, bottom: None })
+        op("Clear", cutter(CutterKind::FlatEnd, d, n), Kind::Clear { even: false, stepover: 0.4, stepdown: 2.0, leave: 0.3, bottom: None })
     }
     fn walls(d: f64, n: u32) -> Operation {
         op("Walls", cutter(CutterKind::FlatEnd, d, n), Kind::Walls { stepdown: 3.0, leave: 0.0, bottom: None })
@@ -773,7 +883,7 @@ mod tests {
             block(v(55.0, 13.0, 4.0), v(60.0, 17.0, 10.0)),
         ]);
         let h = held(part, block(v(-4.0, -4.0, 0.0), v(64.0, 34.0, 11.0)));
-        let thin = |leave| op("Rest", cutter(CutterKind::FlatEnd, 3.0, 2), Kind::Clear { stepover: 0.4, stepdown: 2.0, leave, bottom: None });
+        let thin = |leave| op("Rest", cutter(CutterKind::FlatEnd, 3.0, 2), Kind::Clear { even: false, stepover: 0.4, stepdown: 2.0, leave, bottom: None });
         let minutes = |ops: &[Operation]| {
             let w = work(&h, ops, 54, Post::Generic, &[]).unwrap();
             assert!(w.left.uncut.unwrap() < 0.02 && w.left.gouge < 1e-3, "{:?}", w.left.uncut);
@@ -845,6 +955,122 @@ mod tests {
         m
     }
 
+    /// The angle of contact, worked out apart from all else: the places the cutter has been are
+    /// kept as a list, and a point is in material when it is in the stock and near none of them.
+    fn contacts(text: &str, r: f64, stock: [DVec3; 2]) -> Vec<f64> {
+        let mut been: Vec<(DVec2, DVec2, f64)> = vec![];
+        let mut all = vec![];
+        // the helix is in full material by its nature: only what comes after counts
+        let mut helix = false;
+        let mut lines = text.lines().filter(|l| l.starts_with("G0 ") || l.starts_with("G1 ") || l.starts_with("(helix") || l.starts_with("(even"));
+        for (a, b, rapid) in moves(text) {
+            loop {
+                let l = lines.next().unwrap();
+                if l.starts_with('G') {
+                    break;
+                }
+                helix = l.starts_with("(helix");
+            }
+            let way = (b - a).truncate();
+            if !rapid && !helix && a.z == b.z && way.length() > 1e-6 {
+                let (lo, hi) = (a.min(b).truncate() - DVec2::splat(2.1 * r), a.max(b).truncate() + DVec2::splat(2.1 * r));
+                let been: Vec<_> = been.iter().filter(|(c, d, y)| *y <= a.z + 1e-6 && c.min(*d).cmple(hi).all() && c.max(*d).cmpge(lo).all()).collect();
+                let near = |q: DVec2, z: f64, ahead: DVec2| been.iter().any(|(c, d, y)| { let l = *d - *c; let t = ((q - *c).dot(l) / l.length_squared().max(1e-12)).clamp(0.0, 1.0); *y <= z + 1e-6 && (*c + l * t - q).length() < r + 0.03 }) || (q - ahead).length() < r;
+                let n = (way.length() / 1.0).ceil().max(1.0) as usize;
+                for k in 1..=n {
+                    let p = a.truncate() + way * (k as f64 / n as f64);
+                    let hits = (0..90).filter(|i| { let u = DVec2::from_angle((*i as f64 * 2.0 - 89.0).to_radians()).rotate(way.normalize()); let q = p + u * (r + 0.06); q.x > stock[0].x && q.y > stock[0].y && q.x < stock[1].x && q.y < stock[1].y && !near(q, a.z, p) && ![0.02, 0.1].iter().all(|back| near(q, a.z, p - way.normalize() * *back)) }).count();
+                    all.push(hits as f64 * 2.0);
+                }
+            }
+            been.push((a.truncate(), b.truncate(), a.z.max(b.z)));
+        }
+        all
+    }
+
+    #[test]
+    fn an_even_load_is_kept_and_clears_as_well() {
+        let plate = all(&[
+            block(v(0.0, 0.0, 0.0), v(50.0, 40.0, 3.0)),
+            block(v(0.0, 0.0, 3.0), v(50.0, 6.0, 9.0)),
+            block(v(0.0, 34.0, 3.0), v(50.0, 40.0, 9.0)),
+            block(v(0.0, 6.0, 3.0), v(6.0, 34.0, 9.0)),
+            block(v(44.0, 6.0, 3.0), v(50.0, 34.0, 9.0)),
+            block(v(22.0, 16.0, 3.0), v(30.0, 24.0, 7.0)),
+        ]);
+        let stock = block(v(-6.0, -6.0, 0.0), v(56.0, 46.0, 10.0));
+        let h = held(plate, stock.clone());
+        for so in [0.15, 0.25] {
+            let even = |even| op("Clear", cutter(CutterKind::FlatEnd, 6.0, 1), Kind::Clear { even, stepover: so, stepdown: 5.0, leave: 0.2, bottom: None });
+            let t = std::time::Instant::now();
+            let w = work(&h, &[even(true)], 54, Post::Generic, &[]).unwrap();
+            let took = t.elapsed();
+            let rounds = work(&h, &[even(false)], 54, Post::Generic, &[]).unwrap();
+            let asked = crate::even::contact_of(so).to_degrees();
+            let apart = contacts(&w.programs[0].text, 3.0, bounds(&stock));
+            let worst = apart.iter().copied().fold(0.0, f64::max);
+            let old = contacts(&rounds.programs[0].text, 3.0, bounds(&stock)).into_iter().fold(0.0, f64::max);
+            let measured = w.done[0].contact.unwrap().to_degrees();
+            println!("EVEN {so}: asked {asked:.0}, measured {measured:.0}, apart {worst:.0}, in rounds {old:.0} degrees; {:.1} min and {:.1} in rounds; left {:?} and {:?}; {took:?}", w.done[0].stats.time_min, rounds.done[0].stats.time_min, w.left.uncut, rounds.left.uncut);
+            assert!(measured <= asked && measured > 0.7 * asked, "{measured} of {asked}");
+            assert!(worst <= asked + 2.0 && (worst - measured).abs() < 6.0, "{worst}, not {measured}");
+            assert!(old > 150.0 && rounds.done[0].contact.is_none(), "{old}");
+            // it takes as much but for the last of the corners
+            assert!(w.left.volume() - rounds.left.volume() < 40.0, "{} and {}", w.left.volume(), rounds.left.volume());
+            // straight across the pocket is not within it, however little it is spoiled
+            let text = &w.programs[0].text;
+            let from = vec![(text.lines().position(|l| l.starts_with("(Clear")).unwrap() + 1, 0)];
+            let tried = |t: String| follow(&h, &[even(true)], &[vec![]], &[(t, from.clone())], bounds(&stock), &AtomicBool::new(false)).map(|f| f.1[0].unwrap());
+            assert_eq!(tried(text.clone()), Ok(w.done[0].contact.unwrap()));
+            let start = text.lines().position(|l| l.starts_with("(even load")).unwrap() + 1;
+            let mut lines: Vec<&str> = text.lines().collect();
+            lines.insert(start, "G1 X25.000 Y12.000");
+            let e = tried(lines.join("\n")).unwrap_err();
+            assert!(e.contains(&format!("line {} (G1 X25.000 Y12.000)", start + 1)) && e.contains(&format!("and {asked:.0} were asked for")), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_smaller_cutter_with_an_even_load_takes_only_what_is_left() {
+        let plate = all(&[
+            block(v(0.0, 0.0, 0.0), v(40.0, 30.0, 3.0)),
+            block(v(0.0, 0.0, 3.0), v(40.0, 6.0, 8.0)),
+            block(v(0.0, 24.0, 3.0), v(40.0, 30.0, 8.0)),
+            block(v(0.0, 6.0, 3.0), v(6.0, 24.0, 8.0)),
+            block(v(34.0, 6.0, 3.0), v(40.0, 24.0, 8.0)),
+        ]);
+        let h = held(plate, block(v(0.0, 0.0, 0.0), v(40.0, 30.0, 8.0)));
+        let even = |d, n| op(&format!("Clear {n}"), cutter(CutterKind::FlatEnd, d, n), Kind::Clear { even: true, stepover: 0.25, stepdown: 5.0, leave: 0.0, bottom: None });
+        let one = work(&h, &[even(8.0, 1)], 54, Post::Generic, &[]).unwrap();
+        let both = work(&h, &[even(8.0, 1), even(3.0, 2)], 54, Post::Generic, &[]).unwrap();
+        let alone = work(&h, &[even(3.0, 2)], 54, Post::Generic, &[]).unwrap();
+        // in the end there is the part, and in the four corners what a radius of 1.5 mm leaves
+        let ideal = |r: f64| 40.0 * 30.0 * 8.0 - 28.0 * 18.0 * 5.0 + (4.0 - PI) * r * r * 5.0;
+        let (first, last) = (one.left.volume() - ideal(4.0), both.left.volume() - ideal(1.5));
+        println!("EVEN over the ideal: {first:.1} and {last:.1} mm3, {:.0} mm with the small one after the large, {:.0} alone", both.done[1].stats.length, alone.done[0].stats.length);
+        assert!((0.0..40.0).contains(&first) && (-2.0..10.0).contains(&last), "{first} {last}");
+        let long = |w: &Work, i: usize| w.done[i].stats.length;
+        assert!(long(&both, 1) < 0.2 * long(&alone, 0), "{} and {}", long(&both, 1), long(&alone, 0));
+        assert!(both.done.iter().all(|d| d.contact.unwrap() <= even::contact_of(0.25)));
+        // down into the pocket in a helix on every machine, those with capitals only too
+        for post in Post::ALL {
+            let w = work(&h, &[even(8.0, 1)], 54, post, &[]).unwrap_or_else(|e| panic!("{post:?}: {e}"));
+            assert!(w.programs[0].text.to_ascii_lowercase().contains("(helix down"), "{post:?}");
+            assert_eq!(w.done[0].contact, one.done[0].contact, "{post:?}");
+        }
+    }
+
+    #[test]
+    fn a_film_is_no_load() {
+        // a finish may leave a thousandth of a millimetre: the height as it is planned and as it is
+        // written stand on either side of that
+        let part = block(v(0.0, 0.0, 0.0), v(40.0, 30.0, 5.0004));
+        let stock = all(&[block(v(0.0, 0.0, 0.0), v(40.0, 30.0, 5.0012)), block(v(0.0, 0.0, 5.0), v(20.0, 30.0, 8.0))]);
+        let even = op("Clear", cutter(CutterKind::FlatEnd, 6.0, 1), Kind::Clear { even: true, stepover: 0.2, stepdown: 5.0, leave: 0.0, bottom: None });
+        let w = work(&held(part, stock), &[even], 54, Post::Generic, &[]).unwrap();
+        assert!(w.done[0].contact.unwrap() <= even::contact_of(0.2) && w.left.rest < 0.005, "{:?} {}", w.done[0].contact, w.left.rest);
+    }
+
     #[test]
     fn round_stock_has_to_hold_the_corners() {
         let part = block(v(-10.0, -10.0, 0.0), v(10.0, 10.0, 8.0));
@@ -884,7 +1110,7 @@ mod tests {
             let d = [3.0, 6.0, 8.0][dice(3) as usize];
             let ball = if dice(2) == 0 { CutterKind::BallEnd } else { CutterKind::FlatEnd };
             let ops = [
-                op("Clear", cutter(CutterKind::FlatEnd, d, 1), Kind::Clear { stepover: 0.25 + 0.25 * dice(4) as f64, stepdown: 0.8 + dice(4) as f64, leave: 0.1 * dice(5) as f64, bottom: None }),
+                op("Clear", cutter(CutterKind::FlatEnd, d, 1), Kind::Clear { even: n % 3 == 1, stepover: (0.25 + 0.25 * dice(4) as f64) * if n % 3 == 1 { 0.5 } else { 1.0 }, stepdown: 0.8 + dice(4) as f64, leave: 0.1 * dice(5) as f64, bottom: None }),
                 walls(3.0, 2),
                 op("Over", cutter(ball, 4.0, 3), Kind::Finish { stepover: 0.8 + 0.4 * dice(3) as f64, along_y: dice(2) == 0, tolerance: 0.01 }),
             ];
@@ -896,10 +1122,12 @@ mod tests {
             let (Kind::Clear { stepdown, .. }, Kind::Finish { stepover, .. }) = (&ops[0].kind, &ops[2].kind) else { unreachable!() };
             // where the clearing leaves something in a narrow place, the ball leaves ridges
             let ridge = 0.02 + 2.0 - (4.0 - stepover * stepover / 4.0).sqrt();
-            assert!(w.left.uncut.unwrap() < if clamps.is_empty() { ridge } else { stepdown + 0.01 }, "setup {n}: {}\n{boxes:?} {clamps:?} {ops:?}", w.left.uncut.unwrap());
+            // (with an even load the last of a corner stays, and what comes after goes round it)
+            let even = n % 3 == 1;
+            assert!(even || w.left.uncut.unwrap() < if clamps.is_empty() { ridge } else { stepdown + 0.01 }, "setup {n}: {}\n{boxes:?} {clamps:?} {ops:?}", w.left.uncut.unwrap());
             let second = Held { about: w.left.exact(), cleared: w.left.cleared, ..held(over(&part), over(&w.left.mesh())) };
             let w = work(&second, &ops, 54, post, &[]).unwrap_or_else(|e| panic!("setup {n}, other side: {e}\n{boxes:?} {clamps:?} {ops:?}"));
-            assert!(w.left.uncut.unwrap() < ridge, "setup {n}, other side: {}\n{boxes:?} {clamps:?} {ops:?}", w.left.uncut.unwrap());
+            assert!(even || w.left.uncut.unwrap() < ridge, "setup {n}, other side: {}\n{boxes:?} {clamps:?} {ops:?}", w.left.uncut.unwrap());
         }
     }
 
@@ -969,7 +1197,7 @@ mod tests {
         assert_ne!(first, text);
         let at = |what: &str| text.lines().position(|l| l.starts_with(what)).unwrap() + 1;
         let from = vec![(at("(Over"), 0), (at("(Walls"), 1)];
-        let gouge = follow(&h, &ops, &[vec![], vec![]], &[(text.clone(), from)], bounds(&h.stock), &AtomicBool::new(false)).unwrap().gouge;
+        let gouge = follow(&h, &ops, &[vec![], vec![]], &[(text.clone(), from)], bounds(&h.stock), &AtomicBool::new(false)).unwrap().0.gouge;
         // (the tip of the ball passes a little beside the middle of a cell)
         assert!((0.008..0.0101).contains(&gouge), "{gouge}");
     }
@@ -978,7 +1206,8 @@ mod tests {
     fn it_can_be_stopped_at_any_time() {
         let h = held(hills(60, 40.0), block(v(-3.0, -3.0, 0.0), v(43.0, 43.0, 26.0)));
         let over = op("Over", cutter(CutterKind::BallEnd, 6.0, 3), Kind::Finish { stepover: 0.4, along_y: false, tolerance: 0.01 });
-        let ops = [clear(8.0, 1), clear(8.0, 1), walls(6.0, 2), over];
+        let even = op("Even", cutter(CutterKind::FlatEnd, 4.0, 4), Kind::Clear { even: true, stepover: 0.2, stepdown: 3.0, leave: 0.0, bottom: None });
+        let ops = [clear(8.0, 1), clear(8.0, 1), even, walls(6.0, 2), over];
         let t = std::time::Instant::now();
         work(&h, &ops, 54, Post::Generic, &[]).unwrap();
         let whole = t.elapsed();
@@ -1004,8 +1233,12 @@ mod tests {
         let h = held(step(), stock);
         let short = |o: Operation, flute, out| Operation { cutter: LibTool { flute_length: flute, stickout: out, ..o.cutter.clone() }, ..o };
         assert!(why(work(&h, &[], 54, Post::Generic, &[])).contains("no operation is on"));
+        let even = |stepover| op("Even", cutter(CutterKind::FlatEnd, 6.0, 1), Kind::Clear { even: true, stepover, stepdown: 5.0, leave: 0.0, bottom: None });
+        assert!(why(work(&h, &[even(0.6)], 54, Post::Generic, &[])).contains("Even: an even load goes with a stepover of at most half the cutter, not 60 %"));
+        assert!(why(work(&h, &[even(0.001)], 54, Post::Generic, &[])).contains("so little load cannot be kept to on this stock"));
+        assert!(work(&h, &[even(0.5)], 54, Post::Generic, &[]).is_ok());
         assert!(why(work(&h, &[short(clear(6.0, 1), 8.0, 0.0)], 54, Post::Generic, &[])).contains("Clear: the cut is 13.0 mm deep"));
-        assert!(why(work(&h, &[op("Over", cutter(CutterKind::Drill, 6.0, 1), Kind::Clear { stepover: 0.4, stepdown: 2.0, leave: 0.0, bottom: None })], 54, Post::Generic, &[])).contains("cannot be done with a drill"));
+        assert!(why(work(&h, &[op("Over", cutter(CutterKind::Drill, 6.0, 1), Kind::Clear { even: false, stepover: 0.4, stepdown: 2.0, leave: 0.0, bottom: None })], 54, Post::Generic, &[])).contains("cannot be done with a drill"));
         assert!(why(work(&held(step(), block(v(0.0, 0.0, 0.0), v(30.0, 30.0, 13.0))), &[clear(6.0, 1)], 54, Post::Generic, &[])).contains("not inside the stock"));
         let w = work(&h, &[short(clear(6.0, 1), 20.0, 10.0)], 54, Post::Generic, &[]).unwrap();
         assert!(w.done[0].notes.iter().any(|n| n.contains("10.0 mm out of its holder")), "{:?}", w.done[0].notes);
