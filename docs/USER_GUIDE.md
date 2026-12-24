@@ -156,6 +156,24 @@ click a line to see it.
 **Assembly and measurement:** New Component, Place Again, Joint, As-Built Joint, Constrain, Measure,
 Zebra Analysis (reflection stripes that kink where faces are not tangent).
 
+## Free-form shapes
+
+DESIGN > CREATE > **Create Form** starts with a rounded box, plane, cylinder, ball or ring. The blue
+lines are its cage: the smooth body is drawn towards it. While the form is open the toolbar has its tools.
+
+* **Pick** points, edges or faces by clicking; Shift adds, a double-click on an edge takes its whole line.
+* **Move** them with the arrows or the dot in the middle, or turn and scale them (Handles, in the panel).
+  Hold Alt as you begin to drag faces, and they are drawn out of the form.
+* **Soft over** takes the points round them along, less the further away. **Both sides of** does
+  everything on the other side of the form too.
+* **Crease** makes edges sharp, **Insert Edge** adds a line where more shape is needed, **Bridge** joins two
+  faces, also straight through the form, **Thicken** makes a wall of an open form.
+* A tool pressed with nothing picked waits for your clicks. Ctrl+Z steps back inside the form.
+* **Finish Form** makes it one step of the timeline; double-click that step to go on shaping.
+
+An open form is a surface; closed, it is a solid for holes, joins and cuts. Shell does not work on
+rounded forms: use an open form and Thicken instead.
+
 ## Files
 
 Your design is saved as a **`.construct`** file. It holds the whole history, so reopening it rebuilds

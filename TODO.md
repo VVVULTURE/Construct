@@ -69,7 +69,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
       or touch anything else until the button is let go, and comes back where it was
 - [x] **Work package for another Claude on another computer** (folder "Other AI Work/Work Package 2026-12-23",
       not in git), then a notification. It has: topology optimisation (SI-10), generative design (GD-01 to
-      GD-03), organic mesh to solid (MS-06), Form modelling (FM-01, FM-02), body-fitted meshes (SI-01),
+      GD-03), organic mesh to solid (MS-06, on construct-form), body-fitted meshes (SI-01),
       nonlinear stress (SI-08), event simulation (SI-09), 3+2 milling (CM-05)
 - [ ] **Generative design**: pick several places on a model, give loads, forces and limits, and get the
       lightest shape that joins them (in the package)

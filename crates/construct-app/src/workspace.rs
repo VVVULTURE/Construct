@@ -124,6 +124,25 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "move", label: "Move/Copy", tip: "Move or rotate bodies" },
     ToolDef { key: "align", label: "Align", tip: "Move a body so one of its faces or edges lands on one of another body" },
     ToolDef { key: "params", label: "Parameters", tip: "Change the named parameters and configurations" },
+    ToolDef { key: "form", label: "Create Form", tip: "A free-form shape: pull the points, edges and faces of a cage, and a smooth body follows" },
+    ToolDef { key: "form_box", label: "Box", tip: "A rounded box to shape" },
+    ToolDef { key: "form_plane", label: "Plane", tip: "An open sheet to shape" },
+    ToolDef { key: "form_cylinder", label: "Cylinder", tip: "A round bar to shape" },
+    ToolDef { key: "form_ball", label: "Ball", tip: "A ball of six sides to shape" },
+    ToolDef { key: "form_ring", label: "Ring", tip: "A ring to shape" },
+    ToolDef { key: "form_extrude", label: "Extrude", tip: "Draw the picked faces out of the form" },
+    ToolDef { key: "form_insert", label: "Insert Edge", tip: "A new line of edges across the picked edge, right round the form" },
+    ToolDef { key: "form_subdivide", label: "Subdivide", tip: "Cut the picked faces into smaller ones" },
+    ToolDef { key: "form_bridge", label: "Bridge", tip: "Join the two picked faces by a tube, also through the form" },
+    ToolDef { key: "form_fill", label: "Fill Hole", tip: "Close the opening at the picked edge with a face" },
+    ToolDef { key: "form_weld", label: "Weld", tip: "Make the picked points one" },
+    ToolDef { key: "form_crease", label: "Crease", tip: "Make the picked edges sharp" },
+    ToolDef { key: "form_uncrease", label: "Uncrease", tip: "Make the picked edges smooth again" },
+    ToolDef { key: "form_flatten", label: "Flatten", tip: "Lay the picked points on one plane" },
+    ToolDef { key: "form_smooth", label: "Smooth", tip: "Even the picked points out between their neighbours" },
+    ToolDef { key: "form_thicken", label: "Thicken", tip: "Make a wall of an open form" },
+    ToolDef { key: "form_delete", label: "Delete", tip: "Take the picked faces out, or join what an edge or a point divides" },
+    ToolDef { key: "form_mirror", label: "Mirror", tip: "Add the form's image in the plane through the origin" },
     ToolDef { key: "configs", label: "Configurations", tip: "A table of variants of the design: other sizes, features left out, other materials" },
     ToolDef { key: "component", label: "New Component", tip: "Group the selected bodies: they move together and count as one part" },
     ToolDef { key: "occurrence", label: "Place Again", tip: "Another of the selected component or bodies; it follows every change to the original" },
@@ -288,13 +307,20 @@ pub fn search(query: &str, current: Space, limit: usize) -> Vec<Found> {
     hits.into_iter().map(|(_, _, f)| f).take(limit).collect()
 }
 
+/// The toolbar while a form is open.
+pub const FORM_TOOLS: &[(&str, &[&str])] = &[
+    ("CREATE", &["form_box", "form_plane", "form_cylinder", "form_ball", "form_ring"]),
+    ("MODIFY", &["form_extrude", "form_insert", "form_subdivide", "form_bridge", "form_fill", "form_weld", "form_crease", "form_uncrease", "form_flatten", "form_smooth", "form_thicken", "form_delete"]),
+    ("SYMMETRY", &["form_mirror"]),
+];
+
 pub type Groups = &'static [(&'static str, &'static [&'static str])];
 
 /// The dropdown groups of a workspace, left to right.
 pub fn groups(space: Space) -> Groups {
     match space {
         Space::Design => &[
-            ("CREATE", &["sketch", "extrude", "revolve", "sweep", "loft", "rib", "web", "emboss", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
+            ("CREATE", &["sketch", "form", "extrude", "revolve", "sweep", "loft", "rib", "web", "emboss", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "thicken", "bfill"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "repair", "params", "configs", "bake", "lattice"]),
             ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain", "motion", "parts"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal", "axis_points", "point", "planepattern"]),

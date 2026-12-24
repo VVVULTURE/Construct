@@ -113,6 +113,20 @@ impl Run {
         let q = self.a.cam.project(p, self.a.viewport_size).unwrap();
         self.press(self.a.viewport_rect.min + egui::vec2(q.x as f32, q.y as f32));
     }
+    pub fn click_at(&mut self, pos: egui::Pos2) {
+        self.press(pos);
+    }
+    /// The left button held from one place to another, in ten moves.
+    pub fn drag(&mut self, from: egui::Pos2, to: egui::Pos2, held: egui::Modifiers) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: held };
+        self.frame(vec![egui::Event::ModifiersChanged(held), egui::Event::PointerMoved(from)]);
+        self.frame(vec![button(from, true)]);
+        for k in 1..=10 {
+            self.frame(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 10.0))]);
+        }
+        self.frame(vec![button(to, false)]);
+        self.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    }
     fn press(&mut self, pos: egui::Pos2) {
         self.frame(vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {

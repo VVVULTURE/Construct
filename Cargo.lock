@@ -705,6 +705,7 @@ dependencies = [
  "chrono",
  "construct-drawing",
  "construct-fea",
+ "construct-form",
  "construct-generative",
  "construct-geom",
  "construct-io",
@@ -840,6 +841,7 @@ name = "construct-model"
 version = "0.1.0"
 dependencies = [
  "construct-drawing",
+ "construct-form",
  "construct-geom",
  "construct-kernel-ogeom",
  "construct-mesh",

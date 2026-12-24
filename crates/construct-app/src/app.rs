@@ -59,6 +59,8 @@ mod mats;
 mod props;
 #[path = "configs.rs"]
 mod configs;
+#[path = "forms.rs"]
+mod forms;
 #[path = "card.rs"]
 mod card;
 pub use card::Kept;
@@ -293,6 +295,7 @@ pub struct App {
     log: Vec<(String, bool)>,
     show_params: bool,
     configs: configs::ConfigUi,
+    form: forms::FormUi,
     new_param: (String, String),
     renaming: Option<(FeatureId, String)>,
     /// The timeline's drag and playback state.
@@ -588,6 +591,7 @@ impl App {
             )],
             show_params: false,
             configs: Default::default(),
+            form: Default::default(),
             new_param: (String::new(), String::new()),
             renaming: None,
             play: None,
@@ -1453,6 +1457,7 @@ impl App {
         let on_at = flat.as_ref().map(clicked_place).unwrap_or_else(z3);
         let on_bodies: Vec<BodyId> = flat.iter().map(|f| f.body).collect();
         match t {
+            "form" => self.new_form(on, on_op, on_bodies),
             "sketch" => {
                 if self.sketch.is_some() {
                     return;
@@ -2257,6 +2262,7 @@ impl App {
             | FeatureKind::MeshEdit { op: MeshOp::PlaneCut { plane, .. }, .. }
             | FeatureKind::Sketch { plane, .. }
             | FeatureKind::Draft { plane, .. }
+            | FeatureKind::Form { plane, .. }
             | FeatureKind::Primitive { plane, .. } => {
                 *plane = p;
                 self.want += 1;
@@ -2409,6 +2415,9 @@ impl App {
                     FeatureKind::Hole { .. } => Field::Targets,
                     _ => Field::None,
                 };
+                if matches!(kind, FeatureKind::Form { .. }) {
+                    self.edit_form();
+                }
                 self.dialog = Some(Dialog {
                     edit: Some(id),
                     name: f.name,
@@ -3028,7 +3037,7 @@ impl App {
                 | FeatureKind::ConstructionPlane { base: plane, .. },
                 Field::PlaneFace,
             )
-            | (FeatureKind::Primitive { plane, .. } | FeatureKind::SurfacePrimitive { plane, .. }, Field::PlaneFace) => {
+            | (FeatureKind::Form { plane, .. } | FeatureKind::Primitive { plane, .. } | FeatureKind::SurfacePrimitive { plane, .. }, Field::PlaneFace) => {
                 if let Some(Sel::Face { body, name, hint }) = sel {
                     *plane = PlaneRef::Face(FaceRef {
                         body,
@@ -3559,6 +3568,8 @@ impl App {
                     }
                 } else if self.measuring.on {
                     self.measure_click(&hit, local(p), size);
+                } else if self.form_open() && self.dialog.as_ref().is_some_and(|d| d.field == Field::None) {
+                    self.form_click(local(p), size, resp.double_clicked(), modifiers.shift || modifiers.ctrl);
                 } else if self.dialog.is_some() {
                     self.dialog_pick(hit, local(p));
                 } else if self.select.boundary.is_some() {
@@ -3780,6 +3791,7 @@ impl App {
         }
         self.draw_vertices(&painter, rect, size);
         self.boundary_canvas(ui, &painter, rect, size);
+        self.form_canvas(ui, &painter, rect, size);
         self.radial_menu(ui);
         self.feed_waiting();
         self.sim_arrows(&painter);
@@ -5242,6 +5254,7 @@ impl App {
         labels::set_features(&self.doc);
         let mut ok = false;
         let mut split_marks: Vec<(String, egui::Rect)> = Vec::new();
+        let mut form = std::mem::take(&mut self.form);
         let mut cancel = false;
         let mut changed = false;
         let scene = self.scene.clone();
@@ -5518,6 +5531,12 @@ impl App {
                         if matches!(pk, PrimitiveKind::Box { .. } | PrimitiveKind::Cylinder { .. } | PrimitiveKind::Cone { .. }) {
                             ui.label(RichText::new("The sides only, open at the ends. Boundary Patch closes them.").weak().small());
                         }
+                    }
+                    FeatureKind::Form { cage, plane, op, .. } => {
+                        changed |= forms::panel(ui, &mut form, cage, &mut split_marks);
+                        ui.separator();
+                        changed |= plane_ui(ui, plane, &mut d.field);
+                        changed |= op_combo(ui, op);
                     }
                     FeatureKind::Primitive {
                         kind: pk,
@@ -7328,11 +7347,12 @@ impl App {
         // Escape in a text field of another window is for that one
         let here = self.typing_in.is_none() || self.typing_in == window.as_ref().map(|w| w.response.layer_id);
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && here && !asked {
-            cancel = true;
+            cancel = !matches!(d.kind, FeatureKind::Form { .. }) || !form.escape();
         }
         if changed {
             self.want += 1;
         }
+        self.form = form;
         if cancel {
             self.want += 1;
             self.unmake(&d);
@@ -9020,6 +9040,10 @@ impl App {
             let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, 52.0), egui::Sense::hover());
             ui.painter().rect_filled(sep, 0.0, Color32::from_rgb(56, 60, 70));
             ui.add_space(4.0);
+            if self.form_open() {
+                ui.horizontal_wrapped(|ui| self.form_bar(ui));
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 for (gname, tools) in crate::workspace::groups(space) {
                     let bar: Vec<&'static str> = tools.iter().copied().filter(|k| self.ui_cfg.on_bar(space, k)).collect();
@@ -10431,6 +10455,9 @@ impl App {
             self.sketch_step(false);
             return;
         }
+        if self.form_open() && self.form_step(false) {
+            return;
+        }
         // the dialog is the last thing done, with what was made for it
         if let Some(d) = self.dialog.take() {
             self.want += 1;
@@ -10448,6 +10475,9 @@ impl App {
     fn redo(&mut self) {
         if self.sketch.is_some() {
             self.sketch_step(true);
+            return;
+        }
+        if self.form_open() && self.form_step(true) {
             return;
         }
         if self.dialog.is_some() {
@@ -10579,6 +10609,7 @@ impl App {
                         self.sel.clear();
                     }
                 }
+                Key::Delete if self.form_open() => self.form_delete(),
                 Key::Delete => {
                     let ids: Vec<FeatureId> = self
                         .sel
@@ -12242,6 +12273,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::JoinByBend { .. } => "join_bend",
         FeatureKind::CornerClosure { .. } => "corner",
         FeatureKind::Pipe { .. } => "pipe",
+        FeatureKind::Form { .. } => "form",
         FeatureKind::Thicken { .. } => "thicken",
         FeatureKind::Joint { .. } => "joint",
         FeatureKind::OffsetBody { .. } => "offsetbody",

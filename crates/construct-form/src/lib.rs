@@ -126,6 +126,41 @@ impl Cage {
         Links { edges, round }
     }
 
+    /// The parts that hang together, each a cage of its own with the numbers its faces have here.
+    pub fn pieces(&self) -> Vec<(Cage, Vec<u32>)> {
+        let mut root: Vec<u32> = (0..self.points.len() as u32).collect();
+        fn top(root: &mut [u32], mut p: u32) -> u32 {
+            while root[p as usize] != p {
+                root[p as usize] = root[root[p as usize] as usize];
+                p = root[p as usize];
+            }
+            p
+        }
+        for f in &self.faces {
+            let a = top(&mut root, f[0]);
+            for p in f {
+                let b = top(&mut root, *p);
+                root[a.max(b) as usize] = a.min(b);
+            }
+        }
+        let mut found: BTreeMap<u32, (Cage, Vec<u32>, HashMap<u32, u32>)> = BTreeMap::new();
+        for (k, f) in self.faces.iter().enumerate() {
+            let (c, of, to) = found.entry(top(&mut root, f[0])).or_default();
+            let ring = f
+                .iter()
+                .map(|p| *to.entry(*p).or_insert_with(|| { c.points.push(self.points[*p as usize]); c.points.len() as u32 - 1 }))
+                .collect();
+            c.faces.push(ring);
+            of.push(k as u32);
+        }
+        for (e, s) in &self.creases {
+            if let Some((c, _, to)) = found.get_mut(&top(&mut root, e[0])) {
+                c.creases.push((edge(to[&e[0]], to[&e[1]]), *s));
+            }
+        }
+        found.into_values().map(|(c, of, _)| (c, of)).collect()
+    }
+
     pub fn crease(&self, e: Edge) -> f64 {
         self.creases.iter().find(|c| c.0 == e).map_or(0.0, |c| c.1)
     }

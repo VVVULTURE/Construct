@@ -1366,6 +1366,15 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skip: Vec<u32>,
     },
+    /// A free-form shape: the smooth surface of a cage, laid out from a plane. A closed one is a
+    /// solid, an open one a surface body; each part that hangs together is a body of its own.
+    Form {
+        cage: construct_form::Cage,
+        plane: PlaneRef,
+        op: BodyOp,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
     /// The sides of a primitive as a surface body: a box, cylinder or cone has no ends.
     SurfacePrimitive {
         kind: PrimitiveKind,
@@ -2205,6 +2214,7 @@ impl FeatureKind {
                 PrimitiveKind::Cone { .. } => "Cone",
                 PrimitiveKind::Torus { .. } => "Torus",
             },
+            FeatureKind::Form { .. } => "Form",
             FeatureKind::Extrude { .. } => "Extrude",
             FeatureKind::Revolve { .. } => "Revolve",
             FeatureKind::Fillet { .. } => "Fillet",
@@ -2496,6 +2506,7 @@ impl FeatureKind {
                 }
             }
             FeatureKind::Combine { .. }
+            | FeatureKind::Form { .. }
             | FeatureKind::FeatureMirror { .. }
             | FeatureKind::SurfaceLoft { .. }
             | FeatureKind::SurfaceSweep { .. }
@@ -2617,9 +2628,7 @@ impl FeatureKind {
                 PointDef::AlongPath { path, .. } => drop(d.insert(path.sketch)),
             },
             FeatureKind::SurfacePrimitive { plane: p, .. } => plane(p, &mut d),
-            FeatureKind::Primitive {
-                plane: p, targets, ..
-            } => {
+            FeatureKind::Form { plane: p, targets, .. } | FeatureKind::Primitive { plane: p, targets, .. } => {
                 plane(p, &mut d);
                 d.extend(targets.iter().map(|b| b.0));
             }

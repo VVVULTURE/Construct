@@ -3475,6 +3475,31 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, BodyState { h: out.body, names });
             }
+            FeatureKind::Form { cage, plane, op, targets } => {
+                let at = self.plane_frame(plane, st, status)?;
+                cage.check()?;
+                let pieces = cage.pieces();
+                for (piece, of) in &pieces {
+                    let made = construct_form::patches(piece)?;
+                    let work = construct_geom::Patchwork {
+                        points: made.points.iter().map(|p| at.to_world(p.truncate()) + at.z() * p.z).collect(),
+                        curves: made.curves.iter().map(|(e, c)| (e.map(|x| x as usize), c.iter().map(|p| at.to_world(p.truncate()) + at.z() * p.z).collect())).collect(),
+                        faces: made.faces.iter().map(|f| construct_geom::PatchFace { spans: f.spans, net: f.net.iter().map(|p| at.to_world(p.truncate()) + at.z() * p.z).collect(), sides: f.sides }).collect(),
+                    };
+                    let mut out = self.kernel.patchwork(&work).map_err(ke)?;
+                    // by the face of the cage; the parts of one with other than four sides are numbered
+                    for ((_, from), f) in out.lineage.faces.iter_mut().zip(&made.faces) {
+                        *from = vec![construct_geom::Parent::Role(format!("form{}", of[f.of as usize] + 1))];
+                    }
+                    let names = self.name(fid, &out, vec![])?;
+                    if self.kernel.is_sheet(out.body) {
+                        if *op != BodyOp::NewBody {
+                            return Err("the form is open: a surface is a body of its own (New Body), or close it first".into());
+                        }
+                    }
+                    self.apply_op(st, fid, *op, out, names, targets, status)?;
+                }
+            }
             FeatureKind::Primitive {
                 kind,
                 plane,

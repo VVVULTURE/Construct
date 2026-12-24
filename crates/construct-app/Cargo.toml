@@ -20,6 +20,7 @@ construct-fea.workspace = true
 construct-generative.workspace = true
 construct-mesh.workspace = true
 construct-geom.workspace = true
+construct-form.workspace = true
 construct-sketch.workspace = true
 construct-params.workspace = true
 glam.workspace = true

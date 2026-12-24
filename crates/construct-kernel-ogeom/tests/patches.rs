@@ -49,7 +49,22 @@ fn forms_are_solids_to_work_on() {
         let bad = k.check(out.body).unwrap();
         let checked = t.elapsed();
         assert!(bad.is_empty(), "{name}: {bad:?}");
+        let t = Instant::now();
         let m = k.mass(out.body).unwrap().volume;
+        let weighed = t.elapsed();
+        // against the kernel's own way, on a copy it knows nothing of
+        let copy = k.transform(out.body, &glam::DMat4::from_translation(DVec3::new(3.0, 4.0, 5.0))).unwrap().body;
+        let (own, kernel) = (k.mass(out.body).unwrap(), k.mass(copy).unwrap());
+        let size = own.bbox_max - own.bbox_min;
+        assert!((kernel.volume / own.volume - 1.0).abs() < 1e-5 && (kernel.area / own.area - 1.0).abs() < 1e-5 && own.volume != kernel.volume, "{name}: {own:?} {kernel:?}");
+        assert!((kernel.centroid - DVec3::new(3.0, 4.0, 5.0) - own.centroid).length() < 1e-4 * size.length());
+        assert!((kernel.bbox_max - DVec3::new(3.0, 4.0, 5.0) - own.bbox_max).length() < 1e-4 * size.length() && (kernel.bbox_max - kernel.bbox_min - size).length() < 1e-4 * size.length(), "{name}: {own:?} {kernel:?}");
+        for (a, b) in own.inertia.iter().flatten().zip(kernel.inertia.iter().flatten()) {
+            assert!((a - b).abs() < 1e-4 * own.inertia[0][0], "{name}: {own:?} {kernel:?}");
+        }
+        let t = Instant::now();
+        k.tessellate(out.body, Quality::default()).unwrap();
+        println!("  weighed {weighed:.0?}, drawn {:.0?}", t.elapsed());
         assert!((m / v - 1.0).abs() < 1e-5, "{name}: {m} and {v}");
         // a hole of 2 right through, off the middle, along z
         let bar = k.primitive(&Primitive::Cylinder { r: 2.0, h: 200.0 }, &Frame3 { origin: DVec3::new(if name == "ring" { 20.0 } else { 1.0 }, 0.7, -100.0), ..Frame3::WORLD }).unwrap().body;

@@ -5,6 +5,8 @@
 //! adapter interns ogeom shapes behind integer handles and turns that history into the
 //! backend-neutral [`Lineage`] Construct's naming layer consumes.
 
+mod weigh;
+
 use construct_geom::*;
 use glam::{DMat4, DVec2, DVec3};
 use ogeom::algo::{Built, History};
@@ -24,6 +26,8 @@ pub struct OgeomSession {
     index: HashMap<SameKey, u32>,
     /// See `KernelSession::left_out`.
     left_out: Vec<String>,
+    /// What bodies are known to weigh already.
+    known: HashMap<u32, MassProps>,
 }
 
 /// How many steps a ruled strip is read in along its edge.
@@ -200,6 +204,7 @@ impl OgeomSession {
             shapes: Vec::new(),
             index: HashMap::new(),
             left_out: Vec::new(),
+            known: HashMap::new(),
         }
     }
 
@@ -1975,6 +1980,9 @@ impl KernelSession for OgeomSession {
     }
 
     fn mass(&self, body: BodyH) -> KResult<MassProps> {
+        if let Some(m) = self.known.get(&body) {
+            return Ok(m.clone());
+        }
         let s = self.shape(body)?;
         if self.is_sheet(body) {
             let sp = ogeom::algo::surface_properties(&self.model, s, Deflection::default(), T).map_err(err)?;
@@ -3509,25 +3517,63 @@ impl KernelSession for OgeomSession {
         let mut edges = Vec::with_capacity(of.curves.len());
         for (ends, ctrl) in &of.curves {
             let spans = ctrl.len().checked_sub(3).filter(|s| *s > 0).ok_or_else(|| KernelError::Invalid("a curve of a patch has too few points".into()))?;
-            let curve = ogeom::geom::BSplineCurve::new(knots(spans)?, ctrl.iter().map(|c| p(*c)).collect(), T).map_err(err)?;
             let [a, b] = ends.map(|e| points.get(e));
             let (Some(a), Some(b)) = (a, b) else { return Err(KernelError::Invalid("a curve of a patch ends nowhere".into())) };
-            edges.push((ogeom::algo::make_edge_between(&mut self.model, Curve::BSpline(curve), (0.0, spans as f64), a, b, T).map_err(err)?.shape, spans as f64));
+            // a straight one run through evenly is a line
+            let (from, to) = (ctrl[0], ctrl[ctrl.len() - 1]);
+            let long = from.distance(to);
+            let even = |i: usize| (0..3).map(|k| (i as f64 - k as f64).clamp(0.0, spans as f64)).sum::<f64>() / 3.0 / spans as f64;
+            let straight = long > 1e-6 && ctrl.iter().enumerate().all(|(i, c)| c.distance(from.lerp(to, even(i))) < 1e-9);
+            let (curve, end) = if straight {
+                (Curve::from(ogeom::geom::LineCurve::segment(p(from), p(to), T).map_err(err)?), long)
+            } else {
+                (Curve::BSpline(ogeom::geom::BSplineCurve::new(knots(spans)?, ctrl.iter().map(|c| p(*c)).collect(), T).map_err(err)?), spans as f64)
+            };
+            edges.push((ogeom::algo::make_edge_between(&mut self.model, curve, (0.0, end), a, b, T).map_err(err)?.shape, end, straight));
         }
         let mut used = vec![0; edges.len()];
         let mut faces = Vec::with_capacity(of.faces.len());
         for f in &of.faces {
             let (w, m) = (f.spans + 3, f.spans as f64);
             let grid = ControlGrid::new(f.net.iter().map(|c| p(*c)).collect(), w, w).map_err(err)?;
-            let surface = ogeom::geom::BSplineSurface::new(knots(f.spans)?, knots(f.spans)?, &grid, T).map_err(err)?;
-            let id = self.model.geometry_mut().add_surface(ogeom::geom::SurfaceGeometry::BSpline(surface));
+            // a flat one is a plane, whatever it does within itself
+            let area: DVec3 = {
+                let at = |i: usize, j: usize| f.net[i * w + j];
+                let rim: Vec<DVec3> = (0..w - 1).map(|k| at(k, 0)).chain((0..w - 1).map(|k| at(w - 1, k))).chain((1..w).rev().map(|k| at(k, w - 1))).chain((1..w).rev().map(|k| at(0, k))).collect();
+                (1..rim.len() - 1).map(|k| (rim[k] - rim[0]).cross(rim[k + 1] - rim[0])).sum()
+            };
+            let flat = area.try_normalize().filter(|n| f.net.iter().all(|q| (*q - f.net[0]).dot(*n).abs() < 1e-9));
+            let plane = match flat {
+                Some(n) => {
+                    let x = n.any_orthonormal_vector();
+                    Some(Frame3 { origin: f.net[0], x, y: n.cross(x) })
+                }
+                None => None,
+            };
+            let surface = match &plane {
+                Some(fr) => ogeom::geom::SurfaceGeometry::Plane(ogeom::geom::PlaneSurface::new(ogeom::math::Plane::new(frame(fr)?))),
+                None => ogeom::geom::SurfaceGeometry::BSpline(ogeom::geom::BSplineSurface::new(knots(f.spans)?, knots(f.spans)?, &grid, T).map_err(err)?),
+            };
+            let id = self.model.geometry_mut().add_surface(surface);
             let corner = [Point2::new(0.0, 0.0), Point2::new(m, 0.0), Point2::new(m, m), Point2::new(0.0, m)];
             let mut ring = Vec::with_capacity(4);
             for (k, (e, along)) in f.sides.iter().enumerate() {
-                let (edge, long) = edges.get(*e).ok_or_else(|| KernelError::Invalid("a patch has a side that is not there".into()))?.clone();
-                let (a, b) = (corner[k], corner[(k + 1) % 4]);
-                let line = ogeom::geom::Line2d::segment(if *along { a } else { b }, if *along { b } else { a }, T).map_err(err)?;
-                ogeom::algo::build::attach_pcurve(&mut self.model, &edge, line.into(), id, ogeom::topo::Location::identity(), (0.0, long)).map_err(err)?;
+                let (edge, long, straight) = edges.get(*e).ok_or_else(|| KernelError::Invalid("a patch has a side that is not there".into()))?.clone();
+                let (a, b) = if *along { (corner[k], corner[(k + 1) % 4]) } else { (corner[(k + 1) % 4], corner[k]) };
+                let line: ogeom::geom::PlanarCurve = match &plane {
+                    Some(fr) => {
+                        let on: Vec<Point2> = of.curves[*e].1.iter().map(|q| { let q = fr.to_local(*q); Point2::new(q.x, q.y) }).collect();
+                        if straight {
+                            ogeom::geom::Line2d::segment(on[0], on[on.len() - 1], T).map_err(err)?.into()
+                        } else {
+                            ogeom::geom::BSpline2d::new(knots(on.len() - 3)?, on, T).map_err(err)?.into()
+                        }
+                    }
+                    // the line is run through by its length
+                    None if straight => ogeom::geom::BSpline2d::new(KnotVector::new(vec![0.0, 0.0, long, long], 1).map_err(err)?, vec![a, b], T).map_err(err)?.into(),
+                    None => ogeom::geom::Line2d::segment(a, b, T).map_err(err)?.into(),
+                };
+                ogeom::algo::build::attach_pcurve(&mut self.model, &edge, line, id, ogeom::topo::Location::identity(), (0.0, long)).map_err(err)?;
                 ring.push(if *along { edge } else { edge.reversed() });
                 used[*e] += 1;
             }
@@ -3537,6 +3583,9 @@ impl KernelSession for OgeomSession {
         let shell = ogeom::algo::make_shell(&mut self.model, &faces).map_err(err)?.shape;
         let shape = if used.iter().all(|n| *n == 2) { ogeom::algo::make_solid(&mut self.model, &[shell]).map_err(err)?.shape } else { shell };
         let body = self.intern_body(&shape)?;
+        if !self.is_sheet(body) && let Some(m) = weigh::weigh(of) {
+            self.known.insert(body, m);
+        }
         // a shell used the other way round has its faces so too
         let faces = self.faces(body)?;
         Ok(OpOut { body, lineage: Lineage { faces: faces.into_iter().map(|f| (f, vec![])).collect() }, warnings: vec![] })
