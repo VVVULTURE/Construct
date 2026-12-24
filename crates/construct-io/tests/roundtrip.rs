@@ -2839,6 +2839,15 @@ fn annotations_of_the_model_go_on_a_sheet() {
     };
     let (x, page) = sheet(&mut e, &scene, &doc, &d);
     let before = page.items.len();
+    // those of a named view alone: the width, the datum and one that cannot be put; then the rest
+    let mut some = d.clone();
+    let t = x.take_some(&mut some, &page, Some(&[1, 6, 8]));
+    assert_eq!((t.dims, t.notes, t.there, t.left.iter().map(|l| l.0).collect::<Vec<_>>()), (1, 1, 0, vec![7]), "{t:?}");
+    assert!(matches!(&some.notes[0].kind, AnnotationKind::Datum { letter } if letter == "A"));
+    let with = sheet(&mut e, &scene, &doc, &some).1;
+    let t = x.take_some(&mut some, &with, None);
+    assert_eq!((t.dims, t.notes, t.there), (4, 1, 2), "{t:?}");
+    assert_eq!(x.take_some(&mut d.clone(), &page, Some(&[])), Default::default());
     let t = x.take(&mut d, &page);
     assert_eq!((t.dims, t.notes, t.there, t.left.len()), (5, 2, 0, 1), "{t:?}");
     assert!(t.left[0].0 == 7 && t.left[0].1.contains("not round"), "{t:?}");

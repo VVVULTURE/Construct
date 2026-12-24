@@ -1760,10 +1760,19 @@ impl App {
             let ready = !self.sheet.busy() && matches!(&self.sheet.page, Some((_, _, Ok(_))));
             let r = ui.add_enabled(ready, egui::Button::new("Take from the model")).on_hover_text("the sizes, tolerances and notes on the model, each on a view that shows it true; those already on the sheet stay as they are");
             marks.push(("sheet-take".into(), r.rect));
-            if r.clicked()
+            let mut take = r.clicked().then_some(None);
+            for v in &self.doc.named_views {
+                let Some(shows) = &v.shows else { continue };
+                let r = ui.add_enabled(ready, egui::Button::new(format!("Take those of view \"{}\"", v.name))).on_hover_text("only the annotations that this named view shows");
+                marks.push((format!("sheet-take-{}", v.name), r.rect));
+                if r.clicked() {
+                    take = Some(Some(shows.clone()));
+                }
+            }
+            if let Some(only) = take
                 && let (Some(x), Some((_, _, Ok((page, _))))) = (&self.sheet.drawn, &self.sheet.page)
             {
-                let t = x.take(&mut d, page);
+                let t = x.take_some(&mut d, page, only.as_deref());
                 self.sheet.sel = None;
                 let new = t.dims + t.notes;
                 let there = if t.there > 0 { format!(", {} there already", t.there) } else { String::new() };

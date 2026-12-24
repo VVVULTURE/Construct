@@ -265,12 +265,17 @@ impl Drawn {
     /// Puts the model's annotations on the views of `d`, whose page is `page`. One that has a
     /// dimension of the same thing, or a symbol of its kind at the same place, is left as it is.
     pub fn take(&self, d: &mut Drawing, page: &Page) -> Taken {
+        self.take_some(d, page, None)
+    }
+
+    /// Only those with these numbers, as a named view has chosen them; none: all.
+    pub fn take_some(&self, d: &mut Drawing, page: &Page, only: Option<&[u32]>) -> Taken {
         let mut out = Taken::default();
         let mut room = Room::new(page);
         // with what the views need to be seen, but the sheet's own words
         let spec = Spec { dims: vec![], marks: vec![], ..d.spec.clone() };
         let sights = sights(self, page, &spec);
-        for (i, n) in self.model.iter().enumerate() {
+        for (i, n) in self.model.iter().enumerate().filter(|(_, n)| only.is_none_or(|o| o.contains(&n.what.id))) {
             let r = match &n.placed {
                 Err(e) => Err(e.clone()),
                 Ok(_) if n.on.iter().any(|h| h.edges.is_empty()) => Err("it has no edge on the sheet to stand on".into()),

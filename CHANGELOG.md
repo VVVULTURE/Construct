@@ -185,7 +185,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * The view can show materials in the light of the render (style menu), with soft shadows and darker corners, without its mirrored parts.
 * STEP import takes over the sizes, tolerances and datums of AP242 files.
 * STEP export has the sizes, tolerances and datums on the model (AP242).
-* "Take from the model" on a drawing: the annotations of the model on the views that show them true.
+* "Take from the model" on a drawing: the annotations of the model on the views that show them true; all of them, or those that a named view shows.
 * Sizes, tolerances, datums, finishes and notes on the model itself: select a face or edge, or two, then a tool under ANNOTATE. They follow the design.
 * construct-render: a mesh can have a place; its grain, pictures and decals move with it, and a scene can keep its ground, lights and grain while parts move.
 * Forms with thousands of faces: the view keeps up with the pointer.
