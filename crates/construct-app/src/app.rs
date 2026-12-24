@@ -12281,9 +12281,19 @@ fn paint_background(p: &egui::Painter, rect: egui::Rect, kind: u8) {
 }
 
 /// A toolbar button: a hand-drawn icon (and optionally its name), highlighted when active.
+/// How wide a tool's button is: as its name needs, where names are shown.
+fn tool_width(ui: &egui::Ui, key: &str, label: bool) -> f32 {
+    if !label {
+        return 34.0;
+    }
+    let name = crate::workspace::tool(key).map_or("", |t| t.label);
+    let wide = ui.painter().layout_no_wrap(name.to_string(), egui::FontId::proportional(10.0), Color32::WHITE).size().x;
+    (wide + 6.0).ceil().max(52.0)
+}
+
 fn tool_button(ui: &mut egui::Ui, key: &str, enabled: bool, active: bool, label: bool) -> egui::Response {
     let t = crate::workspace::tool(key);
-    let size = if label { egui::vec2(52.0, 46.0) } else { egui::vec2(34.0, 34.0) };
+    let size = egui::vec2(tool_width(ui, key, label), if label { 46.0 } else { 34.0 });
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let p = ui.painter();
     if active {

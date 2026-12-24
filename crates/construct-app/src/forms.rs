@@ -928,7 +928,7 @@ impl App {
         // clear of the dialog, which is at the right
         let end = ui.ctx().content_rect().right() - 356.0;
         for (group, tools) in crate::workspace::FORM_TOOLS {
-            let wide = tools.len() as f32 * if self.ui_cfg.icon_labels { 54.0 } else { 36.0 };
+            let wide: f32 = tools.iter().map(|k| tool_width(ui, k, self.ui_cfg.icon_labels) + 2.0).sum();
             if ui.cursor().left() + wide > end && ui.cursor().left() > ui.max_rect().left() + 1.0 {
                 ui.end_row();
             }

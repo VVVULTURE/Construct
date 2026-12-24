@@ -29,8 +29,12 @@ pub(super) fn card() -> Option<egui_wgpu::RenderState> {
 
 fn card_with(required_limits: wgpu::Limits, backends: wgpu::Backends) -> Option<egui_wgpu::RenderState> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
-    let adapter = at_once(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).ok()?;
+    // CONSTRUCT_SOFTWARE: as on a machine without a graphics card
+    let force_fallback_adapter = std::env::var_os("CONSTRUCT_SOFTWARE").is_some();
+    let adapter = at_once(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter, ..Default::default() })).ok()?;
     let (device, queue) = at_once(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, ..Default::default() })).ok()?;
+    // (else a test only says that its picture could not be read)
+    device.set_device_lost_callback(|why, what| if why != wgpu::DeviceLostReason::Destroyed { eprintln!("the graphics device was lost: {why:?} {what}") });
     let target_format = wgpu::TextureFormat::Bgra8Unorm;
     let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions { msaa_samples: gpu::MSAA, depth_stencil_format: Some(gpu::DEPTH), ..Default::default() });
     let rs = egui_wgpu::RenderState { adapter, available_adapters: vec![], instance, device, queue, target_format, renderer: Arc::new(egui::mutex::RwLock::new(renderer)) };
