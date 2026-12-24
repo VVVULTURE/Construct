@@ -1823,7 +1823,8 @@ fn degenerate_row(
         return ogeom_geom::Line2d::segment(Point2::new(a, v_new), Point2::new(b, v_new), tol);
     }
     let (from, to) = (Point2::new(nu0, v_new), Point2::new(nu1, v_new));
-    if walked_back {
+    // (the old one may itself have run against its chart's `u`)
+    if walked_back != (row_u1 < row_u0) {
         ogeom_geom::Line2d::segment(to, from, tol)
     } else {
         ogeom_geom::Line2d::segment(from, to, tol)

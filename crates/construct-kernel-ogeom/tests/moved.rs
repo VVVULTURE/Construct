@@ -171,3 +171,26 @@ fn a_hollow_stays_a_hollow_where_its_box_is_drawn_too_large() {
         assert!(k.check(b).unwrap().is_empty(), "{:?}", k.check(b).unwrap());
     }
 }
+
+/// The tip of a cone is an edge without a length, and in the chart of a cone that was moved outwards
+/// it runs the other way. The mirrored copy was drawn as something else.
+#[test]
+fn a_mirrored_shell_keeps_its_tips() {
+    let mut k = OgeomSession::new();
+    let mirror = DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0));
+    for what in [Primitive::Cone { r1: 7.0, r2: 0.0, h: 18.0 }, Primitive::Cone { r1: 5.0, r2: 0.0, h: 6.0 }, Primitive::Sphere { r: 6.0 }] {
+        for wall in [-1.0, -0.3] {
+            let b = k.primitive(&what, &Frame3::WORLD).unwrap().body;
+            let b = k.shell(b, &[], wall).unwrap().body;
+            let is = k.mass(b).unwrap();
+            for turned in 0..4 {
+                let c = k.transform(b, &(DMat4::from_rotation_y(f64::from(turned) * 0.7) * mirror)).unwrap().body;
+                let m = k.tessellate(c, Quality { chord: 0.01, angle: 0.1 }).unwrap();
+                let p = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+                let mesh: f64 = m.indices.chunks_exact(3).map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum();
+                assert!((mesh - is.volume).abs() < 0.005 * is.area, "{what:?} with {wall}: {mesh} by the mesh, not {}", is.volume);
+                assert!((k.mass(c).unwrap().volume - is.volume).abs() < 1e-6 * is.volume && k.check(c).unwrap().is_empty());
+            }
+        }
+    }
+}

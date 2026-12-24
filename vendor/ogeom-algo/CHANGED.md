@@ -45,3 +45,12 @@ Construct's tests of both are in `construct-kernel-ogeom/tests/moved.rs`.
 the face's rings drawn to a thousandth first, and answers by them where the point is more than two such chords and
 the face's reach off them. `ogeom-fillet` asks at the confusion distance, for one point at a time, and each time
 thousands of points were drawn on every arc of the face: two thirds of the time of rounding a rim with arcs.
+
+`SolidBoundary::prepared` (`src/classify.rs`) reads the boxes of fewer than 128 faces one after the other where each
+is a plane, cylinder, cone, sphere or torus. It started threads for that, which takes 0.4 to 1.1 ms, a face 4 us; a
+rounding prepares a solid a thousand times and more.
+
+`degenerate_row` (`src/convert.rs`), the edge without length at the tip of a cone or the pole of a ball, ran with the
+new chart's `u` even where the old one had run against it, as it does on a cone moved outwards. A mirrored Shell of a
+pointed cone was drawn as something else, by up to several times its volume. The test is
+`a_mirrored_shell_keeps_its_tips` in `construct-kernel-ogeom/tests/moved.rs`.

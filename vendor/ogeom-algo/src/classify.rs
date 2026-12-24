@@ -1355,6 +1355,18 @@ impl SolidBoundary {
         // face without one is bounded from its geometry, which is the cost
         // worth spreading over threads.
         let boxed = faces.iter().all(|face| model.face_bounds(face).is_some());
+        // Starting the threads takes as long as bounding two hundred faces in
+        // closed form, and a rounding prepares a solid a thousand times.
+        let quick = boxed
+            || faces.len() < 128
+                && faces.iter().all(|face| {
+                    model.face_bounds(face).is_some()
+                        || model
+                            .node(face)
+                            .and_then(|n| n.data().as_face())
+                            .and_then(|data| model.geometry().surface(data.surface))
+                            .is_some_and(closed_form)
+                });
         let shared: Vec<Option<std::sync::Arc<PreparedFace>>> = faces
             .iter()
             .map(|face| kept.iter().find_map(|k| k.face_of(face)).cloned())
@@ -1364,7 +1376,7 @@ impl SolidBoundary {
             Some(shared) => Ok(std::sync::Arc::clone(shared)),
             None => prepare(face),
         };
-        let prepared = if boxed {
+        let prepared = if quick {
             faces
                 .iter()
                 .zip(&shared)
