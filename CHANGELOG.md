@@ -295,6 +295,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Draft takes rounded edges beside the drafted faces along. Before, a rounded rim stayed where it was and hung over the leaning sides; designs with such a draft change when they are opened.
 * Fixed: Delete Face on the round of a half circle, such as the end of a slot, gave a damaged body.
 * Fixed: Press Pull on a part that had a ring-shaped round anywhere (such as at the foot of a boss) could give a damaged body with a wrong volume, without saying so.
+* Fixed: some hollow parts, such as a closed shell with a cut-off cone in it, counted the hollow as material: volume and weight came out far too high.
 * Origin planes are shown in the view to be clicked whenever a plane is asked for, such as by Sketch.
 * The 3D Print tab begins with what is needed most, and no longer slows the view with large parts.
 * 3D Print: **Slice and send to printer**, for OctoPrint, Klipper (Moonraker) and PrusaLink on your network, with a check of who answers. Files there are only replaced, and prints only started, when you say so. `construct send` does the same.

@@ -123,3 +123,51 @@ fn a_rounded_body_with_a_torus_is_as_good_as_it_was() {
     }
     assert!(tried > 25, "only {tried} could be rounded");
 }
+
+/// The box drawn round a cavity may be larger than the cavity, and reach out of the body. It was
+/// then taken for a body of its own beside the full one, and added to the volume.
+#[test]
+fn a_hollow_stays_a_hollow_where_its_box_is_drawn_too_large() {
+    let mut k = OgeomSession::new();
+    let mut make = |p: Primitive, at: Frame3| k.primitive(&p, &at).unwrap().body;
+    let block = make(Primitive::Box { dx: 30.0, dy: 30.0, dz: 30.0 }, Frame3::WORLD);
+    let cone = make(Primitive::Cone { r1: 10.0, r2: 4.0, h: 20.0 }, Frame3 { origin: DVec3::new(9.9, 0.0, 27.1), x: DVec3::X, y: DVec3::Z });
+    let round = make(Primitive::Cylinder { r: 10.0, h: 20.0 }, Frame3::WORLD);
+    let both = k.boolean(block, cone, BoolOp::Union).unwrap().body;
+    let part = k.boolean(both, round, BoolOp::Intersect).unwrap().body;
+    // what lies within the round, the block and the cone, each `in_` smaller, by columns
+    let volume = |in_: f64| {
+        let (r, step) = (10.0 - in_, 0.01);
+        let n = (r / step) as i64 + 1;
+        let mut sum = 0.0;
+        for (i, j) in (-n..n).flat_map(|i| (-n..n).map(move |j| (i, j))) {
+            let (x, y) = ((i as f64 + 0.5) * step, (j as f64 + 0.5) * step);
+            if x * x + y * y > r * r {
+                continue;
+            }
+            let (lo, hi) = (in_, 20.0 - in_);
+            let wide = 10.0 + 0.3 * y - in_ * 1.09_f64.sqrt();
+            let deep = wide * wide - (x - 9.9) * (x - 9.9);
+            if x > in_ && y > in_ {
+                sum += hi - lo;
+            } else if y <= in_ && deep > 0.0 {
+                sum += (hi - (27.1 - deep.sqrt()).max(lo)).max(0.0);
+            }
+        }
+        sum * step * step
+    };
+    let is = k.mass(part).unwrap().volume;
+    assert!((is - volume(0.0)).abs() < 0.5, "{is} {}", volume(0.0));
+    let want = volume(0.0) - volume(1.0);
+    let hollow = k.shell(part, &[], 1.0).unwrap().body;
+    let there = glam::DMat4::from_translation(DVec3::new(31.0, -17.0, 5.0)) * glam::DMat4::from_rotation_z(0.4);
+    let copy = k.transform(hollow, &there).unwrap().body;
+    for b in [hollow, copy] {
+        let m = k.tessellate(b, Quality { chord: 0.005, angle: 0.05 }).unwrap();
+        let p = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+        let mesh: f64 = m.indices.chunks_exact(3).map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum();
+        let is = k.mass(b).unwrap().volume;
+        assert!((is - want).abs() < 1.0 && (mesh - want).abs() < 2.0, "{is}, by its mesh {mesh}, not {want}");
+        assert!(k.check(b).unwrap().is_empty(), "{:?}", k.check(b).unwrap());
+    }
+}

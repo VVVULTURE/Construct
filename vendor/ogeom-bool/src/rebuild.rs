@@ -2140,6 +2140,16 @@ pub(crate) fn nest_shells(
     for shell in shells {
         bounds.push(shape_bounds(model, shell, tol)?);
     }
+    let mut corners = Vec::with_capacity(shells.len());
+    for shell in shells {
+        let mut at = Vec::new();
+        for vertex in explore_unique(model, shell, ShapeType::Vertex)? {
+            if let Some(data) = model.node(&vertex).and_then(|n| n.data().as_vertex()) {
+                at.push(vertex.transform(model.datums())?.apply(data.point));
+            }
+        }
+        corners.push(at);
+    }
     // A container's box widened by the tolerance a touch is read within: a
     // void meeting its outer shell at a point (a ball resting against the
     // inside of a wall) may reach a hair past it, and is still within it.
@@ -2149,7 +2159,14 @@ pub(crate) fn nest_shells(
     let mut encloses = vec![vec![false; shells.len()]; shells.len()];
     for i in 0..shells.len() {
         for j in 0..shells.len() {
-            if i == j || !bounds[i].expanded(reach).contains_box(&bounds[j]) {
+            if i == j {
+                continue;
+            }
+            // A box may be drawn larger than what is in it, so one that reaches
+            // out of the other does not settle it; a corner that does would.
+            let around = bounds[i].expanded(reach);
+            let boxed = around.contains_box(&bounds[j]);
+            if !boxed && !corners[j].iter().all(|at| around.contains(*at)) {
                 continue;
             }
             if boundaries[i].is_none() {
@@ -2164,19 +2181,15 @@ pub(crate) fn nest_shells(
                 continue;
             };
             let mut verdict = None;
-            for vertex in explore_unique(model, &shells[j], ShapeType::Vertex)? {
-                let Some(data) = model.node(&vertex).and_then(|n| n.data().as_vertex()) else {
-                    continue;
-                };
-                let at = vertex.transform(model.datums())?.apply(data.point);
-                match boundary.holds(model, at, tol)? {
+            for at in &corners[j] {
+                match boundary.holds(model, *at, tol)? {
                     Containment::In => verdict = Some(true),
                     Containment::Out => verdict = Some(false),
                     Containment::On => continue,
                 }
                 break;
             }
-            encloses[i][j] = verdict.unwrap_or(true);
+            encloses[i][j] = verdict.unwrap_or(boxed);
         }
     }
     let depth: Vec<usize> = (0..shells.len())

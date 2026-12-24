@@ -19,3 +19,9 @@ The others, for rounds of one radius that meet in a ball (test `rounds_that_meet
 * `taller`, used by `close_wound` and `rebuild_interrupted`: a round's cylinder ends where the round does. It
   is made longer as far as the wound goes, and the rebuilt face's as far as its edges.
 * `survivor`: an edge that lost its corner at both ends was lengthened at one of them only.
+
+A fifth, in `src/rebuild.rs` (`nest_shells`): whether a shell lies in another, as a hollow does in its body, was
+only asked where its box lies in the other's. A box may be drawn larger than what is in it, for the end of a cone by
+several millimetres; the hollow was then handed back as a body of its own beside the full one, and its volume added
+instead of taken off. Now a corner outside the other's box settles it, not the box. The test is
+`a_hollow_stays_a_hollow_where_its_box_is_drawn_too_large` in `construct-kernel-ogeom/tests/moved.rs`.
