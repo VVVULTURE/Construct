@@ -42,7 +42,7 @@ impl On {
         }
     }
 
-    fn pick(&self) -> Pick {
+    pub fn pick(&self) -> Pick {
         match self {
             On::Face(f) => Pick::Face(f.clone()),
             On::Edge(e) => Pick::Edge(e.clone()),
@@ -238,6 +238,21 @@ fn across(a: &From, b: &From, tip: DVec3, other: DVec3) -> Option<[DVec3; 2]> {
 }
 
 impl Engine {
+    /// What the edges of a face, or an edge itself, are called now.
+    pub fn callout_edges(&mut self, on: &On) -> Result<Vec<String>, String> {
+        let body = on.body();
+        let names = self.edge_names(body);
+        let all = match on {
+            On::Edge(e) => vec![self.find_edge(e)?],
+            On::Face(f) => {
+                let (Some(b), h) = (self.body_handle(body), self.find_face(f)?) else { return Ok(vec![]) };
+                let map = self.kernel().edge_face_map(b).map_err(|e| e.to_string())?;
+                map.into_iter().filter(|x| x.1.contains(&h)).map(|x| x.0).collect()
+            }
+        };
+        Ok(all.iter().filter_map(|e| names.get(e).cloned()).collect())
+    }
+
     /// Where each of the design's annotations stands and what it says, or why it cannot.
     pub(crate) fn place_callouts(&mut self, all: &[Callout], scene: &Scene) -> Vec<Result<Placed, String>> {
         all.iter().map(|c| self.place_callout(c, scene)).collect()

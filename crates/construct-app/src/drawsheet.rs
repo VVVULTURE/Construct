@@ -217,6 +217,8 @@ fn worker(ctx: egui::Context) -> (mpsc::Sender<Ask>, mpsc::Receiver<Answer>) {
                 ask = Ask { model, ..next };
             }
             if let Some(m) = ask.model {
+                // the places of annotations are on the faces as they are drawn
+                engine.tessellate = !m.callouts.is_empty();
                 scene = engine.recompute(&m);
                 doc = m;
                 cache.clear();
@@ -1745,6 +1747,25 @@ impl App {
                     !faults.iter().any(|f| f.0 == Part::Mark(i - 1))
                 });
                 self.sheet.sel = None;
+            }
+        }
+        if !self.doc.callouts.is_empty() && d.list != ListOn::Alone {
+            ui.separator();
+            let ready = !self.sheet.busy() && matches!(&self.sheet.page, Some((_, _, Ok(_))));
+            let r = ui.add_enabled(ready, egui::Button::new("Take from the model")).on_hover_text("the sizes, tolerances and notes on the model, each on a view that shows it true; those already on the sheet stay as they are");
+            marks.push(("sheet-take".into(), r.rect));
+            if r.clicked()
+                && let (Some(x), Some((_, _, Ok((page, _))))) = (&self.sheet.drawn, &self.sheet.page)
+            {
+                let t = x.take(&mut d, page);
+                self.sheet.sel = None;
+                let new = t.dims + t.notes;
+                let there = if t.there > 0 { format!(", {} there already", t.there) } else { String::new() };
+                self.info(format!("{new} annotation{} of the model put on the sheet{there}", if new == 1 { "" } else { "s" }));
+                for (i, why) in t.left {
+                    let name = self.callout_name(i);
+                    self.error(format!("Annotation \"{name}\" is not on the sheet: {why}."));
+                }
             }
         }
         ui.separator();

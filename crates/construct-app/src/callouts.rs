@@ -86,6 +86,11 @@ fn way(s: &Scene, sel: &Sel) -> Option<(DVec3, bool)> {
 }
 
 impl App {
+    /// What one is called, by its place in the design's list.
+    pub(super) fn callout_name(&self, i: usize) -> String {
+        self.doc.callouts.get(i).map_or(String::new(), |c| title(c, self.scene.as_ref().and_then(|s| s.callouts.get(i)), self.doc.units))
+    }
+
     /// The design's annotations as they are shown: with what is being typed.
     fn callouts_now(&self) -> &[Callout] {
         self.callouts.draft.as_deref().unwrap_or(&self.doc.callouts)

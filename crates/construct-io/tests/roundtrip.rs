@@ -2693,6 +2693,102 @@ fn annotations_on_the_model_follow_it() {
     }
 }
 
+/// The model's annotations go on the views that show them true, saying the same, clear of
+/// each other and of what is there; a second time nothing is added, and they follow the design.
+#[test]
+fn annotations_of_the_model_go_on_a_sheet() {
+    use construct_drawing::{AnnotationKind, Item, Tolerance, ViewKind};
+    use construct_model::callout::{Callout, On, Says, SizeOf, Spot};
+    use construct_model::drawing::{DimKind, Drawing};
+    // 40 (w) x 20 x 10 with a hole of 8 through it
+    let mut doc = Document::new("mbd");
+    let mut h = History::new();
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "40 mm".into(), comment: String::new() }).unwrap();
+    let mut add = |doc: &mut Document, kind, origin: [&str; 3], op, targets| {
+        let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin.map(String::from), op, targets };
+        h.apply(doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap()
+    };
+    let body = BodyId(add(&mut doc, PrimitiveKind::Box { x: "w".into(), y: "20".into(), z: "10".into() }, ["0", "0", "0"], BodyOp::NewBody, vec![]), 0);
+    add(&mut doc, PrimitiveKind::Cylinder { radius: "4".into(), height: "30".into() }, ["10", "5", "-10"], BodyOp::Cut, vec![body]);
+    let mut e = engine();
+    let scene = e.recompute(&doc);
+    let b = scene.body(body).unwrap().clone();
+    let mid = |ps: Vec<[f32; 3]>| { let b = ps.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |b, p| (std::array::from_fn(|i| b.0[i].min(p[i])), std::array::from_fn(|i| b.1[i].max(p[i])))); glam::DVec3::from_array(std::array::from_fn(|i| f64::from(b.0[i] + b.1[i]) / 2.0)) };
+    let mids: Vec<glam::DVec3> = (0..b.face_names.len()).map(|i| mid(b.mesh.indices.chunks(3).zip(&b.mesh.tri_face).filter(|t| *t.1 as usize == i).flat_map(|t| t.0.iter().map(|k| b.mesh.positions[*k as usize]).collect::<Vec<_>>()).collect())).collect();
+    let face = |at: [f64; 3]| {
+        let i = mids.iter().position(|m| m.distance(at.into()) < 0.05).unwrap_or_else(|| panic!("{at:?}: {mids:?}"));
+        Spot { on: On::Face(FaceRef { body, name: b.face_names[i].clone(), hint: None }), at: glam::DVec3::splat(0.5) }
+    };
+    let edge = |at: [f64; 3]| {
+        let i = b.mesh.edges.iter().position(|x| mid(x.1.clone()).distance(at.into()) < 1e-3).unwrap();
+        Spot { on: On::Edge(EdgeRef { body, name: b.edge_names[i].clone(), hint: None }), at: glam::DVec3::splat(0.5) }
+    };
+    let (left, right, top, back, hole) = (face([0.0, 10.0, 5.0]), face([40.0, 10.0, 5.0]), face([20.0, 10.0, 10.0]), face([20.0, 20.0, 5.0]), face([10.0, 5.0, 5.0]));
+    let size = |of, on: &[&Spot], tolerance| Callout { on: on.iter().map(|s| (*s).clone()).collect(), says: Says::Size { of, prefix: String::new(), suffix: String::new(), tolerance }, offset: glam::DVec3::Z };
+    let symbol = |on: &Spot, k| Callout { on: vec![on.clone()], says: Says::Symbol(k), offset: glam::DVec3::Z };
+    let callouts = vec![
+        size(SizeOf::Distance, &[&left, &right], Some(Tolerance::Equal(0.1))),
+        size(SizeOf::Distance, &[&hole, &back], None),
+        size(SizeOf::Diameter, &[&hole], Some(Tolerance::Fit { class: "H7".into(), figures: false })),
+        size(SizeOf::Length, &[&edge([0.0, 0.0, 5.0])], None),
+        size(SizeOf::Angle, &[&left, &top], None),
+        symbol(&top, AnnotationKind::Datum { letter: "A".into() }),
+        symbol(&hole, AnnotationKind::Note { text: "REAM".into() }),
+        // flat: it has no diameter
+        size(SizeOf::Diameter, &[&top], None),
+    ];
+    h.apply(&mut doc, &Command::SetCallouts { callouts }).unwrap();
+    let scene = e.recompute(&doc);
+    let mut d = Drawing::new("Sheet", "Part");
+    let sheet = |e: &mut Engine, scene: &construct_model::engine::Scene, doc: &Document, d: &Drawing| {
+        let x = construct_io::drawing::draw(e, scene, doc, d, &mut construct_io::drawing::Cache::new()).unwrap();
+        let (page, faults) = x.page(d).unwrap();
+        assert!(faults.is_empty(), "{faults:?}");
+        (x, page)
+    };
+    let (x, page) = sheet(&mut e, &scene, &doc, &d);
+    let before = page.items.len();
+    let t = x.take(&mut d, &page);
+    assert_eq!((t.dims, t.notes, t.there, t.left.len()), (5, 2, 0, 1), "{t:?}");
+    assert!(t.left[0].0 == 7 && t.left[0].1.contains("not round"), "{t:?}");
+    // where each is seen true: 40 across the front, 15 up the top view, the hole round from
+    // above, the edge of 10 upright and the corner in front, the top as a line
+    assert_eq!(d.dims.iter().map(|x| x.view).collect::<Vec<_>>(), [ViewKind::Front, ViewKind::Top, ViewKind::Top, ViewKind::Front, ViewKind::Front]);
+    assert!(matches!(d.dims[2].kind, DimKind::Round { diameter: true, .. }) && matches!(d.dims[4].kind, DimKind::Angle { .. }));
+    assert_eq!(d.notes.iter().map(|x| x.at.view()).collect::<Vec<_>>(), [Some(ViewKind::Front), Some(ViewKind::Top)]);
+    let (x, page) = sheet(&mut e, &scene, &doc, &d);
+    let texts = |p: &construct_drawing::Page| p.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect::<Vec<_>>();
+    let all = texts(&page);
+    for want in ["40 ±0.1", "15", "Ø8 H7", "10", "90°", "A", "REAM"] {
+        assert!(all.iter().any(|t| t == want), "{want}: {all:?}");
+    }
+    assert!(page.items.len() > before);
+    // none over another, nor over a view
+    let boxes: Vec<_> = page.dims.iter().chain(&page.marks).map(|b| (b.centre - b.half, b.centre + b.half)).collect();
+    let over = |a: &(glam::DVec2, glam::DVec2), b: &(glam::DVec2, glam::DVec2)| a.0.cmplt(b.1).all() && b.0.cmplt(a.1).all();
+    for (i, a) in boxes.iter().enumerate() {
+        assert!(boxes[i + 1..].iter().all(|b| !over(a, b)), "{boxes:?}");
+        assert!(page.views.iter().all(|v| !over(a, &(v.at, v.at + v.size))), "{i}: {a:?}");
+    }
+    // once more: they are there
+    let was = d.clone();
+    let t = x.take(&mut d, &page);
+    assert_eq!((t.dims, t.notes, t.there, t.left.len()), (0, 0, 7, 1));
+    assert_eq!(d, was);
+    // the design grows: they say so
+    h.apply(&mut doc, &Command::SetParam { name: "w".into(), expr: "60 mm".into(), comment: String::new() }).unwrap();
+    let scene = e.recompute(&doc);
+    let (_, page) = sheet(&mut e, &scene, &doc, &d);
+    assert!(texts(&page).iter().any(|t| t == "60 ±0.1"));
+    // no view from above: the hole and what is measured to it are not true anywhere
+    let mut d = Drawing::new("Sheet", "Part");
+    d.spec.omit = vec![ViewKind::Top];
+    let (x, page) = sheet(&mut e, &scene, &doc, &d);
+    let t = x.take(&mut d, &page);
+    assert!(t.left.iter().any(|l| l.0 == 2 && l.1.contains("no view")), "{t:?}");
+    assert!(d.dims.iter().all(|x| x.view != ViewKind::Top));
+}
+
 /// A parts list on sheets of its own: every row once, going on from sheet to sheet, also when
 /// one before it changes, and the balloons left where the parts are.
 #[test]

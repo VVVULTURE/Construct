@@ -76,6 +76,8 @@ pub struct Drawn {
     pub ballooned: Vec<Vec<BodyId>>,
     /// Items that none of the views with balloons shows.
     pub unseen: Vec<u32>,
+    /// The annotations on the model.
+    pub model: Vec<crate::taken::ModelNote>,
 }
 
 /// Where a section cuts each body, and what it shows.
@@ -254,7 +256,8 @@ pub fn draw(engine: &mut Engine, scene: &Scene, doc: &Document, d: &Drawing, cac
     let listed = d.notes.iter().any(|n| n.kind == construct_drawing::AnnotationKind::Holes);
     let holes = if listed { crate::holes::find(engine, scene, &edges)? } else { Vec::new() };
     let Parts { parts, balloons, ballooned, unseen } = if d.parts_list { parts(engine, scene, doc, &d.spec, &d.balloon_views, &offsets, cache)? } else { Parts::default() };
-    Ok(Drawn { views, edges, holes, parts, balloons, ballooned, unseen })
+    let model = crate::taken::model_notes(engine, scene, doc, &edges)?;
+    Ok(Drawn { views, edges, holes, parts, balloons, ballooned, unseen, model })
 }
 
 /// The named edges of the visible solids, with their threads when the design is given.

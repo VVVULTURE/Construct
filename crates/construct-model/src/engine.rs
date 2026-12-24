@@ -718,7 +718,7 @@ impl Engine {
             return Scene { stopped: true, ..Default::default() };
         }
         stats.millis = t0.elapsed().as_secs_f64() * 1000.0;
-        if !doc.callouts.is_empty() && !self.stopped() {
+        if self.tessellate && !doc.callouts.is_empty() && !self.stopped() {
             scene.callouts = self.place_callouts(&doc.callouts, &scene);
         }
         scene.stats = stats;

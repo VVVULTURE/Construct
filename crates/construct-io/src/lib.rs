@@ -21,6 +21,7 @@ pub mod named;
 pub mod analysis;
 pub mod animation;
 pub mod drawing;
+pub mod taken;
 mod balloons;
 mod holes;
 pub mod generative;
