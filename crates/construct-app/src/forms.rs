@@ -621,7 +621,7 @@ impl App {
                 painter.add(egui::Shape::mesh(m));
             }
         }
-        for (e, faces) in &links.edges {
+        for (e, faces) in links.edges.iter() {
             let [Some(a), Some(b)] = e.map(|p| at[p as usize]) else { continue };
             let seen = faces.iter().any(|f| near[*f as usize]);
             let sharp = known.sharp.get(e).copied().unwrap_or(0.0);

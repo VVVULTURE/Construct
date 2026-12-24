@@ -84,6 +84,9 @@ impl Run {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
+    fn has_glyph(&self, c: char) -> bool {
+        self.ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(13.0), c))
+    }
     pub fn frame(&mut self, events: Vec<egui::Event>) {
         self.time += 0.1;
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), time: Some(self.time), focused: true, events, ..Default::default() };
@@ -1063,4 +1066,30 @@ fn leaving_out_what_is_out_of_sight_shows() {
     // the steps did scroll
     assert!(seen[1].windows(2).all(|w| w[0] != w[1]));
     assert!(drawn[1] <= drawn[0], "{drawn:?}");
+}
+
+/// Every sign the program writes is one its fonts have: others come out as empty boxes.
+#[test]
+fn the_fonts_have_every_sign_that_is_written() {
+    let mut r = Run::new();
+    r.frame(vec![]);
+    let mut missing = std::collections::BTreeSet::new();
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut seen = 0;
+    for part in ["construct-app", "construct-io", "construct-model"] {
+        for file in std::fs::read_dir(crates.join(part).join("src")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rs")) {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for (n, line) in text.lines().enumerate().filter(|l| !l.1.trim_start().starts_with("//")) {
+                // what stands between quotes
+                for c in line.split('"').skip(1).step_by(2).flat_map(str::chars).filter(|c| !c.is_ascii()) {
+                    seen += 1;
+                    if !r.has_glyph(c) {
+                        missing.insert(format!("{c} (U+{:04X}) in {}:{}", c as u32, file.file_name().unwrap().to_string_lossy(), n + 1));
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 100 && !r.has_glyph('\u{23EE}'), "{seen}: this test can tell");
+    assert!(missing.is_empty(), "{missing:#?}");
 }
