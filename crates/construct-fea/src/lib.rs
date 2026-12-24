@@ -27,7 +27,7 @@ mod answer;
 mod calculix;
 mod large;
 mod dynamic;
-pub use answer::{Answer, Kind, Moves, Path};
+pub use answer::{Answer, Kind, Moves, Path, Times};
 pub use calculix::calculix;
 pub use dynamic::{Course, Event, Moment, solve_event};
 pub use large::{Further, Stage, Way, solve_steps};

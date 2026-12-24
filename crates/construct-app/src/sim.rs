@@ -83,7 +83,7 @@ pub(super) struct SimUi {
     /// The painted part, with the result and scene revision it was made for.
     paint: std::cell::RefCell<Option<(u64, u64, Arc<Vec<Vtx>>)>>,
     /// Counts the stress and thermal results as they arrive, to tell them apart.
-    number: [u64; 3],
+    pub number: [u64; 3],
     /// The fields of the result on show (stress and movement, or temperature), and its number.
     fields: std::cell::RefCell<Option<(u64, Arc<Vec<Field>>)>>,
     /// The stress study shows how far it moves instead of the stress.
@@ -205,6 +205,25 @@ fn stress_missing(st: &StressStudy, part: bool, num: &dyn Fn(&str, Dim) -> Optio
     let mut v = Vec::new();
     if !part {
         v.push((1, "choose the part"));
+    }
+    let falls = matches!(&st.event, Some(e) if matches!(e.what, construct_model::Happens::Falls { .. }));
+    if let Some(e) = &st.event {
+        use construct_model::Happens::{Blow, Falls, Sudden};
+        if !e.look.trim().is_empty() && num(&e.look, Dim::NONE).is_none_or(|t| t <= 0.0) {
+            v.push((5, "enter how long to look in ms, or leave it empty"));
+        }
+        match &e.what {
+            Sudden => {}
+            Blow { lasts } => if num(lasts, Dim::NONE).is_none_or(|t| t <= 0.0) { v.push((5, "enter how long the blow lasts, in ms")) },
+            Falls { height, .. } => if num(height, Dim::LENGTH).is_none_or(|h| h <= 0.0) { v.push((5, "enter from how high it falls")) },
+        }
+    }
+    if falls {
+        // held by nothing, pushed by the floor alone
+        if num(&st.cell, Dim::LENGTH).is_none_or(|c| c <= 0.0) {
+            v.push((5, "enter a cell size above 0"));
+        }
+        return v;
     }
     if st.fixed.is_empty() && st.sliding.is_empty() {
         v.push((3, "pick the faces held still"));
@@ -634,7 +653,7 @@ impl App {
             self.study_draft = self.doc.studies.first().cloned().or_else(|| {
                 let body = self.part_to_study()?;
                 let (v, s) = self.part_size(body)?;
-                Some(StressStudy { name: "Study 1".into(), body, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default() })
+                Some(StressStudy { name: "Study 1".into(), body, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default(), event: None })
             });
         }
         let Some(mut st) = self.study_draft.clone() else {
@@ -652,7 +671,7 @@ impl App {
         if let Some(b) = self.part_step(ui, part.map(|_| st.body), &missing)
             && let Some((v, s)) = self.part_size(b)
         {
-            st = StressStudy { name: st.name.clone(), body: b, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default() };
+            st = StressStudy { name: st.name.clone(), body: b, cell: cell_for(v, s, DETAIL[1].1), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default(), event: None };
             pick = None;
         }
         let own = self.own_material(st.body);
@@ -781,6 +800,60 @@ impl App {
             });
         });
         ui.add_space(4.0);
+        ui.label(RichText::new("Does it happen suddenly?").strong());
+        ui.horizontal_wrapped(|ui| {
+            use construct_model::{Happens, StudyEvent};
+            let is = |k: u8| match st.event.as_ref().map(|e| &e.what) { None => k == 0, Some(Happens::Sudden) => k == 1, Some(Happens::Blow { .. }) => k == 2, Some(Happens::Falls { .. }) => k == 3 };
+            let mut new = None;
+            for (k, key, words, tip) in [
+                (0, "no", "No", "the load rests on the part: the usual study"),
+                (1, "sudden", "The load is there at once", "the part swings, and moves up to about twice as far as when the load rests on it"),
+                (2, "blow", "A blow", "the load comes and goes within a moment, such as a hammer's"),
+                (3, "falls", "It falls", "the part falls on a hard floor. What holds it and pushes on it does not count then"),
+            ] {
+                let r = ui.selectable_label(is(k), words).on_hover_text(tip);
+                mark(ui, &format!("stress-event-{key}"), &r);
+                if r.clicked() && !is(k) {
+                    new = Some(k);
+                }
+            }
+            if let Some(k) = new {
+                st.event = [None, Some(Happens::Sudden), Some(Happens::Blow { lasts: "1".into() }), Some(Happens::Falls { height: "1 m".into(), down: ["0".into(), "0".into(), "-1".into()] })][k as usize].clone().map(|what| StudyEvent { what, look: String::new() });
+                if st.event.is_some() {
+                    st.beyond = Default::default();
+                }
+            }
+        });
+        if let Some(e) = &mut st.event {
+            use construct_model::Happens;
+            ui.horizontal_wrapped(|ui| match &mut e.what {
+                Happens::Sudden => {}
+                Happens::Blow { lasts } => {
+                    ui.label("It lasts");
+                    let r = amount_field(ui, lasts, 50.0);
+                    mark(ui, "stress-blow", &r);
+                    ui.label("ms (thousandths of a second)");
+                }
+                Happens::Falls { height, down } => {
+                    ui.label("from a height of");
+                    let r = amount_field(ui, height, 60.0);
+                    mark(ui, "stress-height", &r);
+                    ui.label("on the side facing");
+                    for (d, words) in [(["0", "0", "-1"], "down"), (["-1", "0", "0"], "left"), (["1", "0", "0"], "right"), (["0", "-1", "0"], "front"), (["0", "1", "0"], "back"), (["0", "0", "1"], "up")] {
+                        if ui.selectable_label(down[..] == d.map(String::from)[..], words).clicked() {
+                            *down = d.map(String::from);
+                        }
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Look for");
+                let r = amount_field(ui, &mut e.look, 50.0);
+                mark(ui, "stress-look", &r);
+                ui.label("ms. Empty: as long as it takes to see it.");
+            });
+            ui.label(RichText::new("Takes many small steps: start with a coarse detail.").weak().small());
+        } else {
         ui.label(RichText::new("Does it bend a lot, or stay bent?").strong());
         ui.horizontal_wrapped(|ui| {
             let b = &mut st.beyond;
@@ -811,6 +884,7 @@ impl App {
                 });
                 ui.checkbox(&mut st.beyond.let_go, "Take the load off again at the end");
             });
+        }
         }
         let more = egui::CollapsingHeader::new("More (optional): temperature").id_salt("stress-more").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -906,6 +980,8 @@ impl App {
             match r {
                 Ok(r) => {
                     let r = Arc::new(r);
+                    let falls = self.sim.stress_of.as_ref().is_some_and(|s| matches!(&s.0.event, Some(e) if matches!(e.what, construct_model::Happens::Falls { .. })));
+                    self.moment_first(&r, falls);
                     if let Some((study, design)) = self.sim.stress_of.clone() {
                         self.sim.runs.retain(|x| x.study != study || x.design != design);
                         self.sim.runs.push(Run { study, design, result: r.clone() });
@@ -1035,7 +1111,7 @@ impl App {
                 ("Highest stress, von Mises", r.highest()),
                 ("Moves at most", format!("{} mm", neat(r.max_displacement))),
                 ("Made with", made_with(&r)),
-            ].into_iter().chain(r.path.iter().flat_map(|p| p.rows())) {
+            ].into_iter().chain(r.rows().into_iter()) {
                 for (words, most) in [(a.to_string(), NAMES), (b, wide)] {
                     ui.scope(|ui| {
                         ui.set_max_width(most);
@@ -1149,7 +1225,9 @@ impl App {
         if let Some(r) = show.and_then(|i| self.sim.runs.get(i)) {
             self.study_draft = Some(r.study.clone());
             self.sim.stress_of = Some((r.study.clone(), r.design));
-            self.stress_result = Some(r.result.clone());
+            let (result, falls) = (r.result.clone(), matches!(&r.study.event, Some(e) if matches!(e.what, construct_model::Happens::Falls { .. })));
+            self.moment_first(&result, falls);
+            self.stress_result = Some(result);
             self.sim.number[0] += 1;
             self.sim.pick = None;
         }
@@ -1219,6 +1297,15 @@ impl App {
             if !st.delta_t.is_empty() {
                 setup.push(row("Warmed by", format!("{} K", st.delta_t)));
             }
+            if let Some(e) = &st.event {
+                use construct_model::Happens;
+                let what = match &e.what {
+                    Happens::Sudden => "the load is there at once".into(),
+                    Happens::Blow { lasts } => format!("a blow of {lasts} ms, strongest half way"),
+                    Happens::Falls { height, down } => format!("falls from {height} on a hard floor, along ({})", down.join(", ")),
+                };
+                setup.push(row("In time", what));
+            }
             if st.beyond.large {
                 setup.push(row("Large movement", "counted, the load in steps".into()));
             }
@@ -1236,9 +1323,13 @@ impl App {
             ];
             let mut answer = answer;
             answer.extend(r.plain().map(|t| row("In plain words", t)));
-            answer.extend(r.path.iter().flat_map(|p| p.rows()).map(|(a, b)| row(a, b)));
+            answer.extend(r.rows().into_iter().map(|(a, b)| row(a, b)));
             answer.extend(r.notes.iter().map(|n| row("Note", n.clone())));
             let mut t = vec![("Set up".into(), vec![], setup), ("Result".into(), vec![], answer)];
+            if let Some(x) = &r.times {
+                let some = x.seconds.len().div_ceil(25);
+                t.push(("In time".into(), words(&["Time (ms)", "Highest stress (MPa)", "Floor (N)"]), (0..x.seconds.len()).step_by(some).map(|k| vec![format!("{:.4}", 1e3 * x.seconds[k]), neat(x.high[k]), format!("{:.0}", x.floor[k])]).collect()));
+            }
             if let Some(p) = &r.path {
                 t.push(("Load against movement".into(), words(&["Load (%)", "Moves (mm)", "Usual study (mm)"]), p.curve.iter().map(|(s, u)| vec![format!("{:.1}", 100.0 * s), neat(*u), neat(p.linear * s)]).collect()));
             }
@@ -1272,12 +1363,13 @@ impl App {
         let mut notes = vec![if cubes { "Made with Construct. An estimate from a model cut into small cubes: check it with a finer detail, and with a real test before relying on it." } else { "Made with Construct. An estimate from a model divided into small elements that follow the surface: check it with a finer detail, and with a real test before relying on it." }];
         if self.sim.tab == 0 {
             let b = self.study_draft.as_ref().map(|s| s.beyond.clone()).unwrap_or_default();
-            notes.push(match (b.large, b.yields) {
+            let in_time = self.study_draft.as_ref().is_some_and(|s| s.event.is_some());
+            notes.push(if in_time { "It follows the part in time, without anything that slows its swinging, and assumes a material that springs back." } else { match (b.large, b.yields) {
                 (false, false) => "It assumes small bending and a material that springs back.",
                 (true, false) => "It counts large movement, and assumes a material that springs back and is strained by less than 5 %.",
                 (false, true) => "It counts yielding, and assumes small bending and strains below 5 %.",
                 (true, true) => "It counts large movement and yielding, and assumes strains below 5 %.",
-            });
+            } });
         }
         let design = &self.doc.meta.name;
         Some((format!("{design} - {name}"), report::html(&format!("{design}: {name}"), &verdict, "", &tables, &notes)))
@@ -1604,6 +1696,12 @@ impl App {
         format!("{}{:?}{:?}{}{}{:?}{:?}", self.sim.tab, self.study_draft, self.thermal_draft, self.stress_view, self.thermal_view, self.sim.hash, (self.sim_result().map(|r| r.0), self.sim.movement, self.moved_key()))
     }
 
+    /// The places read on the body of the result on show.
+    pub(super) fn sim_places(&self) -> Vec<DVec3> {
+        let Some((_, body)) = self.sim_result() else { return vec![] };
+        self.sim.points.iter().filter(|p| p.0 == body).map(|p| p.1).collect()
+    }
+
     /// Adds a point to read at, or takes away the one clicked.
     fn sim_read(&mut self, hit: &Option<Hit>) {
         let Some(Hit::Face { body, point, normal, .. }) = hit else { return };
@@ -1649,7 +1747,7 @@ impl App {
         }
         match self.sim.tab {
             0 if self.stress_view && self.moved.show_buckled => Some(((1 << 40) + self.sim.number[2] * 2, self.sim.buckle_of.as_ref()?.0.body)),
-            0 if self.stress_view => Some((self.sim.number[0] * 2, self.sim.stress_of.as_ref()?.0.body)),
+            0 if self.stress_view => Some((self.sim.number[0] * 2 + if self.stress_result.as_ref().is_some_and(|r| r.times.is_some()) { (self.moved.moment as u64 + 1) << 24 } else { 0 }, self.sim.stress_of.as_ref()?.0.body)),
             1 if self.thermal_view => Some((self.sim.number[1] * 2 + 1, self.sim.thermal_of.as_ref()?.0.body)),
             _ => None,
         }
@@ -1669,6 +1767,9 @@ impl App {
     /// The fields of the result on show: stress and movement, or temperature.
     fn sim_fields(&self) -> Option<Arc<Vec<Field>>> {
         let (id, _) = self.sim_result()?;
+        if self.sim.tab == 0 && !self.moved.show_buckled && let Some((f, _)) = self.moment_shown() {
+            return Some(f);
+        }
         let mut kept = self.sim.fields.borrow_mut();
         if let Some((i, f)) = &*kept
             && *i == id
@@ -1940,7 +2041,7 @@ mod tests {
         FaceRef { body: BodyId(FeatureId(1), 0), name: n.into(), hint: None }
     }
     fn study() -> StressStudy {
-        StressStudy { name: "s".into(), body: BodyId(FeatureId(1), 0), cell: "2 mm".into(), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default() }
+        StressStudy { name: "s".into(), body: BodyId(FeatureId(1), 0), cell: "2 mm".into(), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default(), event: None }
     }
 
     #[test]

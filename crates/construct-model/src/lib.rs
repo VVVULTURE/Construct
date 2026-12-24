@@ -654,6 +654,28 @@ pub struct StressStudy {
     /// What it takes into account beyond small movements of a springy material.
     #[serde(default, skip_serializing_if = "Beyond::is_none")]
     pub beyond: Beyond,
+    /// What happens in time, in the place of a load that rests on the part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<StudyEvent>,
+}
+
+/// What happens to a part in time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudyEvent {
+    pub what: Happens,
+    /// How long to look (ms); empty for as long as it takes to see it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub look: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Happens {
+    /// The loads are there all at once and stay.
+    Sudden,
+    /// They come and go again within so many ms, the most half way.
+    Blow { lasts: String },
+    /// The part falls on a hard floor from so high (a length), this way down. Supports and loads do not count.
+    Falls { height: String, down: [String; 3] },
 }
 
 /// What a stress study takes into account beyond small movements of a material that springs back.

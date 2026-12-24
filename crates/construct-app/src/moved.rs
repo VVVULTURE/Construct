@@ -2,7 +2,7 @@
 
 use super::sim::{mark, neat};
 use super::*;
-use construct_fea::{Moves, Path as Way};
+use construct_fea::{Field, Moves, Path as Way, Times};
 use crate::gpu::Vtx;
 
 /// How the movement is drawn.
@@ -25,6 +25,12 @@ pub(super) struct MovedUi {
     pub buckled: Option<Arc<Moves>>,
     /// That shape is on show in the place of the stress study's result.
     pub show_buckled: bool,
+    /// The moment on show of a study in time, and since when and where from it plays.
+    pub moment: usize,
+    plays: Option<(std::time::Instant, usize)>,
+    /// The result's number, the moment, and the part then.
+    #[allow(clippy::type_complexity)]
+    then: std::cell::RefCell<Option<((u64, usize), Arc<Vec<Field>>, Arc<Moves>)>>,
     /// How far each corner of the painted part moves, and what for.
     #[allow(clippy::type_complexity)]
     kept: std::cell::RefCell<Option<((u64, u64), Arc<Vec<DVec3>>)>>,
@@ -62,7 +68,8 @@ impl App {
         let (m, body) = if self.moved.show_buckled {
             (self.moved.buckled.clone()?, self.study_draft.as_ref()?.body)
         } else {
-            (self.stress_result.as_ref()?.moves.clone(), self.study_draft.as_ref()?.body)
+            let m = self.moment_shown().map_or_else(|| self.stress_result.as_ref().map(|r| r.moves.clone()), |m| Some(m.1))?;
+            (m, self.study_draft.as_ref()?.body)
         };
         let size = self.part_size(body).map_or(0.0, |s| s.1.max_element());
         let own = self.moved.times.trim().parse::<f64>().ok().filter(|t| t.is_finite() && *t >= 0.0);
@@ -99,6 +106,82 @@ impl App {
         Some(Arc::new(moved(v, &by, times)))
     }
 
+    /// Fields and movement at the moment on show, if the result is one in time.
+    pub(super) fn moment_shown(&self) -> Option<(Arc<Vec<Field>>, Arc<Moves>)> {
+        let t = self.stress_result.as_ref()?.times.as_ref()?;
+        let key = (self.sim.number[0], self.moved.moment.min(t.seconds.len() - 1));
+        let mut then = self.moved.then.borrow_mut();
+        if let Some((k, f, m)) = &*then
+            && *k == key
+        {
+            return Some((f.clone(), m.clone()));
+        }
+        let (stress, movement, moves) = t.at(key.1);
+        let now = (Arc::new(vec![stress, movement]), Arc::new(moves));
+        *then = Some((key, now.0.clone(), now.1.clone()));
+        Some(now)
+    }
+
+    /// A new result: a study in time begins at its highest stress, a fall at its true size.
+    pub(super) fn moment_first(&mut self, r: &construct_fea::Answer, falls: bool) {
+        self.moved.plays = None;
+        if let Some(t) = &r.times {
+            self.moved.moment = t.top;
+            self.moved.swing = None;
+            self.moved.how = if falls { As::True } else { As::Larger };
+        }
+    }
+
+    /// The moments of a study in time: a slider, playing, and the chart of the places read.
+    fn times_ui(&mut self, ui: &mut egui::Ui, t: &Arc<Times>) {
+        let last = t.seconds.len() - 1;
+        if let Some((since, from)) = self.moved.plays {
+            // all of it in six seconds, over and over
+            let gone = (since.elapsed().as_secs_f64() / 6.0 * (last + 1) as f64) as usize;
+            self.moved.moment = (from + gone) % (last + 1);
+            ui.ctx().request_repaint();
+        }
+        let ms = |k: usize| format!("{:.4} ms", 1e3 * t.seconds[k]);
+        ui.horizontal(|ui| {
+            let on = self.moved.plays.is_some();
+            let r = ui.button(if on { "Stop" } else { "Play" }).on_hover_text("shows all of it, slowed down to six seconds");
+            mark(ui, "time-play", &r);
+            if r.clicked() {
+                self.moved.plays = (!on).then(|| (std::time::Instant::now(), if self.moved.moment >= last { 0 } else { self.moved.moment }));
+            }
+            ui.spacing_mut().slider_width = (ui.available_width() - 90.0).max(60.0);
+            let r = ui.add(egui::Slider::new(&mut self.moved.moment, 0..=last).show_value(false));
+            mark(ui, "time-slider", &r);
+            if r.dragged() || r.clicked() {
+                self.moved.plays = None;
+            }
+            ui.label(ms(self.moved.moment.min(last)));
+        });
+        ui.horizontal_wrapped(|ui| {
+            let r = ui.small_button("Go to the highest stress");
+            mark(ui, "time-top", &r);
+            if r.clicked() {
+                (self.moved.moment, self.moved.plays) = (t.top, None);
+            }
+        });
+        let which = self.sim.movement;
+        let mut all: Vec<(String, Vec<f64>)> = self.sim_places().into_iter().enumerate().map(|(i, p)| (format!("{}", i + 1), t.of(p).into_iter().map(|v| if which { v.1 } else { v.0 }).collect())).collect();
+        let title = match (all.is_empty(), which) {
+            (true, _) => {
+                all.push((String::new(), t.high.clone()));
+                "Highest stress in time, MPa"
+            }
+            (false, true) => "Movement at the points in time, mm",
+            (false, false) => "Stress at the points in time, MPa",
+        };
+        if let Some(k) = in_time(ui, title, &t.seconds, &all, self.moved.moment.min(last)) {
+            (self.moved.moment, self.moved.plays) = (k, None);
+        }
+        if self.sim_places().is_empty() {
+            ui.label(RichText::new("\"Read at a point\" and a click on the part shows that place in time.").weak().small());
+        }
+    }
+
     /// Whether and how the movement is drawn, under the choice of what is shown.
     pub(super) fn moved_ui(&mut self, ui: &mut egui::Ui) {
         let shape = self.moved.show_buckled;
@@ -117,7 +200,8 @@ impl App {
                     }
                 }
             }
-            if shape || self.moved.how != As::Not {
+            let in_time = self.stress_result.as_ref().is_some_and(|r| r.times.is_some());
+            if shape || self.moved.how != As::Not && !in_time {
                 let on = self.moved.swing.is_some();
                 let r = ui.button(if on { "Stop" } else { "Play" }).on_hover_text("lets it swing to and fro");
                 mark(ui, "moved-play", &r);
@@ -163,6 +247,9 @@ impl App {
             }
         });
         self.moved_ui(ui);
+        if let Some(t) = self.stress_result.as_ref().and_then(|r| r.times.clone()).filter(|_| !self.moved.show_buckled) {
+            self.times_ui(ui, &t);
+        }
     }
 }
 
@@ -229,6 +316,41 @@ pub(super) fn chart(ui: &mut egui::Ui, way: &Way) {
         let words = format!("{s:.1} % of the load: moves {} mm", neat(u));
         p.text(r.right_top() + egui::vec2(-10.0, 4.0), egui::Align2::RIGHT_TOP, words, font, Color32::WHITE);
     }
+}
+
+/// Values against time, a line for each; the place at the pointer is read off, and a click there goes to that moment.
+fn in_time(ui: &mut egui::Ui, title: &str, seconds: &[f64], all: &[(String, Vec<f64>)], now: usize) -> Option<usize> {
+    const COLOURS: [[u8; 3]; 6] = [[90, 170, 250], [250, 170, 70], [110, 210, 120], [235, 110, 130], [180, 140, 250], [220, 210, 90]];
+    let last = seconds.len() - 1;
+    let high = all.iter().flat_map(|a| &a.1).copied().fold(1e-12, f64::max);
+    ui.add_space(4.0);
+    ui.strong(title);
+    let (r, held) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.0), egui::Sense::click_and_drag());
+    mark(ui, "time-chart", &held);
+    let p = ui.painter().with_clip_rect(r);
+    let area = egui::Rect::from_min_max(r.min + egui::vec2(10.0, 22.0), r.max - egui::vec2(12.0, 20.0));
+    p.rect_filled(r, 6.0, Color32::from_rgb(30, 33, 40));
+    let x = |k: usize| area.left() + area.width() * (seconds[k] / seconds[last]) as f32;
+    let y = |v: f64| area.bottom() - area.height() * (v / high / 1.05) as f32;
+    let axis = egui::Stroke::new(1.0, Color32::GRAY);
+    p.line_segment([area.left_top(), area.left_bottom()], axis);
+    p.line_segment([area.left_bottom(), area.right_bottom()], axis);
+    p.line_segment([egui::pos2(x(now), area.top()), egui::pos2(x(now), area.bottom())], egui::Stroke::new(1.0, Color32::from_gray(150)));
+    for (i, (name, v)) in all.iter().enumerate() {
+        let [a, b, c] = COLOURS[i % COLOURS.len()];
+        let col = Color32::from_rgb(a, b, c);
+        p.add(egui::Shape::line(v.iter().enumerate().map(|(k, v)| egui::pos2(x(k), y(*v))).collect(), egui::Stroke::new(1.5, col)));
+        let top = (0..v.len()).max_by(|a, b| v[*a].total_cmp(&v[*b])).unwrap_or(0);
+        p.text(egui::pos2(x(top), y(v[top])) + egui::vec2(4.0, -1.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::proportional(12.0), col);
+    }
+    let font = egui::FontId::proportional(11.0);
+    p.text(r.right_bottom() - egui::vec2(10.0, 4.0), egui::Align2::RIGHT_BOTTOM, format!("{:.4} ms", 1e3 * seconds[last]), font.clone(), Color32::LIGHT_GRAY);
+    p.text(r.left_top() + egui::vec2(10.0, 4.0), egui::Align2::LEFT_TOP, neat(high), font.clone(), Color32::LIGHT_GRAY);
+    let near = |at: egui::Pos2| (0..=last).min_by(|a, b| (x(*a) - at.x).abs().total_cmp(&(x(*b) - at.x).abs())).unwrap_or(0);
+    let k = held.hover_pos().map_or(now, near);
+    let words: Vec<String> = all.iter().map(|(n, v)| if n.is_empty() { neat(v[k]) } else { format!("{n}: {}", neat(v[k])) }).collect();
+    p.text(r.right_top() + egui::vec2(-10.0, 4.0), egui::Align2::RIGHT_TOP, format!("{:.4} ms  {}", 1e3 * seconds[k], words.join("  ")), font, Color32::WHITE);
+    held.interact_pointer_pos().filter(|_| held.clicked() || held.dragged()).map(near)
 }
 
 #[cfg(test)]

@@ -1209,7 +1209,7 @@ fn a_strength_study_says_what_it_was_made_with() {
         delta_t: String::new(),
         thermal: None,
         elements: Default::default(),
-        beyond: Default::default(),
+        beyond: Default::default(), event: None,
     };
     r.a.apply(Command::SetStudies { studies: vec![study] });
     r.shown();
@@ -1265,6 +1265,42 @@ fn a_strength_study_says_what_it_was_made_with() {
     assert!(r.a.sim_moves(body).is_none());
     r.click("stress-bend-usual");
     assert_eq!(r.a.study_draft.as_ref().unwrap().beyond, Default::default());
+    // the load at once: each moment can be looked at, its highest first, and the chart tells of the places read
+    r.click("stress-event-sudden");
+    let wide = r.a.handle_rects["sim-run"].width();
+    let sudden = run(&mut r);
+    let t = sudden.times.clone().unwrap();
+    assert!(t.seconds.len() > 50 && r.a.moved.moment == t.top && sudden.plain().unwrap().contains("times as far as if the load rested on it"));
+    let at_top = r.a.sim_moves(body).unwrap().0.at(DVec3::new(10.0, 10.0, 20.0)).z;
+    r.click("time-slider");
+    let mid = r.a.moved.moment;
+    assert!(mid != t.top && (mid as f64 / t.seconds.len() as f64 - 0.5).abs() < 0.1, "{mid}");
+    assert!(r.a.sim_moves(body).unwrap().0.at(DVec3::new(10.0, 10.0, 20.0)).z != at_top);
+    r.click("time-top");
+    assert_eq!(r.a.moved.moment, t.top);
+    r.click("time-chart");
+    assert!((r.a.moved.moment as f64 / t.seconds.len() as f64 - 0.5).abs() < 0.1);
+    r.click("time-play");
+    let from = r.a.moved.moment;
+    let since = Instant::now();
+    while r.a.moved.moment == from {
+        r.frame(vec![]);
+        assert!(since.elapsed().as_secs() < 60, "it does not play");
+    }
+    r.click("time-play");
+    assert!((r.a.handle_rects["sim-run"].width() - wide).abs() < 0.5);
+    let page = r.a.report().unwrap().1;
+    assert!(page.contains("the load is there at once") && page.contains("Highest stress (MPa)") && page.contains("At rest it would move"));
+    // a fall needs nothing that holds it
+    r.click("stress-event-falls");
+    let mut st = r.a.study_draft.clone().unwrap();
+    (st.fixed, st.loads) = (vec![], vec![]);
+    r.a.study_draft = Some(st);
+    let falls = run(&mut r);
+    let words = falls.plain().unwrap();
+    assert!(words.contains("hits the floor at 4.4 m/s") && falls.times.as_ref().unwrap().floor.iter().any(|f| *f > 0.0), "{words}");
+    r.click("stress-event-no");
+    assert!(r.a.study_draft.as_ref().unwrap().event.is_none());
     // 1000 N on 400 mm² make 2.5 MPa, a little more at the held edge
     for a in [&first, &second] {
         assert!((2.0..6.0).contains(&a.max_von_mises), "{}", a.max_von_mises);
@@ -1485,6 +1521,7 @@ fn a_long_study_tells_and_stops() {
         thermal: None,
         elements: Default::default(),
         beyond: construct_model::Beyond { yields: true, ..Default::default() },
+        event: None,
     };
     r.a.apply(Command::SetStudies { studies: vec![study] });
     r.shown();

@@ -458,7 +458,7 @@ impl Server {
                                 if r.converged { "" } else { " (not converged)" }
                             );
                             r.plain().iter().for_each(|t| out += &format!("  {t}\n"));
-                            r.path.iter().flat_map(|p| p.rows()).for_each(|(a, b)| out += &format!("  {}: {b}\n", a.to_lowercase()));
+                            r.rows().into_iter().for_each(|(a, b)| out += &format!("  {}: {b}\n", a.to_lowercase()));
                             r.notes.iter().for_each(|n| out += &format!("  note: {n}\n"));
                             let (s, d) = (&r.stress, &r.movement);
                             for p in &points {
@@ -534,7 +534,7 @@ fn tools() -> Vec<Value> {
         tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(
             "run_stress",
-            "Run the document's linear static stress studies, on elements that follow the surface, or on cubes where those cannot be used (\"elements\":\"Cubes\" or \"Surface\" in a study asks for one kind; \"beyond\":{\"large\":true,\"yields\":true,\"rise\":\"1000\",\"let_go\":true} counts large movement and yielding, and takes the load off again; set them with a set_studies command: {\"cmd\":\"set_studies\",\"studies\":[{\"name\":\"s\",\"body\":[2,0],\"cell\":\"1 mm\",\"material\":\"Steel\",\"fixed\":[FaceRef],\"loads\":[{\"Force\":{\"faces\":[FaceRef],\"force\":[\"0\",\"0\",\"-100\"]}}]}]}). Other loads: Pressure {faces, pressure}, Gravity {acceleration: [m/s2 x, y, z]} (the part's own weight), Remote {faces, force, at: [x, y, z]} (a force at a point off the part). sliding: [{faces, hold: [x, y, z] booleans}] holds faces in some directions only. Units mm, N, MPa. points reads the stress and movement at places on the part.",
+            "Run the document's linear static stress studies, on elements that follow the surface, or on cubes where those cannot be used (\"elements\":\"Cubes\" or \"Surface\" in a study asks for one kind; \"beyond\":{\"large\":true,\"yields\":true,\"rise\":\"1000\",\"let_go\":true} counts large movement and yielding, and takes the load off again; \"event\":{\"what\":\"Sudden\"} puts the loads on at once, {\"what\":{\"Blow\":{\"lasts\":\"1\"}}} for so many ms, {\"what\":{\"Falls\":{\"height\":\"1 m\",\"down\":[\"0\",\"0\",\"-1\"]}}} drops the part on a hard floor, with \"look\" for how many ms to look; set them with a set_studies command: {\"cmd\":\"set_studies\",\"studies\":[{\"name\":\"s\",\"body\":[2,0],\"cell\":\"1 mm\",\"material\":\"Steel\",\"fixed\":[FaceRef],\"loads\":[{\"Force\":{\"faces\":[FaceRef],\"force\":[\"0\",\"0\",\"-100\"]}}]}]}). Other loads: Pressure {faces, pressure}, Gravity {acceleration: [m/s2 x, y, z]} (the part's own weight), Remote {faces, force, at: [x, y, z]} (a force at a point off the part). sliding: [{faces, hold: [x, y, z] booleans}] holds faces in some directions only. Units mm, N, MPa. points reads the stress and movement at places on the part.",
             json!({ "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "optional places [x, y, z] in mm to read the result at" } }),
             &[],
         ),

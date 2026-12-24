@@ -136,7 +136,7 @@ mod tests {
         let scene = crate::engine().recompute(&doc);
         let body = BodyId(f, 0);
         let face = |n: &str| FaceRef { body, name: format!("{f}:{n}"), hint: None };
-        let st = StressStudy { name: "pull".into(), body, cell: "2.5".into(), material: "Steel".into(), fixed: vec![face("-x")], sliding: vec![], loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: ["100", "0", "0"].map(String::from) }], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default() };
+        let st = StressStudy { name: "pull".into(), body, cell: "2.5".into(), material: "Steel".into(), fixed: vec![face("-x")], sliding: vec![], loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: ["100", "0", "0"].map(String::from) }], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default(), event: None };
         let get = |line: &str| read(&line.split(' ').map(String::from).collect::<Vec<_>>(), &scene, &doc, std::slice::from_ref(&st));
         let (p, l) = get(&format!("--lightest 2 --member 5 --mirror yZ --plate x --still {f}:+x=0.1 --still {f}:+y,{f}:-y=0.2 --iterations 70 --above 250")).unwrap();
         assert_eq!(l.above, Some(250.0));

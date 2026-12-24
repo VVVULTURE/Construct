@@ -37,6 +37,10 @@ pub struct Answer {
     pub moves: Arc<Moves>,
     /// How the load came on, if the study went beyond small movements of a springy material.
     pub path: Option<Path>,
+    /// The part at each moment, if the study was one in time. The answer is that of its highest stress.
+    pub times: Option<Arc<Times>>,
+    /// What to tell of it, in a sentence and line by line.
+    pub told: Option<(String, Vec<(&'static str, String)>)>,
 }
 
 /// How a study with large movement or yielding went. Its answer is that of the most load there was a balance at.
@@ -156,6 +160,58 @@ fn cell(p: DVec3, size: f64) -> [i64; 3] {
     (p / size).floor().to_array().map(|v| v as i64)
 }
 
+/// The elements, and which of them reach into each cell of a grid.
+#[allow(clippy::type_complexity)]
+fn places(mesh: TetMesh, size: f64) -> (Arc<TetMesh>, Arc<HashMap<[i64; 3], Vec<u32>>>) {
+    let mesh = Arc::new(mesh);
+    let mut by: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
+    for (i, t) in mesh.tets.iter().enumerate() {
+        let p = t.map(|n| mesh.nodes[n as usize]);
+        let (lo, hi) = p.iter().fold((p[0], p[0]), |(a, b), p| (a.min(*p), b.max(*p)));
+        let (lo, hi) = (cell(lo - 0.1 * size, size), cell(hi + 0.1 * size, size));
+        for z in lo[2]..=hi[2] {
+            for y in lo[1]..=hi[1] {
+                (lo[0]..=hi[0]).for_each(|x| by.entry([x, y, z]).or_default().push(i as u32));
+            }
+        }
+    }
+    let by = Arc::new(by);
+    (mesh, by)
+}
+
+/// A study in time: the part at each moment kept, to look at one after the other.
+pub struct Times {
+    pub seconds: Vec<f64>,
+    /// The highest stress at each (MPa), and what the floor pushes with (N).
+    pub high: Vec<f64>,
+    pub floor: Vec<f64>,
+    /// The moment of the highest stress of all.
+    pub top: usize,
+    on: Arc<OnTets>,
+    stress: Vec<Vec<f32>>,
+    moves: Vec<Vec<[f32; 3]>>,
+    pub most: f64,
+}
+
+impl Times {
+    /// Stress, how far it moves, and which way, at a moment.
+    pub fn at(&self, k: usize) -> (Field, Field, Moves) {
+        let u: Vec<DVec3> = self.moves[k].iter().map(|u| DVec3::from(u.map(f64::from))).collect();
+        let field = |values: Vec<f64>, high: f64| Field { origin: DVec3::ZERO, cell: self.on.size, values: Default::default(), low: 0.0, high, on: Some(Arc::new(OnTets { mesh: self.on.mesh.clone(), by: self.on.by.clone(), size: self.on.size, values })) };
+        let stress = field(self.stress[k].iter().map(|v| *v as f64).collect(), self.high[self.top]);
+        let movement = field(u.iter().map(|u| u.length()).collect(), self.most);
+        (stress, movement, Moves { by: By::Tets(self.on.clone(), u), most: self.most, cell: self.on.size })
+    }
+
+    /// Stress (MPa) and movement (mm) of one place at every moment.
+    pub fn of(&self, p: DVec3) -> Vec<(f64, f64)> {
+        let Some((t, w)) = self.on.find(p, f64::NEG_INFINITY) else { return vec![] };
+        let nodes = self.on.mesh.tets[t];
+        let sum = |f: &dyn Fn(usize) -> DVec3| nodes.iter().zip(w).map(|(n, w)| f(*n as usize) * w).sum::<DVec3>();
+        self.stress.iter().zip(&self.moves).map(|(s, u)| (sum(&|n| DVec3::X * s[n] as f64).x, sum(&|n| DVec3::from(u[n].map(f64::from))).length())).collect()
+    }
+}
+
 impl Answer {
     pub fn of_cubes(r: &Results) -> Answer {
         Answer {
@@ -175,24 +231,14 @@ impl Answer {
             movement: Field::movement(r),
             moves: Arc::new(Moves::of_cells(&r.nodes, &r.displacement, r.origin, r.cell)),
             path: None,
+            times: None,
+            told: None,
         }
     }
 
     pub fn of_surface(r: SurfaceResults) -> Answer {
         let size = r.size;
-        let mesh = Arc::new(r.mesh);
-        let mut by: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
-        for (i, t) in mesh.tets.iter().enumerate() {
-            let p = t.map(|n| mesh.nodes[n as usize]);
-            let (lo, hi) = p.iter().fold((p[0], p[0]), |(a, b), p| (a.min(*p), b.max(*p)));
-            let (lo, hi) = (cell(lo - 0.1 * size, size), cell(hi + 0.1 * size, size));
-            for z in lo[2]..=hi[2] {
-                for y in lo[1]..=hi[1] {
-                    (lo[0]..=hi[0]).for_each(|x| by.entry([x, y, z]).or_default().push(i as u32));
-                }
-            }
-        }
-        let by = Arc::new(by);
+        let (mesh, by) = places(r.mesh, size);
         let field = |values: Vec<f64>, high: f64| Field { origin: DVec3::ZERO, cell: size, values: Default::default(), low: 0.0, high, on: Some(Arc::new(OnTets { mesh: mesh.clone(), by: by.clone(), size, values })) };
         let movement = field(r.at.displacement.iter().map(|u| u.length()).collect(), r.max_displacement);
         let on = movement.on.clone().expect("just made");
@@ -214,7 +260,85 @@ impl Answer {
             movement,
             moves,
             path: None,
+            times: None,
+            told: None,
         }
+    }
+
+    /// The answer of a study in time. `falls`: how fast it hits the floor (mm/s), if it does.
+    pub fn of_course(r: CourseResults, material: &Material, falls: Option<f64>) -> Answer {
+        let c = r.course;
+        let size = r.size;
+        let far = |k: &Moment| k.displacement.iter().map(|u| u.length()).fold(0.0, f64::max);
+        let high: Vec<f64> = c.moments.iter().map(|k| k.von_mises.iter().copied().fold(0.0, f64::max)).collect();
+        let most = c.moments.iter().map(far).fold(0.0, f64::max);
+        let floor: Vec<f64> = c.moments.iter().map(|k| k.floor).collect();
+        let (mesh, by) = places(r.mesh, size);
+        let elements = mesh.tets.len();
+        let on = Arc::new(OnTets { mesh, by, size, values: vec![] });
+        let times = Times {
+            seconds: c.moments.iter().map(|k| k.time).collect(),
+            floor,
+            top: r.top,
+            on,
+            stress: c.moments.iter().map(|k| k.von_mises.iter().map(|v| *v as f32).collect()).collect(),
+            moves: c.moments.iter().map(|k| k.displacement.iter().map(|u| u.as_vec3().to_array()).collect()).collect(),
+            most,
+            high,
+        };
+        let (stress, movement, moves) = times.at(r.top);
+        let peak = times.high[r.top];
+        let counts = r.elsewhere.as_ref().map_or(peak, |e| e.highest);
+        let ms = |t: f64| format!("{:.4} ms", 1e3 * t);
+        let mut rows = vec![("Looked at", format!("{} in {} steps of {:.2e} s", ms(c.step * c.steps as f64), c.steps, c.step)), ("Highest stress at", ms(times.seconds[r.top]))];
+        let mut doubt = None;
+        let words = if let Some(v) = falls {
+            let f = times.floor.iter().copied().fold(0.0, f64::max);
+            rows.push(("Hits the floor at", format!("{:.2} m/s", v / 1e3)));
+            rows.push(("The floor pushes with", format!("up to {f:.0} N, by the moments kept")));
+            // what comes after it has left the floor is waves that meet somewhere in it
+            let touches = times.floor.iter().rposition(|f| *f > 0.0).unwrap_or(0);
+            let hit = times.high[..=touches].iter().copied().fold(0.0, f64::max);
+            rows.push(("Highest while it hits", format!("{hit:.3} MPa, in the first {}", ms(times.seconds[touches]))));
+            let mut words = format!("It hits the floor at {:.1} m/s. While it hits, the stress in it goes up to {hit:.0} MPa.", v / 1e3);
+            if r.top > touches {
+                words += &format!(" Afterwards waves running about in it come to {peak:.0} MPa where they meet.");
+                doubt = Some("can be far off: it is of waves that meet after the hit, and they fade in a real part".to_string());
+            }
+            words
+        } else if let Some((rest, swing)) = r.rest {
+            rows.push(("At rest it would move", format!("{rest:.6} mm")));
+            rows.push(("Swings once in about", ms(swing)));
+            format!("It moves {most:.4} mm at most, {:.1} times as far as if the load rested on it, and swings about once in {}.", most / rest, ms(swing))
+        } else {
+            format!("It moves {most:.4} mm at most.")
+        };
+        rows.push(("Energy gone amiss", format!("{:.2} %", 100.0 * c.energy_off)));
+        Answer {
+            kind: Kind::Surface,
+            elements,
+            cell: size,
+            finer: false,
+            doubt,
+            elsewhere: r.elsewhere,
+            converged: true,
+            max_displacement: most,
+            max_von_mises: peak,
+            safety_factor: material.yield_strength / counts,
+            mass_g: r.mass_g,
+            notes: r.notes,
+            stress,
+            movement,
+            moves: Arc::new(moves),
+            path: None,
+            times: Some(Arc::new(times)),
+            told: Some((words, rows)),
+        }
+    }
+
+    /// The lines on how it went, of a study that is more than the usual one.
+    pub fn rows(&self) -> Vec<(&'static str, String)> {
+        self.path.iter().flat_map(|p| p.rows()).chain(self.told.iter().flat_map(|t| t.1.clone())).collect()
     }
 
     /// The answer of a study with large movement or yielding, from the linear one on the same elements.
@@ -249,6 +373,9 @@ impl Answer {
 
     /// The answer to whether it bends a lot or stays bent, in plain words.
     pub fn plain(&self) -> Option<String> {
+        if let Some((words, _)) = &self.told {
+            return Some(words.clone());
+        }
         let p = self.path.as_ref()?;
         let mm = |v: f64| if v >= 0.1 { format!("{v:.2} mm") } else { format!("{v:.4} mm") };
         if p.gave_way {

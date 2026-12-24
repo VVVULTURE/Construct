@@ -1016,6 +1016,9 @@ pub fn optimisation(scene: &Scene, doc: &Document, studies: &[construct_model::S
 pub fn stress_answer(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<construct_fea::Answer, String> {
     use construct_fea::Answer;
     use construct_model::StudyElements;
+    if let Some(e) = &study.event {
+        return happens(scene, doc, study, e);
+    }
     let (s, tm) = fea_setup(scene, doc, study)?;
     let b = &study.beyond;
     if !b.is_none() {
@@ -1043,6 +1046,47 @@ pub fn stress_answer(scene: &Scene, doc: &Document, study: &construct_model::Str
     }
 }
 
+/// A study in time.
+fn happens(scene: &Scene, doc: &Document, study: &construct_model::StressStudy, e: &construct_model::StudyEvent) -> Result<construct_fea::Answer, String> {
+    use construct_model::Happens;
+    if !study.beyond.is_none() {
+        return Err("a study in time does not count yielding, and large movement by itself where a part falls: choose Neither there".into());
+    }
+    if study.elements == construct_model::StudyElements::Cubes {
+        return Err("a study in time needs elements that follow the surface: choose Best or On the surface".into());
+    }
+    let num = |t: &str| scene.params.eval_field(t, construct_params::Dim::NONE).map_err(|e| e.to_string());
+    let mut what = construct_fea::Event { lasts: if e.look.trim().is_empty() { 0.0 } else { num(&e.look)? * 1e-3 }, keep: 100, ..Default::default() };
+    let mut study = study.clone();
+    let mut hits = None;
+    match &e.what {
+        Happens::Sudden => {}
+        Happens::Blow { lasts } => {
+            let t = num(lasts)? * 1e-3;
+            if !(t > 0.0) {
+                return Err("say how long the blow lasts: above 0 ms".into());
+            }
+            what.load = vec![(0.0, 0.0), (0.5 * t, 1.0), (t, 0.0)];
+        }
+        Happens::Falls { height, down } => {
+            let h = scene.params.eval_field(height, construct_params::Dim::LENGTH).map_err(|e| e.to_string())?;
+            let down = glam::DVec3::new(num(&down[0])?, num(&down[1])?, num(&down[2])?).normalize_or_zero();
+            if !(h > 0.0) || down == glam::DVec3::ZERO {
+                return Err("a fall needs a height above 0 and a way down".into());
+            }
+            (study.fixed, study.sliding, study.loads) = (vec![], vec![], vec![]);
+            // v = √(2 g h), and the floor right under the lowest place
+            let v = (2.0 * 9806.65 * h).sqrt();
+            let b = scene.body(study.body).ok_or_else(|| format!("body {} is not in the model", study.body))?;
+            let low = b.mesh.positions.iter().map(|p| glam::DVec3::from(p.map(f64::from)).dot(down)).fold(f64::NEG_INFINITY, f64::max);
+            (what.speed, what.floor, what.large) = (down * v, Some((down * low, -down)), true);
+            hits = Some(v);
+        }
+    }
+    let (s, tm) = fea_setup_for(scene, doc, &study, hits.is_none())?;
+    Ok(construct_fea::Answer::of_course(construct_fea::solve_course(&tm, &s, &what)?, &s.material, hits))
+}
+
 /// The study as an input file of CalculiX, on the elements that follow the surface.
 pub fn stress_calculix(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<String, String> {
     let (s, tm) = fea_setup(scene, doc, study)?;
@@ -1056,13 +1100,17 @@ pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStud
 }
 
 fn fea_setup(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<(construct_fea::Study, TriMesh), String> {
+    fea_setup_for(scene, doc, study, true)
+}
+
+fn fea_setup_for(scene: &Scene, doc: &Document, study: &construct_model::StressStudy, held: bool) -> Result<(construct_fea::Study, TriMesh), String> {
     use construct_model::StudyLoad;
     let b = scene.body(study.body).ok_or_else(|| format!("body {} is not in the model", study.body))?;
     let len = |t: &str| scene.params.eval_field(t, construct_params::Dim::LENGTH).map_err(|e| e.to_string());
     let num = |t: &str| scene.params.eval_field(t, construct_params::Dim::NONE).map_err(|e| e.to_string());
     let mut s = construct_fea::Study::new(fea_material(doc, study.body, &study.material)?, len(&study.cell)?);
     let vec3 = |v: &[String; 3]| Ok::<_, String>(glam::DVec3::new(num(&v[0])?, num(&v[1])?, num(&v[2])?));
-    if study.fixed.is_empty() && study.sliding.is_empty() {
+    if held && study.fixed.is_empty() && study.sliding.is_empty() {
         return Err("pick the faces held fixed".into());
     }
     if !study.fixed.is_empty() {

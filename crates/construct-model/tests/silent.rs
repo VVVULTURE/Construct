@@ -306,7 +306,7 @@ fn every_command_is_undone_exactly_and_leaves_no_trace_when_refused() {
     let body = BodyId(b, 0);
     let s = |t: &str| t.to_string();
     d.configurations.push(config("Small", &[("w", "1 mm")]));
-    d.studies.push(StressStudy { name: s("Stress"), body, cell: s("1"), material: s(""), fixed: vec![], sliding: vec![], loads: vec![], delta_t: s(""), thermal: None, elements: Default::default(), beyond: Default::default() });
+    d.studies.push(StressStudy { name: s("Stress"), body, cell: s("1"), material: s(""), fixed: vec![], sliding: vec![], loads: vec![], delta_t: s(""), thermal: None, elements: Default::default(), beyond: Default::default(), event: None });
     d.thermal_studies.push(ThermalStudyDef { name: s("Heat"), body, cell: s("1"), material: s(""), loads: vec![] });
     d.motions.push(MotionStudy { name: s("Run"), steps: 10, seconds: 1.0, tracks: vec![] });
     d.drawings.push(serde_json::from_value(serde_json::json!({ "name": "Sheet", "spec": serde_json::to_value(construct_drawing::Spec::default()).unwrap() })).unwrap());

@@ -347,6 +347,9 @@ pub struct CourseResults {
     pub mass_g: f64,
     /// How far it moves when the load rests on it, and the time of its slowest swing by that (mm, s), if it is held.
     pub rest: Option<(f64, f64)>,
+    /// The moment of the highest stress, and whether that is where it has no true value.
+    pub top: usize,
+    pub elsewhere: Option<Elsewhere>,
     pub notes: Vec<String>,
 }
 
@@ -387,7 +390,10 @@ pub fn solve_course(part: &TriMesh, study: &Study, what: &Event) -> Result<Cours
     if course.energy_off > 0.05 {
         notes.push(format!("{:.0} % of the energy went amiss: take a shorter step or smaller elements before relying on this", 100.0 * course.energy_off));
     }
-    Ok(CourseResults { size: study.cell, mass_g: m.volume() * study.material.density / 1000.0, rest, notes, course, mesh: r.fill.mesh })
+    let high = |k: &Moment| k.von_mises.iter().copied().fold(0.0, f64::max);
+    let top = (0..course.moments.len()).max_by(|a, b| high(&course.moments[*a]).total_cmp(&high(&course.moments[*b]))).unwrap_or(0);
+    let elsewhere = r.elsewhere(&course.moments[top].von_mises, study.cell);
+    Ok(CourseResults { top, elsewhere, size: study.cell, mass_g: m.volume() * study.material.density / 1000.0, rest, notes, course, mesh: r.fill.mesh })
 }
 
 impl Ready {
@@ -408,7 +414,7 @@ impl Ready {
     }
 
     /// If the highest stress is at a held edge or in a sharp inner corner, that and the highest elsewhere.
-    fn elsewhere(&self, at: &TetResults, size: f64) -> Option<Elsewhere> {
+    fn elsewhere(&self, von_mises: &[f64], size: f64) -> Option<Elsewhere> {
         use rayon::prelude::*;
         let m = &self.fill.mesh;
         let edge = self.held_edge();
@@ -436,11 +442,11 @@ impl Ready {
         };
         let (edge, corner) = (of(&edge), of(&corner));
         let near = |p: DVec3, from: &[(DVec3, f64)]| from.iter().any(|(q, thick)| q.distance(p) < AWAY * thick);
-        let top = (0..m.nodes.len()).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b]))?;
+        let top = (0..m.nodes.len()).max_by(|a, b| von_mises[*a].total_cmp(&von_mises[*b]))?;
         let what = if near(m.nodes[top], &edge) { "at the held edge" } else if near(m.nodes[top], &corner) { "in a sharp inner corner" } else { return None };
         let away: Vec<bool> = m.nodes.par_iter().map(|p| !near(*p, &edge) && !near(*p, &corner)).collect();
-        let n = (0..m.nodes.len()).filter(|n| away[*n]).max_by(|a, b| at.von_mises[*a].total_cmp(&at.von_mises[*b]))?;
-        Some(Elsewhere { what, highest: at.von_mises[n], at: m.nodes[n], away })
+        let n = (0..m.nodes.len()).filter(|n| away[*n]).max_by(|a, b| von_mises[*a].total_cmp(&von_mises[*b]))?;
+        Some(Elsewhere { what, highest: von_mises[n], at: m.nodes[n], away })
     }
 
     fn solve(&self, study: &Study) -> Result<TetResults, String> {
@@ -479,7 +485,7 @@ impl Ready {
 
 /// What a study found, with what to know of it.
 fn told(study: &Study, r: Ready, at: TetResults) -> Result<SurfaceResults, String> {
-    let elsewhere = r.elsewhere(&at, study.cell);
+    let elsewhere = r.elsewhere(&at.von_mises, study.cell);
     let Ready { fill, missed, hole, wall, .. } = r;
     let Filled { mesh, left, sharp, .. } = fill;
     let (m, size) = (&study.material, study.cell);

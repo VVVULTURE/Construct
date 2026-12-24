@@ -27,7 +27,7 @@ fn document() -> (Document, BodyId) {
         delta_t: String::new(),
         thermal: None,
         elements: Default::default(),
-        beyond: Default::default(),
+        beyond: Default::default(), event: None,
     };
     let mut down = study("down", ["0", "0", "-1000"]);
     down.loads.push(StudyLoad::Gravity { acceleration: ["0", "0", "-9.81"].map(String::from) });

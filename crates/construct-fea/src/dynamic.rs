@@ -45,7 +45,8 @@ pub struct Moment {
     /// xx, yy, zz, xy, yz, zx at every node (MPa).
     pub stress: Vec<[f64; 6]>,
     pub von_mises: Vec<f64>,
-    /// In the movement, in the strained material, put in by the loads and lost to floor and damping (mJ).
+    /// In the movement, in the strained material (with what it swallowed of the shortest waves), put in by the loads,
+    /// and lost to floor and damping (mJ).
     pub energy: [f64; 4],
     /// What the floor pushes with (N).
     pub floor: f64,
@@ -102,6 +103,11 @@ fn longest(m: &TetMesh, element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync, 
     2.0 / most.sqrt()
 }
 
+/// How much of critical damping the shortest wave has that the elements can carry. Nothing real is as short: without
+/// it such waves run about for ever, and the first push of a floor came out twice as strong with coarse elements. Of a
+/// wave a hundred times as long it is a hundredth of that.
+const SWALLOWED: f64 = 0.1;
+
 fn share(load: &[(f64, f64)], t: f64) -> f64 {
     match load {
         [] => 1.0,
@@ -132,8 +138,8 @@ pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], forc
     let mass = masses(m, material.density);
     let longest = longest(m, stiff, &mass);
     let mut notes = vec![];
-    // (a tenth less, as a strained part is a little stiffer)
-    let own = 0.9 * longest;
+    // (a tenth less, as a strained part is a little stiffer; and damping takes its share)
+    let own = 0.9 * longest * ((1.0 + SWALLOWED * SWALLOWED).sqrt() - SWALLOWED);
     let mut step = match what.step {
         Some(s) if !(s > 0.0) => return Err("a step has to be longer than 0".into()),
         Some(s) if s > own => {
@@ -170,6 +176,8 @@ pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], forc
     holds(&u, &mut inner)?;
     // one step's work, by node: half way in speed, where it gets to, how fast it went, the forces there
     let (mut half, mut to, mut next) = (rest.clone(), rest.clone(), rest.clone());
+    let mut ahead = rest.clone();
+    let lag = SWALLOWED * longest / step;
     let inert = |i: usize| 0.5 * step / mass[i];
     const SOME: usize = 512;
     let (mut given, mut lost, mut strained) = (0.0, 0.0, 0.0);
@@ -182,9 +190,17 @@ pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], forc
         Moment { time, displacement: u.to_vec(), velocity: v.to_vec(), stress, von_mises, energy, floor }
     };
     moments.push(moment(0.0, &u, &v, [start, 0.0, 0.0, 0.0], 0.0));
+    let began = std::time::Instant::now();
     for k in 0..steps {
         if stopped() {
             return Err(STOPPED.into());
+        }
+        if k % 200 == 100 {
+            doing(|| {
+                let left = began.elapsed().as_secs_f64() / k as f64 * (steps - k) as f64;
+                let left = if left < 90.0 { format!("{left:.0} s") } else { format!("{:.0} minutes", left / 60.0) };
+                format!("step {k} of {steps}, about {left} more")
+            });
         }
         let t = k as f64 * step;
         // half a step of speed, a step of way, and with the forces there the other half
@@ -207,7 +223,9 @@ pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], forc
                 }
             }
         }
-        holds(&to, &mut next)?;
+        // the forces are those a little ahead: that holds against speed of strain, and swallows the shortest waves
+        ahead.par_iter_mut().zip(to.par_iter().zip(&u)).for_each(|(ahead, (to, from))| *ahead = *to + (*to - *from) * lag);
+        holds(&ahead, &mut next)?;
         let then = share(&what.load, t + step);
         // the new speed, and what the loads and the material did on the way; summed in pieces of one size
         let did: Vec<[f64; 3]> = v
@@ -255,7 +273,6 @@ pub fn solve_event(m: &TetMesh, material: &Material, held: &[(u32, usize)], forc
         most = most.max(kinetic + strained).max(given.abs());
         off = off.max((kinetic + strained + lost - given - start).abs());
         if (k + 1) * keep / steps != k * keep / steps {
-            doing(|| format!("{:.0} % of the time, step {} of {steps}", 100.0 * (k + 1) as f64 / steps as f64, k + 1));
             moments.push(moment((k + 1) as f64 * step, &u, &v, [kinetic, strained, given, lost], push));
         }
     }
@@ -356,6 +373,30 @@ mod tests {
                 println!("{size} mm {name}: {} elements, {} steps of {:.2e} s, {:.2e} s in all, took {:.1?}; at rest {:?}, moves {:.4}, highest {:.1} MPa, energy off {:.1e}", r.mesh.tets.len(), c.steps, c.step, c.step * c.steps as f64, from.elapsed(), r.rest, c.moments.iter().flat_map(|k| &k.displacement).map(|u| u.length()).fold(0.0, f64::max), c.moments.iter().flat_map(|k| &k.von_mises).copied().fold(0.0, f64::max), c.energy_off);
             }
         }
+    }
+
+    /// A block that falls flat: at first its foot is pressed by ρ c v. The speed of sound c is that of a slim bar, whose
+    /// sides give way, at least, and that of a wide body, whose sides cannot, at most; and it is
+    /// off the floor when the front has gone up and come back. The highest stress does not hang on the elements.
+    #[test]
+    fn a_block_falls_flat() {
+        let part = super::super::fill::tests::block(DVec3::ZERO, DVec3::new(40.0, 10.0, 10.0));
+        let (v, m) = (4430.0, Material::STEEL);
+        let rho = m.density * 1e-9;
+        let wide = (m.youngs * (1.0 - m.poisson) / (rho * (1.0 + m.poisson) * (1.0 - 2.0 * m.poisson))).sqrt();
+        let mut high = vec![];
+        for size in [4.0, 2.5] {
+            let r = solve_course(&part, &Study::new(m, size), &Event { lasts: 1.2e-5, keep: 200, speed: DVec3::Z * -v, floor: Some((DVec3::ZERO, DVec3::Z)), large: true, ..Default::default() }).unwrap();
+            let c = &r.course;
+            let early: Vec<f64> = c.moments.iter().filter(|k| k.time > 3e-7 && k.time < 8e-7).map(|k| k.floor).collect();
+            let push = early.iter().sum::<f64>() / early.len() as f64;
+            let last = c.moments.iter().rfind(|k| k.floor > 0.0).unwrap().time;
+            high.push(c.moments.iter().flat_map(|k| &k.von_mises).copied().fold(0.0, f64::max));
+            println!("{size} mm: floor {push:.0} of {:.0} N, off after {last:.2e} s, highest {:.0} MPa, energy off {:.1e}", rho * wide * v * 400.0, high[high.len() - 1], c.energy_off);
+            let slim = (m.youngs / rho).sqrt();
+            assert!(push > 0.98 * rho * slim * v * 400.0 && push < 1.02 * rho * wide * v * 400.0 && (3.4e-6..4.8e-6).contains(&last) && c.energy_off < 0.01);
+        }
+        assert!((high[0] / high[1] - 1.0).abs() < 0.08, "{high:?}");
     }
 
     /// Nothing but its weight: v = g t and g t² / 2, and nothing strained.

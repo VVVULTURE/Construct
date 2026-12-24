@@ -60,6 +60,8 @@ USAGE:
                   --buckling lists the N lowest buckling load factors for the study's loads;
                   --large counts the part's change of shape while it moves; --yields [MPA] lets the material yield, its yield stress
                   rising by MPA for a plastic strain of 1; --let-go with either takes the load off again;
+                  --sudden puts the loads on at once; --blow MS lets them come and go within MS thousandths of a second;
+                  --fall HEIGHT drops the part along -z on a hard floor, held by nothing; --look MS says how long to look;
                   --calculix FILE.inp [--overwrite] writes the study as an input file of CalculiX instead;
                   --optimize VF [--iterations N] [--shape out.stl --overwrite] keeps VF of the volume where it stiffens the part most;
                   with --member MM no member gets thinner than that, all studies of the document count as load cases, and
@@ -1142,7 +1144,7 @@ fn main() -> ExitCode {
                     delta_t: opt(&args, "--delta-t").unwrap_or_default(),
                     thermal: None,
                     elements: Default::default(),
-                    beyond: Default::default(),
+                    beyond: Default::default(), event: None,
                 }];
             }
             if let Some(e) = opt(&args, "--elements") {
@@ -1163,6 +1165,23 @@ fn main() -> ExitCode {
                 studies.iter_mut().for_each(|s| s.beyond = construct_model::Beyond { large: has("--large"), yields: has("--yields"), rise: rise.clone(), let_go: has("--let-go") });
             } else if has("--let-go") {
                 return Err("--let-go goes with --large or --yields".into());
+            }
+            let value = |f: &str| if has(f) { opt(&args, f).filter(|v| !v.starts_with("--")).map(Some).ok_or(format!("{f} needs a value after it")) } else { Ok(None) };
+            {
+                use construct_model::{Happens, StudyEvent};
+                let what = match (has("--sudden"), value("--blow")?, value("--fall")?) {
+                    (false, None, None) => None,
+                    (true, None, None) => Some(Happens::Sudden),
+                    (false, Some(lasts), None) => Some(Happens::Blow { lasts }),
+                    (false, None, Some(height)) => Some(Happens::Falls { height, down: ["0".into(), "0".into(), "-1".into()] }),
+                    _ => return Err("one of --sudden, --blow and --fall at a time".into()),
+                };
+                let look = value("--look")?;
+                match what {
+                    Some(what) => studies.iter_mut().for_each(|s| s.event = Some(StudyEvent { what: what.clone(), look: look.clone().unwrap_or_default() })),
+                    None if look.is_some() => return Err("--look goes with --sudden, --blow or --fall".into()),
+                    None => {}
+                }
             }
             if args.iter().any(|a| a == "--calculix") {
                 let out = opt(&args, "--calculix").filter(|v| !v.starts_with("--")).ok_or("--calculix needs the file to write, e.g. part.inp")?;
@@ -1289,7 +1308,7 @@ fn main() -> ExitCode {
                 if let Some(t) = r.plain() {
                     println!("  {t}");
                 }
-                for (a, b) in r.path.iter().flat_map(|p| p.rows()) {
+                for (a, b) in r.rows().into_iter() {
                     println!("  {}: {b}", a.to_lowercase());
                 }
                 for n in &r.notes {
