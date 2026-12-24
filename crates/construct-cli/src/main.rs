@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod mcp;
+#[cfg(test)]
+#[path = "../../construct-model/tests/brittle/mod.rs"]
+mod brittle;
 
 const USAGE: &str = "\
 construct — headless Construct
@@ -89,6 +92,14 @@ fn engine() -> Engine {
     construct_io::wire_engine(&mut e);
     e
 }
+
+/// Runs what was asked for so that a panic in it is an error like any other (what it was is on
+/// stderr by then).
+fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(BROKE_DOWN.into()))
+}
+
+const BROKE_DOWN: &str = "the geometry kernel broke down on this design";
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("error: {msg}");
@@ -216,7 +227,7 @@ fn main() -> ExitCode {
         print!("{USAGE}");
         return ExitCode::from(2);
     };
-    let r: Result<ExitCode, String> = (|| match cmd {
+    let r = guarded(|| match cmd {
         "--version" | "-V" => {
             println!(
                 "construct {} (kernel ogeom 0.24.3)",
@@ -1760,7 +1771,7 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
-    })();
+    });
     match r {
         Ok(c) => c,
         Err(e) => fail(e),

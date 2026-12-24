@@ -58,7 +58,14 @@ impl Server {
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                Ok(match self.call(name, &args) {
+                // one design the kernel breaks down on must not end the server
+                let done = crate::guarded(|| self.call(name, &args));
+                if done.as_ref().is_err_and(|e| e == crate::BROKE_DOWN) {
+                    self.engine.reset();
+                    self.changed();
+                }
+                let done = done.map_err(|e| if e == crate::BROKE_DOWN { format!("{e}; the server goes on. undo takes back the last change") } else { e });
+                Ok(match done {
                     Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
                     Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
                 })
@@ -497,11 +504,15 @@ pub fn summary(doc: &Document, scene: &Scene) -> String {
 
 /// Serves on stdin/stdout until stdin closes. Logs go to stderr only.
 pub fn serve(engine: Engine) -> std::io::Result<()> {
+    serve_on(engine, std::io::stdin().lock(), std::io::stdout().lock())
+}
+
+fn serve_on(engine: Engine, input: impl BufRead, mut out: impl Write) -> std::io::Result<()> {
     let mut server = Server::new(engine);
-    let stdin = std::io::stdin();
-    let mut out = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
+    for line in input.split(b'\n') {
+        // text in another encoding is a bad message, not the end of them
         let line = line?;
+        let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
             continue;
         }
@@ -530,6 +541,49 @@ mod tests {
     }
     fn text(r: &Value) -> &str {
         r["result"]["content"][0]["text"].as_str().unwrap()
+    }
+
+    use crate::brittle;
+
+    fn round(kind: &str, sizes: Value) -> Value {
+        json!({ "commands": [{ "cmd": "add_feature", "kind": { "Primitive": { "kind": { kind: sizes }, "plane": { "Origin": "XY" }, "origin": ["0", "0", "0"], "op": "NewBody", "targets": [] } } }] })
+    }
+
+    /// The server outlives a kernel that panics, in a feature and outside of one.
+    #[test]
+    fn a_kernel_that_breaks_down_does_not_end_the_server() {
+        let mut s = Server::new(brittle::engine());
+        let r = call(&mut s, 1, "apply_commands", round("Box", json!({ "x": "2", "y": "2", "z": "2" })));
+        assert!(text(&r).contains("0 error(s)"), "{}", text(&r));
+        // the feature fails, and what is good is still there
+        let r = call(&mut s, 2, "apply_commands", round("Sphere", json!({ "radius": "13" })));
+        assert_eq!(r["result"]["isError"], false);
+        assert!(text(&r).contains("1 error(s)") && text(&r).contains("broke down on this feature: a sphere of 13") && text(&r).contains("volume"), "{}", text(&r));
+        assert!(text(&call(&mut s, 3, "undo", json!({}))).contains("undo"));
+        // outside the features there is no more to say than that
+        let r = call(&mut s, 4, "apply_commands", round("Cylinder", json!({ "radius": "13", "height": "1" })));
+        assert_eq!(r["result"]["isError"], true);
+        assert!(text(&r).contains("the server goes on"), "{}", text(&r));
+        assert_eq!(call(&mut s, 5, "undo", json!({}))["result"]["isError"], false);
+        let r = call(&mut s, 6, "get_summary", json!({}));
+        assert!(text(&r).contains("0 error(s)"), "{}", text(&r));
+    }
+
+    #[test]
+    fn a_line_that_is_not_text_does_not_end_the_server() {
+        let mut out = Vec::new();
+        let input = b"{\"caf\xe9\n\xff\xfe\n\r\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\r\n";
+        serve_on(crate::engine(), &input[..], &mut out).unwrap();
+        let said: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(said.iter().map(|r| r["error"]["code"].as_i64()).collect::<Vec<_>>(), [Some(-32700), Some(-32700), None]);
+        assert_eq!(said[2]["id"], 7);
+    }
+
+    #[test]
+    fn a_panic_in_a_command_is_an_error() {
+        assert_eq!(crate::guarded(|| Ok(5)), Ok(5));
+        assert_eq!(crate::guarded::<()>(|| Err("no file".into())), Err("no file".into()));
+        assert_eq!(crate::guarded::<()>(|| panic!("a test")), Err(crate::BROKE_DOWN.into()));
     }
 
     /// A 10 x 10 bar pulled by 1000 N reads 10 MPa in the middle, and nothing off the part.

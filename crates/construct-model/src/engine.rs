@@ -254,6 +254,10 @@ pub struct Engine {
     pub quality: Quality,
     /// The quality the kept meshes were made at.
     meshed: Quality,
+    /// The feature being worked out, by its hash.
+    at: Option<u64>,
+    /// Features the kernel broke down on, by their hashes, and what it said.
+    broke: HashMap<u64, String>,
     pub mesh_decoder: Option<MeshDecoder>,
     last: State,
     /// Whether to tessellate bodies into the scene (the CLI turns this off).
@@ -381,6 +385,8 @@ impl Engine {
             problems_cache: HashMap::new(),
             quality: Quality::default(),
             meshed: Quality::default(),
+            at: None,
+            broke: HashMap::new(),
             mesh_decoder: None,
             last: State::default(),
             tessellate: true,
@@ -505,7 +511,29 @@ impl Engine {
         h.finish()
     }
 
+    /// Works out the design. A feature the kernel breaks down on (a panic, not an error) fails
+    /// like any other: the session it left half done is dropped, and the rest is worked out in a
+    /// new one. A panic outside the features goes on to the caller, with the engine reset.
     pub fn recompute(&mut self, doc: &Document) -> Scene {
+        let mut before = std::collections::HashSet::new();
+        loop {
+            self.at = None;
+            let why = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.work_out(doc))) {
+                Ok(scene) => return scene,
+                Err(why) => why,
+            };
+            self.reset();
+            // one already passed over breaks down in what comes after it: that does not get better
+            let Some(at) = self.at.take().filter(|at| !self.broke.contains_key(at)) else { std::panic::resume_unwind(why) };
+            // it may have been the session, so it gets a second go in a new one
+            if !before.insert(at) {
+                let said = why.downcast_ref::<String>().cloned().or_else(|| why.downcast_ref::<&str>().map(|s| s.to_string()));
+                self.broke.insert(at, said.unwrap_or_else(|| "no reason given".into()));
+            }
+        }
+    }
+
+    fn work_out(&mut self, doc: &Document) -> Scene {
         let t0 = Instant::now();
         // an export asks for finer meshes than the ones on the screen
         if self.meshed != self.quality {
@@ -558,7 +586,10 @@ impl Engine {
             .unwrap_or_default();
         for (i, f) in active.iter().enumerate().skip(reuse) {
             let mut status = FeatureStatus::default();
-            if !f.suppressed {
+            self.at = Some(hashes[i]);
+            if let Some(why) = self.broke.get(&hashes[i]).filter(|_| !f.suppressed) {
+                status.errors.push(format!("the geometry kernel broke down on this feature: {why}"));
+            } else if !f.suppressed {
                 let mut next = state.clone();
                 next.shifted.clear();
                 match self.run(doc, &ev, f, &mut next, &mut status).and_then(|()| self.follow(doc, &state, &mut next, &mut status)) {
@@ -569,6 +600,7 @@ impl Engine {
             if !doc.late.is_empty() {
                 self.place_late(doc, &active[..=i], &mut state, &mut status);
             }
+            self.at = None;
             stats.computed += 1;
             self.cache.push(CacheEntry {
                 hash: hashes[i],
