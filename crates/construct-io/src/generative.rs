@@ -294,9 +294,9 @@ pub fn outcome_mesh(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<Tr
 }
 
 /// The new part of an outcome as a solid, see [`into_solid`]. Takes seconds.
-pub fn outcome_solid(scene: &Scene, doc: &Document, o: &JoinOutcome, stop: &AtomicBool, look: &dyn Fn(&Document) -> Scene) -> Result<SolidPart, String> {
+pub fn outcome_solid(scene: &Scene, doc: &Document, o: &JoinOutcome, keep: bool, stop: &AtomicBool, look: &dyn Fn(&Document) -> Scene) -> Result<SolidPart, String> {
     let (s, j, q, light, found) = again(scene, doc, o)?;
-    into_solid(scene, doc, (&s, &j, &q, &light), &found, stop, look)
+    into_solid(scene, doc, (&s, &j, &q, &light), &found, keep, stop, look)
 }
 
 /// A new part as steps of a design, which were tried on it.
@@ -309,8 +309,8 @@ pub struct SolidPart {
 }
 
 /// Makes a form of what was found, tries its steps on the design, and takes another form if the kernel
-/// cannot make one sound solid of it and its places. `look` works a design out.
-pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Join, &Joined, &Light), found: &construct_generative::Outcome, stop: &AtomicBool, look: &dyn Fn(&Document) -> Scene) -> Result<SolidPart, String> {
+/// cannot make one sound solid of it and its places, or with `keep` of copies of them. `look` works a design out.
+pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Join, &Joined, &Light), found: &construct_generative::Outcome, keep: bool, stop: &AtomicBool, look: &dyn Fn(&Document) -> Scene) -> Result<SolidPart, String> {
     let faults = |steps: &[Command]| -> Result<(), String> {
         let mut d = doc.clone();
         construct_model::command::History::new().apply_all(&mut d, "solid", steps).map_err(|e| e.to_string())?;
@@ -336,13 +336,13 @@ pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Joi
                 continue;
             }
         };
-        let steps = solid_steps(scene, doc, s, j, form.cage.clone(), true);
+        let steps = solid_steps(scene, doc, s, j, form.cage.clone(), if keep { Places::Kept } else { Places::Joined });
         match faults(&steps) {
             Ok(()) => return Ok(SolidPart { steps, form, apart: None }),
             Err(e) => why = e,
         }
         if apart.is_none() {
-            let steps = solid_steps(scene, doc, s, j, form.cage.clone(), false);
+            let steps = solid_steps(scene, doc, s, j, form.cage.clone(), Places::Apart);
             if faults(&steps).is_ok() {
                 apart = Some((steps, form));
             }
@@ -374,10 +374,20 @@ fn again(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<Again, String
     Ok((s, j, q, light, found))
 }
 
+/// What becomes of the bodies a new part lies between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Places {
+    /// They and the new part become one body.
+    Joined,
+    /// They stay, and the new part is joined with copies of them.
+    Kept,
+    /// Nothing is joined.
+    Apart,
+}
+
 /// The steps of a design that make a form found for a study into a solid: the form, the pads of points
-/// with their exact sides and holes, and, if `together`, all of it joined with the places that are solids
-/// into one body.
-fn solid_steps(scene: &Scene, doc: &Document, s: &JoinStudy, j: &Join, cage: construct_form::Cage, together: bool) -> Vec<Command> {
+/// with their exact sides and holes, and what `how` says of the places that are solids.
+fn solid_steps(scene: &Scene, doc: &Document, s: &JoinStudy, j: &Join, cage: construct_form::Cage, how: Places) -> Vec<Command> {
     let mm = |v: f64| format!("{v} mm");
     let world = PlaneRef::Origin(OriginPlane::XY);
     let mut next = doc.next_feature;
@@ -410,17 +420,22 @@ fn solid_steps(scene: &Scene, doc: &Document, s: &JoinStudy, j: &Join, cage: con
             Spot::Body(_) | Spot::Faces(_) => {}
         }
     }
+    // the form with its pads, when they do not become part of a place
+    if how == Places::Kept && bodies.len() > 1 {
+        add("Pads joined", FeatureKind::Combine { target: bodies[0], tools: bodies.split_off(1), op: BodyOp::Join, keep_tools: false });
+    }
     let solids = s.places.iter().filter_map(|p| if let JoinSpot::Body(id) = &p.spot { Some(*id) } else { None }).filter(|id| scene.body(*id).is_some_and(|b| matches!(b.kind, SceneBodyKind::Solid { .. })));
     let mut all: Vec<BodyId> = Vec::new();
-    // a place keeps its number
-    for b in solids.chain(bodies) {
+    // a place keeps its number, or stays and the form takes copies of them all
+    let (first, then): (Vec<BodyId>, Vec<BodyId>) = if how == Places::Kept { (bodies, solids.collect()) } else { (solids.collect(), bodies) };
+    for b in first.into_iter().chain(then) {
         if !all.contains(&b) {
             all.push(b);
         }
     }
     let one = all.remove(0);
-    if together && !all.is_empty() {
-        add("Joined", FeatureKind::Combine { target: one, tools: all, op: BodyOp::Join, keep_tools: false });
+    if how != Places::Apart && !all.is_empty() {
+        add("Joined", FeatureKind::Combine { target: one, tools: all, op: BodyOp::Join, keep_tools: how == Places::Kept });
     }
     // last, through what reached into the pads as well
     for (n, p) in j.places.iter().enumerate() {
@@ -432,7 +447,7 @@ fn solid_steps(scene: &Scene, doc: &Document, s: &JoinStudy, j: &Join, cage: con
             let high = thick + 2.0;
             let foot = *at - frame[2] * (high / 2.0);
             let kind = PrimitiveKind::Cylinder { radius: mm(*hole), height: mm(high) };
-            add(&format!("Hole: {}", p.name), FeatureKind::Primitive { kind, plane: PlaneRef::Origin(plane), origin: frame.map(|a| mm(foot.dot(a))), op: BodyOp::Cut, targets: vec![if together { one } else { *pad }] });
+            add(&format!("Hole: {}", p.name), FeatureKind::Primitive { kind, plane: PlaneRef::Origin(plane), origin: frame.map(|a| mm(foot.dot(a))), op: BodyOp::Cut, targets: vec![if how == Places::Apart { *pad } else { one }] });
         }
     }
     out

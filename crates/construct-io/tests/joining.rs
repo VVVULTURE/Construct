@@ -308,14 +308,14 @@ fn a_step_is_timed() {
 }
 
 /// Works a study out as a form, adds its steps to the design and gives what comes of it.
-fn made_solid(doc: &mut Document, h: &mut History) -> (construct_io::generative::SolidPart, Scene) {
+fn made_solid(doc: &mut Document, h: &mut History, keep: bool) -> (construct_io::generative::SolidPart, Scene) {
     let study = doc.joins[0].clone();
     let sc = scene(doc);
     let (j, q, l) = construct_io::generative::join_study(&sc, doc, &study).unwrap();
     let r = construct_generative::lightest(&q.problem, &l, &Default::default(), &mut |_| true).unwrap();
     let t = std::time::Instant::now();
     let looks = std::cell::Cell::new(0);
-    let p = construct_io::generative::into_solid(&sc, doc, (&study, &j, &q, &l), &r.outcome, &Default::default(), &|d| { looks.set(looks.get() + 1); scene(d) }).unwrap();
+    let p = construct_io::generative::into_solid(&sc, doc, (&study, &j, &q, &l), &r.outcome, keep, &Default::default(), &|d| { looks.set(looks.get() + 1); scene(d) }).unwrap();
     let f = &p.form;
     println!("cells {:.2} g, form {:.2} g, {} faces, off {:.2}, {:.1?} with {} tries, apart {:?}", r.mass, f.mass, f.cage.faces.len(), f.off, t.elapsed(), looks.get(), p.apart);
     h.apply_all(doc, "solid", &p.steps).unwrap();
@@ -336,13 +336,32 @@ fn volume(b: &construct_model::engine::SceneBody) -> f64 {
 #[test]
 fn a_joining_part_becomes_one_solid_with_its_places() {
     let (mut doc, mut h, a, _) = tie();
-    let (f, sc) = made_solid(&mut doc, &mut h);
+    let (f, sc) = made_solid(&mut doc, &mut h, false);
     assert!(f.form.holds && f.apart.is_none());
     let f = f.form;
     assert_eq!(sc.bodies.iter().map(|b| b.id).collect::<Vec<_>>(), [a]);
     let v = volume(&sc.bodies[0]);
     println!("{v} {}", f.volume);
     assert!((v / f.volume - 1.0).abs() < 0.02, "{v} {}", f.volume);
+}
+
+/// The places can stay as they are: then the solid has copies of them, and the study still fits.
+#[test]
+fn the_places_of_a_solid_can_be_kept() {
+    let (mut doc, mut h, a, b) = tie();
+    doc.joins[0].cell = "5".into();
+    doc.joins[0].wishes = Wishes { member: "8 mm".into(), steps: 15, ..Default::default() };
+    let sc = scene(&doc);
+    let was = construct_io::generative::stamp(&sc, &doc, &doc.joins[0]).unwrap();
+    let (p, sc) = made_solid(&mut doc, &mut h, true);
+    assert_eq!((sc.bodies.len(), p.apart), (3, None));
+    for id in [a, b] {
+        assert!((volume(sc.body(id).unwrap()) - 2000.0).abs() < 1e-6);
+    }
+    let new = sc.bodies.iter().find(|s| s.id != a && s.id != b).unwrap();
+    println!("{} {}", volume(new), p.form.volume);
+    assert!((volume(new) / p.form.volume - 1.0).abs() < 0.05);
+    assert_eq!(construct_io::generative::stamp(&sc, &doc, &doc.joins[0]).unwrap(), was);
 }
 
 /// Pads of points come out with their exact sides and holes, whichever way they look.
@@ -359,7 +378,7 @@ fn pads_are_exact(axis: u8, steps: u32) {
         ..Default::default()
     };
     h.apply(&mut doc, &Command::SetJoins { joins: vec![study] }).unwrap();
-    let (p, sc) = made_solid(&mut doc, &mut h);
+    let (p, sc) = made_solid(&mut doc, &mut h, false);
     let f = p.form;
     assert_eq!((sc.bodies.len(), p.apart), (1, None));
     let v = volume(&sc.bodies[0]);
@@ -375,6 +394,7 @@ fn pads_are_exact(axis: u8, steps: u32) {
 }
 
 #[test]
+#[ignore = "13 s without optimisation; along y is in the normal run"]
 fn pads_of_a_solid_along_x() {
     pads_are_exact(0, 24);
 }
@@ -385,6 +405,7 @@ fn pads_of_a_solid_along_y() {
 }
 
 #[test]
+#[ignore = "11 s without optimisation; along y is in the normal run"]
 fn pads_of_a_solid_along_z() {
     pads_are_exact(2, 30);
 }
@@ -393,11 +414,13 @@ fn pads_of_a_solid_along_z() {
 /// finds a fault with is not used.
 #[test]
 fn a_solid_is_tried_before_it_is_used() {
-    let (doc, _, _, _) = tie();
+    let (mut doc, _, _, _) = tie();
+    doc.joins[0].cell = "5".into();
+    doc.joins[0].wishes = Wishes { member: "8 mm".into(), steps: 15, ..Default::default() };
     let (study, sc) = (doc.joins[0].clone(), scene(&doc));
     let (j, q, l) = construct_io::generative::join_study(&sc, &doc, &study).unwrap();
     let r = construct_generative::lightest(&q.problem, &l, &Default::default(), &mut |_| true).unwrap();
-    let make = |look: &dyn Fn(&Document) -> Scene| construct_io::generative::into_solid(&sc, &doc, (&study, &j, &q, &l), &r.outcome, &Default::default(), look);
+    let make = |look: &dyn Fn(&Document) -> Scene| construct_io::generative::into_solid(&sc, &doc, (&study, &j, &q, &l), &r.outcome, false, &Default::default(), look);
     let fault = |sc: &mut Scene, f: FeatureId| sc.status.entry(f).or_default().errors.push("cannot be done".into());
     // the third new body is the one the others are joined to
     let joined = |d: &Document| d.features.iter().find(|f| matches!(f.kind, FeatureKind::Combine { .. })).map(|f| f.id);
@@ -441,7 +464,7 @@ fn many_parts_become_solids() {
         let (j, q, l) = construct_io::generative::join_study(&sc, &doc, &study).unwrap();
         let Ok(r) = construct_generative::lightest(&q.problem, &l, &Default::default(), &mut |_| true).inspect_err(|e| println!("{n}: {e}")) else { continue };
         let from = std::time::Instant::now();
-        match construct_io::generative::into_solid(&sc, &doc, (&study, &j, &q, &l), &r.outcome, &Default::default(), &scene) {
+        match construct_io::generative::into_solid(&sc, &doc, (&study, &j, &q, &l), &r.outcome, false, &Default::default(), &scene) {
             Ok(p) => {
                 println!("{n}: {:.1} g, {} faces, off {:.2}, holds {} {}, {:.0?}: {}", p.form.mass, p.form.cage.faces.len(), p.form.off, r.holds, p.form.holds, from.elapsed(), p.apart.as_deref().unwrap_or("one solid"));
                 match p.apart { None => one += 1, Some(w) => apart.push(format!("{n}: {w}")) }

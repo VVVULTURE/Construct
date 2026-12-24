@@ -80,7 +80,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
             }
         }
         if let Some(o) = &solid {
-            let p = construct_io::generative::into_solid(scene, doc, (s, &j, &q, &l), &r.outcome, &Default::default(), &|d| crate::engine().recompute(d))?;
+            let p = construct_io::generative::into_solid(scene, doc, (s, &j, &q, &l), &r.outcome, args.iter().any(|a| a == "--keep-places"), &Default::default(), &|d| crate::engine().recompute(d))?;
             let f = &p.form;
             let mut doc = doc.clone();
             construct_model::command::History::new().apply_all(&mut doc, "solid", &p.steps).map_err(|e| e.to_string())?;

@@ -29,6 +29,8 @@ pub(super) struct TriesUi {
     timed: Option<(JoinStudy, Result<f64, String>)>,
     timing: Option<(JoinStudy, Receiver<Result<f64, String>>, Arc<AtomicBool>)>,
     adding: Option<Adding>,
+    /// A solid leaves the bodies it lies between as they are.
+    keep: bool,
     /// Which kept outcomes are up to date, at a state of the design.
     fresh: Option<((u64, String), Vec<bool>)>,
 }
@@ -379,6 +381,8 @@ impl App {
                 });
             });
         }
+        let r = ui.checkbox(&mut t.keep, "solids leave the places as bodies of their own").on_hover_text("the solid takes copies of them, and the study still fits the design");
+        mark(ui, "try-keep", &r);
         let r = ui.button("Save the figures as CSV…");
         if r.clicked()
             // the window asks before it replaces a file
@@ -402,10 +406,11 @@ impl App {
             let (doc, o, ctx) = (self.doc.clone(), all[i].clone(), ui.ctx().clone());
             let stop = Arc::new(AtomicBool::new(false));
             let halt = stop.clone();
+            let keep = t.keep;
             std::thread::spawn(move || {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let sc = super::sim::fresh_scene(&doc);
-                    if solid { outcome_solid(&sc, &doc, &o, &halt, &super::sim::fresh_scene).map(|f| Part::Solid(Box::new(f))) } else { outcome_mesh(&sc, &doc, &o).map(Part::Mesh) }
+                    if solid { outcome_solid(&sc, &doc, &o, keep, &halt, &super::sim::fresh_scene).map(|f| Part::Solid(Box::new(f))) } else { outcome_mesh(&sc, &doc, &o).map(Part::Mesh) }
                 }));
                 let _ = tx.send(r.unwrap_or_else(|_| Err("making it failed".into())));
                 ctx.request_repaint();
