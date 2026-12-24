@@ -1,7 +1,7 @@
 //! Application state and UI.
 
 use crate::camera::{Camera, View};
-use crate::gpu::{DrawData, ViewportCallback, Vtx};
+use crate::gpu::{DrawData, Marked, Top, ViewportCallback, Vtx};
 use crate::pick::{self, Hit};
 use crate::workspace::Space;
 use crate::sketcher::{self, SketchEdit, Tool};
@@ -223,6 +223,17 @@ pub struct App {
     viewport_rect: egui::Rect,
     draw: Arc<DrawData>,
     draw_key: u64,
+    /// What lies over that: marked faces and edges, and the grid.
+    top: Arc<Top>,
+    top_key: u64,
+    /// What the bodies and construction geometry were by the scene's revision, with the meshes
+    /// it was taken from, so that none makes room for another at its address.
+    drawn_of: Option<(u64, u64, Vec<Arc<construct_geom::BodyMesh>>)>,
+    /// Where each body's triangles are among those drawn: how many vertices come before them,
+    /// plain and with pictures, and which of its triangles have some.
+    spots: std::collections::HashMap<BodyId, Spot>,
+    /// Counts the toolpaths shown.
+    cam_rev: u64,
     show_grid: bool,
     show_sketches: bool,
     /// The right-click marking menu: where it opened.
@@ -317,6 +328,8 @@ pub struct App {
     script_resume: Option<Instant>,
     script_solving: bool,
     /// Edges to draw of bodies with very many, by body, with the mesh they are for.
+    /// How large each body's row in the browser is, by what it says, at this scale.
+    row_sizes: (f32, std::collections::HashMap<String, egui::Vec2>),
     folds: std::cell::RefCell<std::collections::HashMap<BodyId, (Arc<construct_geom::BodyMesh>, Arc<Vec<bool>>)>>,
     /// For each body's edges, the other half of the circle it is half of.
     rims: std::cell::RefCell<std::collections::HashMap<BodyId, (Arc<construct_geom::BodyMesh>, Arc<Vec<Option<usize>>>)>>,
@@ -463,6 +476,17 @@ const PALETTE: [[f32; 3]; 6] = [
 const SEL: [f32; 3] = [1.0, 0.62, 0.15];
 const HOVER: [f32; 3] = [0.95, 0.85, 0.45];
 
+/// Where a body's triangles are among those drawn.
+struct Spot {
+    /// The first vertex of those without pictures, and of those with.
+    plain: u32,
+    pictured: u32,
+    /// In the colours of a study or an analysis, which nothing is marked over.
+    painted: bool,
+    /// Which triangles have pictures; empty: none.
+    has: Vec<bool>,
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext, open: Option<PathBuf>) -> Self {
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
@@ -530,6 +554,11 @@ impl App {
             viewport_rect: egui::Rect::NOTHING,
             draw: Arc::new(DrawData::default()),
             draw_key: 0,
+            top: Default::default(),
+            top_key: 0,
+            drawn_of: None,
+            spots: Default::default(),
+            cam_rev: 0,
             show_grid: true,
             show_sketches: true,
             radial: None,
@@ -608,6 +637,7 @@ impl App {
             script_held: egui::Modifiers::NONE,
             script_resume: None,
             script_solving: false,
+            row_sizes: Default::default(),
             folds: Default::default(),
             rims: Default::default(),
             waiting: None,
@@ -3618,6 +3648,7 @@ impl App {
             rect,
             ViewportCallback {
                 data: self.draw.clone(),
+                top: self.top.clone(),
                 vp,
                 eye,
                 light,
@@ -4795,7 +4826,7 @@ impl App {
 
     /// What the shader knows the pictures on a triangle by, and what goes over them; none where
     /// there are no pictures, or a colour of another meaning.
-    fn picture_on(&self, b: &construct_model::engine::SceneBody, (on, surfaces): &(construct_io::Pictured, std::collections::HashMap<(Option<u32>, bool), u32>), ti: usize, t: &[u32], col: [f32; 3], back: bool) -> Option<(u32, [u8; 4])> {
+    fn picture_on(&self, b: &construct_model::engine::SceneBody, (on, surfaces): &(construct_io::Pictured, std::collections::HashMap<(Option<u32>, bool), u32>), ti: usize, t: &[u32], back: bool) -> Option<(u32, [u8; 4])> {
         let face = b.mesh.tri_face.get(ti).copied();
         let name = face.and_then(|f| b.face_names.get(f as usize));
         let laid = on.laid(face, [0, 1, 2].map(|i| glam::Vec3::from(b.mesh.positions[t[i] as usize])));
@@ -4808,26 +4839,14 @@ impl App {
             let [r, g, b] = c.map(|v| (v * 255.0) as u8);
             [r, g, b, much]
         };
-        // enough to see that it is selected, and still what is on it
-        Some((surface, if col == SEL || col == HOVER { over(col, 90) } else if back { over([0.27, 0.29, 0.33], 178) } else { [0; 4] }))
+        Some((surface, if back { over([0.27, 0.29, 0.33], 178) } else { [0; 4] }))
     }
 
     fn rebuild_draw(&mut self) {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.scene_rev.hash(&mut h);
-        format!(
-            "{:?}{:?}{}{}{}{}{:?}{:?}",
-            self.sel,
-            self.hover,
-            self.ui_cfg.visual_style,
-            self.show_grid,
-            self.overhang_view,
-            self.overhang_deg,
-            self.section,
-            self.dialog.as_ref().map(|d| format!("{:?}", d.kind))
-        )
-        .hash(&mut h);
-        self.measuring.on.then(|| format!("{:?}", self.measuring.picks)).hash(&mut h);
+        self.drawn_of().hash(&mut h);
+        format!("{}{}{}{:?}", self.ui_cfg.visual_style, self.overhang_view, self.overhang_deg, self.section).hash(&mut h);
+        self.cam_rev.hash(&mut h);
         (self.ui_cfg.space == Space::Simulation).hash(&mut h);
         self.sim_key().hash(&mut h);
         format!("{:?}{:?}{:?}{:?}{:?}{:?}{:?}", self.doc.face_looks, self.doc.body_appearance, self.doc.materials, self.doc.body_materials, self.doc.body_textures, self.doc.body_finishes, self.doc.hidden_sketches).hash(&mut h);
@@ -4836,22 +4855,16 @@ impl App {
         (self.active, self.home_planes()).hash(&mut h);
         let key = h.finish();
         if key == self.draw_key {
-            return;
+            return self.rebuild_top();
         }
         self.draw_key = key;
+        self.top_key = 0;
+        let mut spots = std::collections::HashMap::new();
+        let (mut tris, mut with_pictures): (Vec<Vtx>, Vec<crate::gpu::PicVtx>) = Default::default();
         let mut dd = DrawData {
             rev: key,
             ..Default::default()
         };
-        let hover_face = match &self.hover {
-            Some(Hit::Face { body, face, .. }) => Some((*body, *face)),
-            _ => None,
-        };
-        let hover_edge = match &self.hover {
-            Some(Hit::Edge { body, edge, .. }) => Some((*body, *edge)),
-            _ => None,
-        };
-        let limit = (self.overhang_deg as f64).to_radians().sin();
         if let Some(s) = &self.scene {
             // where the graphics device cannot show pictures, those faces are drawn as the others
             if self.wgpu.as_ref().is_none_or(|w| crate::gpu::shows_pictures(&w.device)) {
@@ -4859,12 +4872,7 @@ impl App {
                 self.pictured.update(&self.doc, s, self.scene_rev, most);
             }
             (dd.rows, dd.pixels) = (self.pictured.rows.clone(), self.pictured.pixels.clone());
-            let bed = s
-                .bodies
-                .iter()
-                .filter(|b| b.visible)
-                .flat_map(|b| b.mesh.positions.iter().map(|p| p[2]))
-                .fold(f32::INFINITY, f32::min);
+            let hangs = self.overhangs();
             for (bi, b) in s.bodies.iter().enumerate() {
                 if !b.visible {
                     continue;
@@ -4875,10 +4883,6 @@ impl App {
                     .map(|fi| {
                         if let Some(c) = self.sim_face(b.id, &b.face_names[fi]) {
                             c
-                        } else if self.sel_matches_face(b.id, &b.face_names[fi]) {
-                            SEL
-                        } else if hover_face == Some((bi, fi)) {
-                            HOVER
                         } else if let Some(g) = group_number(&b.face_names[fi]).filter(|_| matches!(b.kind, SceneBodyKind::Mesh)) {
                             group_colour(g)
                         } else {
@@ -4894,39 +4898,35 @@ impl App {
                 let painted = self.sim_paint(b.id, m, &normals).or_else(|| self.ana_paint(b.id, m, &normals));
                 let sharp = self.ana_sharp(b.id);
                 let back = self.stands_back(b.id);
+                let mut spot = Spot { plain: tris.len() as u32, pictured: with_pictures.len() as u32, painted: painted.is_some(), has: vec![] };
                 if let Some(v) = &painted {
-                    dd.tris.extend_from_slice(v);
+                    tris.extend_from_slice(v);
                 }
                 let own = if painted.is_some() { &[][..] } else { &m.indices[..] };
                 let pictured = self.pictured.body(b.id);
                 for (ti, t) in own.chunks_exact(3).enumerate() {
                     let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
                     let mut col = face_col.get(fi).copied().unwrap_or(base);
-                    if self.overhang_view {
-                        let p = |k: u32| glam::Vec3::from(m.positions[k as usize]);
-                        let n = (p(t[1]) - p(t[0]))
-                            .cross(p(t[2]) - p(t[0]))
-                            .normalize_or_zero();
-                        let on_bed = t
-                            .iter()
-                            .all(|k| (m.positions[*k as usize][2] - bed).abs() < 1e-3);
-                        if (n.z as f64) < -limit && !on_bed {
-                            col = [0.92, 0.25, 0.22];
-                        }
+                    if hangs.as_ref().is_some_and(|f| f(m, t)) {
+                        col = [0.92, 0.25, 0.22];
                     }
-                    if back && col != SEL && col != HOVER {
+                    if back {
                         col = [0, 1, 2].map(|c| col[c] * 0.3 + [0.27, 0.29, 0.33][c] * 0.7);
                     }
-                    if let Some((on, tint)) = pictured.and_then(|p| self.picture_on(b, p, ti, t, col, back)) {
+                    if let Some((on, tint)) = pictured.and_then(|p| self.picture_on(b, p, ti, t, back)) {
+                        if spot.has.is_empty() {
+                            spot.has = vec![false; own.len() / 3];
+                        }
+                        spot.has[ti] = true;
                         for (j, k) in t.iter().enumerate() {
                             let own = looks.and_then(|l| l.get(&b.face_names[fi])).map_or(base, |l| l.rgb);
                             let vtx = Vtx { pos: m.positions[*k as usize], nrm: normals[ti * 3 + j], col: own, fin: face_fin.get(fi).copied().unwrap_or(fin) };
-                            dd.pictured.push(crate::gpu::PicVtx { vtx, on, tint });
+                            with_pictures.push(crate::gpu::PicVtx { vtx, on, tint });
                         }
                         continue;
                     }
                     for (j, k) in t.iter().enumerate() {
-                        dd.tris.push(Vtx {
+                        tris.push(Vtx {
                             pos: m.positions[*k as usize],
                             nrm: normals[ti * 3 + j],
                             col,
@@ -4934,21 +4934,14 @@ impl App {
                         });
                     }
                 }
+                spots.insert(b.id, spot);
                 if crate::gpu::Style::from_u8(self.ui_cfg.visual_style).edges() {
                     let folds = self.folds_of(b.id, m);
-                    let rims = self.rims_of(b.id, m);
                     for (ei, (_, pts)) in m.edges.iter().enumerate() {
-                        let both = [Some(ei), rims[ei]];
-                        let chosen = both.iter().flatten().any(|e| self.sel_matches_edge(b.id, &b.edge_names[*e]));
-                        let hovered = hover_edge.is_some_and(|h| h.0 == bi && both.contains(&Some(h.1)));
-                        if folds.as_ref().is_some_and(|f| !f[ei]) && !hovered && !chosen {
+                        if folds.as_ref().is_some_and(|f| !f[ei]) {
                             continue;
                         }
-                        let col = if chosen {
-                            SEL
-                        } else if hovered {
-                            HOVER
-                        } else if sharp.is_some_and(|s| s.contains(&ei)) {
+                        let col = if sharp.is_some_and(|s| s.contains(&ei)) {
                             [1.0, 0.1, 0.1]
                         } else {
                             if self.ui_cfg.visual_style == crate::gpu::Style::Wireframe.index() { [0.78, 0.82, 0.88] } else { [0.08, 0.08, 0.1] }
@@ -5053,6 +5046,124 @@ impl App {
                 }
             }
         }
+        (dd.tris, dd.pictured) = (tris.into(), with_pictures.into());
+        self.spots = spots;
+        self.draw = Arc::new(dd);
+        self.rebuild_top();
+    }
+
+    /// Whether a triangle hangs over too far to be printed, while that is shown.
+    fn overhangs(&self) -> Option<impl Fn(&construct_geom::BodyMesh, &[u32]) -> bool + use<>> {
+        let s = self.scene.as_ref().filter(|_| self.overhang_view)?;
+        let bed = s.bodies.iter().filter(|b| b.visible).flat_map(|b| b.mesh.positions.iter().map(|p| p[2])).fold(f32::INFINITY, f32::min);
+        let limit = (self.overhang_deg as f64).to_radians().sin();
+        Some(move |m: &construct_geom::BodyMesh, t: &[u32]| {
+            let p = |k: u32| glam::Vec3::from(m.positions[k as usize]);
+            let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
+            let on_bed = t.iter().all(|k| (m.positions[*k as usize][2] - bed).abs() < 1e-3);
+            (n.z as f64) < -limit && !on_bed
+        })
+    }
+
+    /// What the drawn geometry is made of: the same number while that is the same, whatever else
+    /// of the design has changed.
+    fn drawn_of(&mut self) -> u64 {
+        if let Some((rev, k, _)) = &self.drawn_of
+            && *rev == self.scene_rev
+        {
+            return *k;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut meshes = vec![];
+        if let Some(s) = &self.scene {
+            for b in &s.bodies {
+                (b.id, b.visible, matches!(b.kind, SceneBodyKind::Mesh), Arc::as_ptr(&b.mesh) as usize, &b.face_names, &b.edge_names).hash(&mut h);
+                meshes.push(b.mesh.clone());
+            }
+            format!("{:?}{:?}{:?}{:?}{:?}", s.axes, s.axis_copies, s.planes, s.plane_copies, s.joints).hash(&mut h);
+        }
+        format!("{:?}", self.doc.components).hash(&mut h);
+        let k = h.finish();
+        self.drawn_of = Some((self.scene_rev, k, meshes));
+        k
+    }
+
+    /// Marks what is selected and pointed at, and lays the grid under the view.
+    fn rebuild_top(&mut self) {
+        // the grid's step, and the crossing nearest the middle
+        let grid = self.show_grid.then(|| {
+            let step = 10f64.powf((self.cam.distance / 10.0).log10().floor()).max(0.01);
+            [step, (self.cam.target.x / step).round(), (self.cam.target.y / step).round()].map(f64::to_bits)
+        });
+        let hover = match &self.hover {
+            Some(Hit::Face { body, face, .. }) => Some((true, *body, *face)),
+            Some(Hit::Edge { body, edge, .. }) => Some((false, *body, *edge)),
+            None => None,
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.draw_key, grid, hover).hash(&mut h);
+        format!("{:?}{:?}", self.sel, self.dialog.as_ref().map(|d| &d.kind)).hash(&mut h);
+        self.measuring.on.then(|| format!("{:?}", self.measuring.picks)).hash(&mut h);
+        let key = h.finish().max(1);
+        if key == self.top_key {
+            return;
+        }
+        self.top_key = key;
+        let mut dd = Top { rev: key, colours: [SEL, HOVER], ..Default::default() };
+        if let Some(s) = &self.scene {
+            let hangs = self.overhangs();
+            for (bi, b) in s.bodies.iter().enumerate() {
+                let Some(spot) = self.spots.get(&b.id).filter(|_| b.visible) else { continue };
+                let m = &b.mesh;
+                // which colour each face has, if one; a study's colours stay
+                let marks: Vec<Option<usize>> = b.face_names.iter().enumerate().map(|(fi, n)| {
+                    let own = if self.sel_matches_face(b.id, n) { 0 } else if hover == Some((true, bi, fi)) { 1 } else { return None };
+                    self.sim_face(b.id, n).is_none().then_some(own)
+                }).collect();
+                if !spot.painted && marks.iter().any(Option::is_some) {
+                    // by colour, and plain or with pictures
+                    let mut runs: [[Vec<std::ops::Range<u32>>; 2]; 2] = Default::default();
+                    let mut at = [spot.plain, spot.pictured];
+                    for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+                        let kind = usize::from(spot.has.get(ti).copied().unwrap_or(false));
+                        let from = at[kind];
+                        at[kind] += 3;
+                        let Some(Some(c)) = marks.get(m.tri_face.get(ti).copied().unwrap_or(0) as usize) else { continue };
+                        if hangs.as_ref().is_some_and(|f| f(m, t)) {
+                            continue;
+                        }
+                        match runs[*c][kind].last_mut() {
+                            Some(r) if r.end == from => r.end += 3,
+                            _ => runs[*c][kind].push(from..from + 3),
+                        }
+                    }
+                    for (colour, kinds) in runs.into_iter().enumerate() {
+                        for (kind, runs) in kinds.into_iter().enumerate().filter(|k| !k.1.is_empty()) {
+                            dd.marked.push(Marked { pictured: kind == 1, colour, runs });
+                        }
+                    }
+                }
+                if crate::gpu::Style::from_u8(self.ui_cfg.visual_style).edges() {
+                    let mut own: Vec<(usize, [f32; 3])> = b.edge_names.iter().enumerate().filter(|(_, n)| self.sel_matches_edge(b.id, n)).map(|(e, _)| (e, SEL)).collect();
+                    if let Some((false, body, e)) = hover
+                        && body == bi
+                    {
+                        own.insert(0, (e, HOVER));
+                    }
+                    if own.is_empty() {
+                        continue;
+                    }
+                    // both halves of a round rim; what is selected over what is pointed at
+                    let rims = self.rims_of(b.id, m);
+                    for (e, col) in own {
+                        for (ei, (_, pts)) in m.edges.iter().enumerate().filter(|(ei, _)| *ei == e || rims[*ei] == Some(e)) {
+                            debug_assert!(ei < b.edge_names.len());
+                            dd.edges.extend(pts.windows(2).flat_map(|w| [w[0], w[1]]).map(|pos| Vtx { pos, nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col }));
+                        }
+                    }
+                }
+            }
+        }
         if self.show_grid {
             let step = 10f64
                 .powf((self.cam.distance / 10.0).log10().floor())
@@ -5103,7 +5214,7 @@ impl App {
                 });
             }
         }
-        self.draw = Arc::new(dd);
+        self.top = Arc::new(dd);
     }
 }
 
@@ -8303,6 +8414,7 @@ impl App {
                 Err(e) => self.error(format!("{}: {e}", p.display())),
             }
         }
+        self.cam_rev += 1;
         self.cam_preview = Some(tp);
     }
 
@@ -8331,6 +8443,7 @@ impl App {
                     Ok(tp) => {
                         let (_, st) = construct_slice::cam::mill_gcode(&tp);
                         self.info(format!("{} passes, {} holes, about {:.1} min", tp.passes.len(), tp.holes.len(), st.time_min));
+                        self.cam_rev += 1;
                         self.cam_preview = Some(tp);
                     }
                     Err(e) => self.error(e),
@@ -8350,6 +8463,7 @@ impl App {
                 self.simulated = Some((self.mill_settings.clone(), self.scene_rev, None));
             }
             if self.cam_preview.is_some() && ui.button("Hide").clicked() {
+                self.cam_rev += 1;
                 self.cam_preview = None;
             }
             if ui.button("Save G-code…").clicked() {
@@ -8369,6 +8483,7 @@ impl App {
                                 Err(e) => self.error(format!("{}: {e}", p.display())),
                             }
                         }
+                        self.cam_rev += 1;
                         self.cam_preview = Some(tp);
                     }
                     Err(e) => self.error(e),
@@ -8900,15 +9015,19 @@ impl App {
                 let (track, _) = ui.allocate_exact_size(egui::vec2(width, TL_CELL + 6.0), egui::Sense::hover());
                 let top = track.min.y + 3.0;
                 let pointer = ui.input(|i| i.pointer.interact_pos());
-                let feats = self.doc.features.clone();
+                let skip = may_skip(ui);
                 self.tl.cells.clear();
                 self.tl.left = left;
                 let marker = before(shown);
-                for (k, f) in own.iter().map(|i| &feats[*i]).enumerate() {
-                    let i = own[k];
+                for (k, i) in own.iter().copied().enumerate() {
                     let x = tl_cell_x(left, k, marker);
                     let rect = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(TL_CELL, TL_CELL));
                     self.tl.cells.push(rect);
+                    // those far out of sight cost as much as those in it
+                    if skip && !ui.is_rect_visible(rect.expand(3.0 * TL_CELL)) && self.tl.moving.is_none_or(|m| m.0 != self.doc.features[i].id) {
+                        continue;
+                    }
+                    let f = &self.doc.features[i].clone();
                     let r = ui.interact(rect, ui.scope_id().with(("tl", f.id)), egui::Sense::click_and_drag());
                     let st = status.get(&f.id);
                     let state = if st.is_some_and(|s| !s.ok()) {
@@ -12599,6 +12718,12 @@ struct TimelineUi {
 }
 
 /// A playback button (drawn, since the UI font has no media glyphs).
+/// Whether what is scrolled out of sight may be left out: a menu may hang on it, and a screen
+/// reader reads it.
+pub(super) fn may_skip(ui: &egui::Ui) -> bool {
+    !egui::Popup::is_any_open(ui.ctx()) && ui.ctx().accesskit_node_builder(ui.unique_id(), |_| ()).is_none()
+}
+
 fn timeline_button(ui: &mut egui::Ui, k: TlButton) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(22.0, TL_CELL), egui::Sense::click());
     let p = ui.painter();

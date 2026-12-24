@@ -101,6 +101,8 @@ enum Act {
 struct Tree {
     acts: Vec<Act>,
     marks: Vec<(String, egui::Rect)>,
+    /// Whether rows out of sight are left out.
+    skip: bool,
 }
 
 impl Tree {
@@ -124,7 +126,12 @@ impl Tree {
 impl App {
     /// The component tree, then the bodies in none.
     pub(super) fn components_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
-        let mut t = Tree::default();
+        let mut t = Tree { skip: may_skip(ui), ..Default::default() };
+        let scale = ui.ctx().pixels_per_point();
+        // names long gone need not be kept
+        if self.row_sizes.0 != scale || self.row_sizes.1.len() > 2 * s.bodies.len() + 100 {
+            self.row_sizes = (scale, Default::default());
+        }
         let all = self.doc.components.clone();
         if self.isolated.is_some() {
             ui.horizontal(|ui| {
@@ -344,19 +351,27 @@ impl App {
     }
 
     fn body_row(&mut self, ui: &mut egui::Ui, all: &[Component], b: &SceneBody, t: &mut Tree) {
-        ui.horizontal(|ui| {
+        let (icon, what) = match b.kind {
+            SceneBodyKind::Solid { .. } => ("box", ""),
+            SceneBodyKind::Mesh => ("meshedit", " (mesh)"),
+            SceneBodyKind::Sheet { .. } => ("surf_extrude", " (surface)"),
+        };
+        let label = format!("{}{what}{}", b.name, if b.problems.is_empty() { "" } else { " (!)" });
+        // a row far out of sight only takes its room, as large as it was when it was drawn
+        if t.skip
+            && let Some(size) = self.row_sizes.1.get(&label)
+            && !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, *size).expand(3.0 * size.y))
+        {
+            ui.allocate_space(*size);
+            return;
+        }
+        let row = ui.horizontal(|ui| {
             let mut vis = b.visible;
-            let (icon, what) = match b.kind {
-                SceneBodyKind::Solid { .. } => ("box", ""),
-                SceneBodyKind::Mesh => ("meshedit", " (mesh)"),
-                SceneBodyKind::Sheet { .. } => ("surf_extrude", " (surface)"),
-            };
             if eye_toggle(ui, &mut vis).changed() {
                 t.acts.push(Act::Show(vec![b.id], vis));
             }
             small_icon(ui, icon);
-            let label = format!("{}{what}{}", b.name, if b.problems.is_empty() { "" } else { " (!)" });
-            let r = ui.selectable_label(self.sel.contains(&Sel::Body(b.id)), label);
+            let r = ui.selectable_label(self.sel.contains(&Sel::Body(b.id)), &label);
             t.marks.push((format!("row-{}", b.id), r.rect));
             if r.clicked() {
                 t.acts.push(Act::Select(vec![b.id], ui.input(|i| i.modifiers.shift)));
@@ -382,6 +397,7 @@ impl App {
                 }
             });
         });
+        self.row_sizes.1.insert(label, row.response.rect.size());
     }
 
     /// Hides the selected bodies, or shows them where none of them is in sight.

@@ -4,6 +4,7 @@ use construct_model::engine::Scene;
 use glam::{DVec2, DVec3};
 
 use crate::camera::Camera;
+use crate::near::{Onto, near};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Hit {
@@ -58,7 +59,12 @@ pub fn pick_face(scene: &Scene, o: DVec3, d: DVec3) -> Option<Hit> {
             continue;
         }
         let m = &b.mesh;
-        for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+        let boxes = near(m);
+        if !boxes.whole.met(o, d) {
+            continue;
+        }
+        for ti in boxes.triangles(o, d) {
+            let Some(t) = m.indices.get(3 * ti..3 * ti + 3) else { break };
             let (a, bb, c) = (
                 v(m.positions[t[0] as usize]),
                 v(m.positions[t[1] as usize]),
@@ -115,6 +121,13 @@ fn closest_on_segment_to_ray(a: DVec3, b: DVec3, o: DVec3, d: DVec3) -> DVec3 {
     a + u * s
 }
 
+/// How far a piece of an edge is from the cursor in pixels, and along its ray in space.
+#[cfg(test)]
+pub fn edge_near(cam: &Camera, size: DVec2, px: DVec2, o: DVec3, d: DVec3, a: [f32; 3], b: [f32; 3]) -> Option<(f64, f64)> {
+    let (dist, _) = seg_dist_px(px, cam.project(v(a), size)?, cam.project(v(b), size)?);
+    Some((dist, (closest_on_segment_to_ray(v(a), v(b), o, d) - o).dot(d)))
+}
+
 /// The nearest visible edge within `tol_px` pixels of the cursor.
 pub fn pick_edge(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f64) -> Option<Hit> {
     let (o, d) = cam.ray(px, size);
@@ -123,14 +136,20 @@ pub fn pick_edge(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f6
         _ => f64::INFINITY,
     };
     let mut best: Option<(f64, Hit)> = None;
+    let on = Onto { m: cam.view_proj(size.x / size.y), size };
     for (bi, b) in scene.bodies.iter().enumerate() {
         if !b.visible {
             continue;
         }
-        for (ei, (_, pts)) in b.mesh.edges.iter().enumerate() {
+        let boxes = near(&b.mesh);
+        if !on.close(&boxes.lines, px, tol_px) {
+            continue;
+        }
+        for ei in boxes.edges(&on, px, tol_px) {
+            let pts = &b.mesh.edges[ei].1;
             for w in pts.windows(2) {
                 let (a3, b3) = (v(w[0]), v(w[1]));
-                let (Some(a2), Some(b2)) = (cam.project(a3, size), cam.project(b3, size)) else {
+                let (Some(a2), Some(b2)) = (on.at(a3), on.at(b3)) else {
                     continue;
                 };
                 let (dist, _) = seg_dist_px(px, a2, b2);
@@ -186,9 +205,10 @@ pub fn in_sight(scene: &Scene, cam: &Camera, size: DVec2, p: DVec3) -> bool {
 /// an edge that ends there, and where it is.
 pub fn pick_vertex(scene: &Scene, cam: &Camera, px: DVec2, size: DVec2, tol_px: f64, rims: &dyn Fn(usize) -> std::sync::Arc<Vec<Option<usize>>>) -> Option<(usize, usize, DVec3)> {
     let mut near: Vec<(f64, (usize, usize, DVec3))> = Vec::new();
-    for (bi, b) in scene.bodies.iter().enumerate().filter(|(_, b)| b.visible) {
+    let on = Onto { m: cam.view_proj(size.x / size.y), size };
+    for (bi, b) in scene.bodies.iter().enumerate().filter(|(_, b)| b.visible && on.close(&crate::near::near(&b.mesh).lines, px, tol_px)) {
         for (ei, p) in corners(&b.mesh, &rims(bi)) {
-            if let Some(q) = cam.project(p, size) {
+            if let Some(q) = on.at(p) {
                 let d = DVec2::new(q.x, q.y).distance(px);
                 if d <= tol_px {
                     near.push((d, (bi, ei, p)));

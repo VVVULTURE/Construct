@@ -59,13 +59,64 @@ impl Style {
     }
 }
 
-/// Geometry to draw; replaced wholesale when the scene, colours or selection change.
+/// Vertices on their way to the graphics card. Once there they are not kept here as well: they
+/// are most of what a large design takes.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Once<V>(std::sync::Mutex<Vec<V>>, usize);
+
+impl<V> From<Vec<V>> for Once<V> {
+    fn from(v: Vec<V>) -> Self {
+        let n = v.len();
+        Once(std::sync::Mutex::new(v), n)
+    }
+}
+
+impl<V> Default for Once<V> {
+    fn default() -> Self {
+        vec![].into()
+    }
+}
+
+impl<V> Once<V> {
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// How many there are or were.
+    pub fn len(&self) -> usize {
+        self.1
+    }
+    fn take(&self) -> Vec<V> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Triangles of the geometry drawn once more in one colour: what is selected or pointed at.
+pub struct Marked {
+    /// Those with pictures on them, or the others.
+    pub pictured: bool,
+    /// Which of `Top::colours`.
+    pub colour: usize,
+    /// Their vertices.
+    pub runs: Vec<std::ops::Range<u32>>,
+}
+
+/// What lies over the geometry and changes with the pointer, the selection and the view.
+#[derive(Default)]
+pub struct Top {
+    pub rev: u64,
+    pub colours: [[f32; 3]; 2],
+    pub marked: Vec<Marked>,
+    /// Edges selected or pointed at.
+    pub edges: Vec<Vtx>,
+    /// The ground's grid.
+    pub lines: Vec<Vtx>,
+}
+
+/// Geometry to draw; replaced wholesale when the scene or its colours change.
 #[derive(Default)]
 pub struct DrawData {
     pub rev: u64,
-    pub tris: Vec<Vtx>,
+    pub tris: Once<Vtx>,
     /// Triangles with pictures on them, how those lie, and their pixels.
-    pub pictured: Vec<PicVtx>,
+    pub pictured: Once<PicVtx>,
     pub rows: Vec<[u32; 4]>,
     pub pixels: Arc<Vec<[u32; 4]>>,
     pub lines: Vec<Vtx>,
@@ -90,6 +141,8 @@ struct Uniforms {
     ana: [f32; 4],
     /// x: the model's size, for the scale of procedural textures.
     ext: [f32; 4],
+    /// A colour in place of a surface's own, where w is 1.
+    over: [f32; 4],
 }
 
 struct Buf {
@@ -105,6 +158,78 @@ impl Buf {
             pass.draw(0..*n, 0..1);
         }
     }
+
+    /// Some of the vertices, in the order of all of them.
+    fn draw_runs(&self, pass: &mut wgpu::RenderPass<'static>, runs: &[std::ops::Range<u32>]) {
+        let mut from = 0;
+        for (b, n) in &self.parts {
+            let mine = |r: &std::ops::Range<u32>| Some(r.start.max(from) - from..r.end.min(from + n).checked_sub(from)?).filter(|r| r.start < r.end);
+            let mut bound = false;
+            for r in runs.iter().filter_map(mine) {
+                if !std::mem::replace(&mut bound, true) {
+                    pass.set_vertex_buffer(0, b.slice(..));
+                }
+                pass.draw(r, 0..1);
+            }
+            from += n;
+        }
+    }
+}
+
+/// How marked triangles are asked for: as runs, or one by one where they are too scattered for
+/// that; those by the part of the buffer they are in.
+enum Marks {
+    Runs(Vec<std::ops::Range<u32>>),
+    Each(Vec<(usize, wgpu::Buffer, u32)>),
+}
+
+/// What some runs leave of so many vertices.
+fn left_by(mut runs: Vec<std::ops::Range<u32>>, all: u32) -> Vec<std::ops::Range<u32>> {
+    runs.sort_by_key(|r| r.start);
+    let (mut at, mut out) = (0, vec![]);
+    for r in runs {
+        if r.start > at {
+            out.push(at..r.start);
+        }
+        at = at.max(r.end);
+    }
+    if at < all {
+        out.push(at..all);
+    }
+    out
+}
+
+/// More runs than this are drawn as single vertices, in one go.
+const RUNS: usize = 1000;
+
+impl Marks {
+    fn new(device: &wgpu::Device, of: &Buf, runs: &[std::ops::Range<u32>]) -> Marks {
+        if runs.len() <= RUNS {
+            return Marks::Runs(runs.to_vec());
+        }
+        let (mut from, mut out) = (0, vec![]);
+        for (i, (_, n)) in of.parts.iter().enumerate() {
+            let all: Vec<u32> = runs.iter().flat_map(|r| r.start.max(from)..r.end.min(from + n)).map(|v| v - from).collect();
+            if !all.is_empty() {
+                out.push((i, device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("marked"), contents: bytemuck::cast_slice(&all), usage: wgpu::BufferUsages::INDEX }), all.len() as u32));
+            }
+            from += n;
+        }
+        Marks::Each(out)
+    }
+
+    fn draw(&self, of: &Buf, pass: &mut wgpu::RenderPass<'static>) {
+        match self {
+            Marks::Runs(r) => of.draw_runs(pass, r),
+            Marks::Each(all) => {
+                for (i, b, n) in all {
+                    pass.set_vertex_buffer(0, of.parts[*i].0.slice(..));
+                    pass.set_index_buffer(b.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*n, 0, 0..1);
+                }
+            }
+        }
+    }
 }
 
 pub struct Resources {
@@ -114,6 +239,16 @@ pub struct Resources {
     hidden: wgpu::RenderPipeline,
     ubuf: wgpu::Buffer,
     bind: wgpu::BindGroup,
+    /// The same with each colour of what is marked.
+    marking: [(wgpu::Buffer, wgpu::BindGroup); 2],
+    /// Faces and faces with pictures over themselves.
+    again: (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>),
+    top_rev: u64,
+    marks: Vec<(bool, usize, Marks)>,
+    /// What is left to draw in its own colours, plain and with pictures; none: all of it.
+    rest: [Option<Vec<std::ops::Range<u32>>>; 2],
+    top_edges: Option<Buf>,
+    top_lines: Option<Buf>,
     rev: u64,
     tris: Option<Buf>,
     /// Where the device shows pictures.
@@ -129,10 +264,10 @@ pub struct Resources {
 }
 
 const SHADER: &str = r#"
-struct U { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, mode: vec4<f32>, ana: vec4<f32>, ext: vec4<f32>, };
+struct U { vp: mat4x4<f32>, eye: vec4<f32>, light: vec4<f32>, mode: vec4<f32>, ana: vec4<f32>, ext: vec4<f32>, over: vec4<f32>, };
 @group(0) @binding(0) var<uniform> u: U;
 struct VO {
-    @builtin(position) pos: vec4<f32>,
+    @invariant @builtin(position) pos: vec4<f32>,
     @location(0) n: vec3<f32>,
     @location(1) c: vec3<f32>,
     @location(2) w: vec3<f32>,
@@ -255,6 +390,7 @@ fn shaded(v: VO) -> vec4<f32> {
     return vec4<f32>(col, 1.0);
 }
 @fragment fn fs_tri(v: VO) -> @location(0) vec4<f32> {
+    if (u.over.w > 0.5) { return shaded(VO(v.pos, v.n, u.over.xyz, v.w, v.f)); }
     return shaded(v);
 }
 @fragment fn fs_line(v: VO) -> @location(0) vec4<f32> {
@@ -275,7 +411,7 @@ fn shaded(v: VO) -> vec4<f32> {
 /// `shows_pictures`.
 const PICTURE_SHADER: &str = "
 struct PO {
-    @builtin(position) pos: vec4<f32>,
+    @invariant @builtin(position) pos: vec4<f32>,
     @location(0) n: vec3<f32>,
     @location(1) c: vec3<f32>,
     @location(2) w: vec3<f32>,
@@ -303,8 +439,11 @@ fn picture_pixels(i: u32) -> vec4<u32> { return pixels[i]; }
         fin.y = pr.w;
     }
     let l = laid(v.on, v.w, n, pow(max(base, vec3<f32>(0.0)), vec3<f32>(2.2)), foot);
+    // enough of the colour to see that it is marked, and still what is on it
+    var tint = v.tint;
+    if (u.over.w > 0.5) { tint = vec4<f32>(u.over.xyz, 90.0 / 255.0); }
     // rounding may leave a black one a hair below nothing
-    let c = mix(pow(max(l.xyz, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), v.tint.xyz, v.tint.w);
+    let c = mix(pow(max(l.xyz, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), tint.xyz, tint.w);
     return shaded(VO(v.pos, v.n, c, v.w, vec3<f32>(fin.x * l.w, fin.y, fin.z * l.w)));
 }
 ";
@@ -342,13 +481,19 @@ pub fn init(rs: &egui_wgpu::RenderState) {
             count: None,
         }],
     });
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let bound = |buf: &wgpu::Buffer| device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &bgl,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
-            resource: ubuf.as_entire_binding(),
+            resource: buf.as_entire_binding(),
         }],
+    });
+    let bind = bound(&ubuf);
+    let marking = [0, 1].map(|_| {
+        let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("marking"), size: std::mem::size_of::<Uniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let g = bound(&b);
+        (b, g)
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
@@ -415,12 +560,12 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         })
     };
     // Faces are pushed back slightly so edges drawn on them win the depth test.
-    let face = |fs| {
+    let face = |fs, compare| {
         make(
             wgpu::PrimitiveTopology::TriangleList,
             fs,
             true,
-            wgpu::CompareFunction::Less,
+            compare,
             wgpu::DepthBiasState {
                 constant: 3,
                 slope_scale: 1.5,
@@ -428,7 +573,10 @@ pub fn init(rs: &egui_wgpu::RenderState) {
             },
         )
     };
-    let (tri, pic) = (face("fs_tri"), pic_layout.clone().map(|l| (face("fs_pic"), l)));
+    use wgpu::CompareFunction::{Less, LessEqual};
+    let (tri, pic) = (face("fs_tri", Less), pic_layout.clone().map(|l| (face("fs_pic", Less), l)));
+    // the same triangles once more are as deep as they were
+    let again = (face("fs_tri", LessEqual), pic_layout.as_ref().map(|_| face("fs_pic", LessEqual)));
     let line = make(
         wgpu::PrimitiveTopology::LineList,
         "fs_line",
@@ -464,6 +612,13 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         hidden,
         ubuf,
         bind,
+        marking,
+        again,
+        top_rev: u64::MAX,
+        marks: vec![],
+        rest: [None, None],
+        top_edges: None,
+        top_lines: None,
         rev: u64::MAX,
         tris: None,
         pic,
@@ -479,6 +634,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
 
 pub struct ViewportCallback {
     pub data: Arc<DrawData>,
+    pub top: Arc<Top>,
     pub vp: glam::Mat4,
     pub eye: glam::Vec3,
     pub light: glam::Vec3,
@@ -516,8 +672,8 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             return vec![];
         };
         if r.rev != self.data.rev {
-            r.tris = upload(device, &self.data.tris);
-            r.pictured = r.pic.as_ref().zip(upload(device, &self.data.pictured)).map(|((_, layout), b)| {
+            r.tris = upload(device, &self.data.tris.take());
+            r.pictured = r.pic.as_ref().zip(upload(device, &self.data.pictured.take())).map(|((_, layout), b)| {
                 let storage = |v: &[[u32; 4]]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pictures"), contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::STORAGE });
                 if r.pixels.as_ref().is_none_or(|(of, _)| !Arc::ptr_eq(of, &self.data.pixels)) {
                     r.pixels = Some((self.data.pixels.clone(), storage(&self.data.pixels)));
@@ -534,6 +690,19 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             r.xlines = upload(device, &self.data.xray_lines);
             r.glass = upload(device, &self.data.glass);
             r.rev = self.data.rev;
+            r.top_rev = u64::MAX;
+        }
+        if r.top_rev != self.top.rev {
+            let of = |pictured: bool| if pictured { r.pictured.as_ref().map(|p| &p.0) } else { r.tris.as_ref() };
+            r.marks = self.top.marked.iter().filter_map(|m| Some((m.pictured, m.colour, Marks::new(device, of(m.pictured)?, &m.runs)))).collect();
+            // those marked as runs are drawn once, in their colour; the others over themselves
+            r.rest = [false, true].map(|pictured| {
+                let runs: Vec<_> = r.marks.iter().filter(|m| m.0 == pictured).filter_map(|m| if let Marks::Runs(r) = &m.2 { Some(r.clone()) } else { None }).flatten().collect();
+                (!runs.is_empty()).then(|| left_by(runs, of(pictured).map_or(0, |b| b.parts.iter().map(|p| p.1).sum())))
+            });
+            r.top_edges = upload(device, &self.top.edges);
+            r.top_lines = upload(device, &self.top.lines);
+            r.top_rev = self.top.rev;
         }
         let u = Uniforms {
             vp: self.vp.to_cols_array_2d(),
@@ -547,8 +716,14 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             ],
             ana: self.ana,
             ext: [self.extent, 0.0, 0.0, 0.0],
+            over: [0.0; 4],
         };
         queue.write_buffer(&r.ubuf, 0, bytemuck::bytes_of(&u));
+        if !r.marks.is_empty() {
+            for ((b, _), [red, green, blue]) in r.marking.iter().zip(self.top.colours) {
+                queue.write_buffer(b, 0, bytemuck::bytes_of(&Uniforms { over: [red, green, blue, 1.0], ..u }));
+            }
+        }
         vec![]
     }
 
@@ -566,23 +741,45 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             && self.style != Style::Wireframe
         {
             pass.set_pipeline(&r.tri);
-            b.draw(pass);
+            match &r.rest[0] {
+                Some(left) => b.draw_runs(pass, left),
+                None => b.draw(pass),
+            }
         }
         if let (Some((b, bind)), Some((pipe, _))) = (&r.pictured, &r.pic)
             && self.style != Style::Wireframe
         {
             pass.set_pipeline(pipe);
             pass.set_bind_group(1, bind, &[]);
-            b.draw(pass);
+            match &r.rest[1] {
+                Some(left) => b.draw_runs(pass, left),
+                None => b.draw(pass),
+            }
         }
-        if let Some(b) = &r.lines {
+        if self.style != Style::Wireframe && !r.marks.is_empty() {
+            for (pictured, colour, m) in &r.marks {
+                let (of, pipe) = if *pictured { (r.pictured.as_ref().map(|p| &p.0), r.again.1.as_ref()) } else { (r.tris.as_ref(), Some(&r.again.0)) };
+                if let (Some(of), Some(pipe)) = (of, pipe) {
+                    pass.set_pipeline(pipe);
+                    pass.set_bind_group(0, &r.marking[*colour].1, &[]);
+                    if let Some((_, bind)) = r.pictured.as_ref().filter(|_| *pictured) {
+                        pass.set_bind_group(1, bind, &[]);
+                    }
+                    m.draw(of, pass);
+                }
+            }
+            pass.set_bind_group(0, &r.bind, &[]);
+        }
+        for b in [&r.lines, &r.top_lines].into_iter().flatten() {
             pass.set_pipeline(&r.line);
             b.draw(pass);
         }
-        if let Some(b) = &r.edges {
+        for b in [&r.edges, &r.top_edges].into_iter().flatten() {
             pass.set_pipeline(&r.line);
             b.draw(pass);
-            if self.style == Style::ShadedHidden {
+        }
+        if self.style == Style::ShadedHidden {
+            for b in [&r.edges, &r.top_edges].into_iter().flatten() {
                 pass.set_pipeline(&r.hidden);
                 b.draw(pass);
             }

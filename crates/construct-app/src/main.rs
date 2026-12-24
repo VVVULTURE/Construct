@@ -5,6 +5,7 @@
 mod app;
 mod camera;
 mod gpu;
+mod near;
 mod home;
 mod icons;
 mod pick;

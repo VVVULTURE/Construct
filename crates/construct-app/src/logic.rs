@@ -998,3 +998,45 @@ fn very_many_triangles_are_said_first() {
     r.shown();
     assert!(triangles(&r) > construct_model::MOST_LATTICE, "{}", triangles(&r));
 }
+
+/// Rows of the browser and cells of the timeline that are scrolled out of sight are left out:
+/// what is in sight is the same as with all of them, which a screen reader gets.
+#[test]
+fn leaving_out_what_is_out_of_sight_shows() {
+    let mut seen: Vec<Vec<Vec<String>>> = vec![];
+    let mut drawn = vec![];
+    for all in [true, false] {
+        let mut r = Run::new();
+        if all {
+            r.ctx.enable_accesskit();
+        }
+        for _ in 0..120 {
+            r.add("10");
+        }
+        assert_eq!(r.shown(), 120);
+        // the time it took is written at the bottom
+        r.a.scene.as_mut().unwrap().stats.millis = 0.0;
+        (0..3).for_each(|_| r.frame(vec![]));
+        let mut of = vec![];
+        let mut most = 0;
+        let steps = [(egui::pos2(100.0, 500.0), egui::vec2(0.0, 0.0)), (egui::pos2(100.0, 500.0), egui::vec2(0.0, -700.0)), (egui::pos2(100.0, 500.0), egui::vec2(0.0, -90000.0)), (egui::pos2(600.0, 855.0), egui::vec2(-400.0, 0.0)), (egui::pos2(600.0, 855.0), egui::vec2(-90000.0, 0.0)), (egui::pos2(100.0, 500.0), egui::vec2(0.0, 1500.0))];
+        for (at, by) in steps {
+            r.frame(vec![egui::Event::PointerMoved(at)]);
+            r.frame(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: by, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE }]);
+            (0..30).for_each(|_| r.frame(vec![]));
+            most = most.max(r.shapes.len());
+            let words = |s: &egui::Shape| if let egui::Shape::Text(t) = s { t.galley.text().to_string() } else { String::new() };
+            of.push(r.shapes.iter().filter(|s| s.clip_rect.intersects(s.shape.visual_bounding_rect())).map(|s| format!("{:?} {}", s.shape.visual_bounding_rect(), words(&s.shape))).collect());
+        }
+        seen.push(of);
+        drawn.push(most);
+    }
+    let names = |s: &[String]| s.iter().filter(|w| w.contains("Body")).count();
+    for (i, (a, b)) in seen[0].iter().zip(&seen[1]).enumerate() {
+        assert!(names(a) > 10, "step {i}: {}", names(a));
+        assert_eq!(a, b, "step {i}");
+    }
+    // the steps did scroll
+    assert!(seen[1].windows(2).all(|w| w[0] != w[1]));
+    assert!(drawn[1] <= drawn[0], "{drawn:?}");
+}

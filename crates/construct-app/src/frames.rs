@@ -64,6 +64,7 @@ impl Screen {
         let rs = &self.rs;
         let call = gpu::ViewportCallback {
             data: a.draw.clone(),
+            top: a.top.clone(),
             vp: a.cam.view_proj(f64::from(SIZE[0]) / f64::from(SIZE[1])).as_mat4(),
             eye: a.cam.eye().as_vec3(),
             light: (a.cam.eye_dir() + DVec3::new(0.3, 0.2, 0.8)).normalize().as_vec3(),
@@ -208,7 +209,7 @@ fn the_view_shows_pictures_where_they_are() {
     r.a.apply(Command::SetBodyPicture { body: b, picture: None }).unwrap();
     r.a.apply(Command::SetDecals { decals: vec![] }).unwrap();
     let again = look(&mut r);
-    assert!(r.a.draw.pictured.is_empty() && r.a.draw.pixels.is_empty());
+    assert!(r.a.draw.pictured.len() == 0 && r.a.draw.pixels.is_empty());
     for (x, y) in [(5.6, 6.4), (2.5, 9.0), (7.5, 9.0)] {
         assert_eq!(again(x, y), bare(x, y));
     }
@@ -303,7 +304,7 @@ fn bodies_plain(rs: egui_wgpu::RenderState) {
     r.a.apply(Command::SetBodyPicture { body: BodyId(id, 0), picture: Some(BodyPicture { picture: "picture-red.png".into(), width: 10.0, angle: 0.0 }) }).unwrap();
     r.shown();
     r.a.rebuild_draw();
-    assert!(r.a.draw.pictured.is_empty() && !r.a.draw.tris.is_empty());
+    assert!(r.a.draw.pictured.len() == 0 && r.a.draw.tris.len() > 0);
     assert!(screen.see(&r.a) == bare);
 }
 
@@ -371,4 +372,207 @@ fn how_long_a_frame_takes() {
         .collect();
     let ([a, b, c], [d, e, f]) = (median(make), median(draw));
     println!("{} triangles; ms, 10th, 50th and 90th of a hundred: vertices {a:.2} {b:.2} {c:.2}; frame {d:.3} {e:.3} {f:.3}", (r.a.draw.tris.len() + r.a.draw.pictured.len()) / 3);
+}
+
+/// What the program has of the computer's memory, in MB, as the system says it.
+fn memory() -> f64 {
+    let pid = std::process::id();
+    if cfg!(windows) {
+        let out = std::process::Command::new("tasklist").args(["/fi", &format!("PID eq {pid}"), "/fo", "csv", "/nh"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let kb: String = text.rsplit("\",\"").next().unwrap_or("").chars().filter(char::is_ascii_digit).collect();
+        kb.parse::<f64>().unwrap_or(f64::NAN) / 1024.0
+    } else {
+        let text = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        text.lines().find(|l| l.starts_with("VmRSS")).and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok()).unwrap_or(f64::NAN) / 1024.0
+    }
+}
+
+/// Prints what a large design costs: CONSTRUCT_LARGE is a number of triangles in one body, or
+/// of bodies as in `2000b`. Run it alone, once for each, so that the memory is that of one.
+#[test]
+#[ignore = "a measurement: CONSTRUCT_LARGE=1000000 cargo test -p construct-app large_design -- --ignored --nocapture"]
+fn how_a_large_design_does() {
+    let Some(rs) = card() else { return eprintln!("no graphics card") };
+    let size = std::env::var("CONSTRUCT_LARGE").unwrap_or("1000000".into());
+    let mut r = Run::new();
+    let at = Instant::now();
+    if let Some(n) = size.strip_suffix('b') {
+        let n: usize = n.parse().unwrap();
+        for i in 0..n {
+            let kind = PrimitiveKind::Cylinder { radius: "1".into(), height: format!("{}", 1 + i % 5) };
+            let origin = [format!("{}", (i % 50) * 3), format!("{}", (i / 50) * 3), "0".into()];
+            let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin, op: BodyOp::NewBody, targets: vec![] };
+            r.a.hist.apply(&mut r.a.doc, &Command::AddFeature { name: None, kind, index: None }).unwrap();
+        }
+        r.a.want += 1;
+    } else {
+        let n = (size.parse::<f64>().unwrap() / 2.0).sqrt().round() as usize;
+        r.a.apply(Command::Attach { name: "wavy.stl".into(), bytes: wavy(n) });
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ImportMesh { attachment: "wavy.stl".into() }, index: None });
+    }
+    let bodies = r.shown();
+    let made = at.elapsed().as_secs_f64();
+    let s = r.a.scene.as_ref().unwrap();
+    let triangles: usize = s.bodies.iter().map(|b| b.mesh.triangle_count()).sum();
+    let before = memory();
+    let screen = Screen::new(rs);
+    r.a.cam.target = DVec3::new(if bodies > 1 { 75.0 } else { 50.0 }, 50.0, 0.0);
+    r.a.cam.distance = 160.0;
+    (r.frame(vec![]), r.frame(vec![]));
+    let time = |f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        f();
+        t.elapsed().as_secs_f64() * 1e3
+    };
+    let first = time(&mut || screen.draw(&r.a));
+    let still = median((0..30).map(|_| time(&mut || r.frame(vec![]))).collect())[1];
+    // the pointer over the model without leaving a face, if there is but one, and off it and on
+    let to = |r: &mut Run, p: [f32; 2]| r.frame(vec![egui::Event::PointerMoved(egui::pos2(p[0], p[1]))]);
+    to(&mut r, [650.0, 480.0]);
+    assert!(r.a.hover.is_some());
+    let over = median((0..20).map(|i| time(&mut || to(&mut r, [650.0 + i as f32 / 4.0, 480.0]))).collect())[1];
+    let (mut change, mut send) = (vec![], vec![]);
+    for i in 0..12 {
+        change.push(time(&mut || to(&mut r, if i % 2 == 0 { [240.0, 150.0] } else { [650.0, 480.0] })));
+        assert_eq!(r.a.hover.is_some(), i % 2 == 1);
+        send.push(time(&mut || screen.draw(&r.a)));
+    }
+    let (change, send) = (median(change)[1], median(send)[1]);
+    let draw = median((0..60).map(|_| time(&mut || screen.draw(&r.a))).collect())[1];
+    let with = memory();
+    let anew = median((0..5).map(|_| time(&mut || {
+        r.a.draw_key = 0;
+        r.a.rebuild_draw();
+    })).collect())[1];
+    println!("{triangles} triangles in {bodies} bodies, made in {made:.1} s; ms: still {still:.2}, pointer over it {over:.2}, onto and off it {change:.1} and {send:.1} to the card, all anew {anew:.0}, frame on the card {draw:.2}, the first {first:.0}; MB: {before:.0}, with the view {with:.0}");
+}
+
+/// As it was before there were boxes: every triangle, and every edge.
+fn slow_face(s: &Scene, o: DVec3, d: DVec3) -> Option<(usize, usize, f64)> {
+    let mut best: Option<(usize, usize, f64)> = None;
+    for (bi, b) in s.bodies.iter().enumerate().filter(|b| b.1.visible) {
+        for (ti, t) in b.mesh.indices.chunks_exact(3).enumerate() {
+            let p = |i: usize| DVec3::from_array(b.mesh.positions[t[i] as usize].map(f64::from));
+            if let Some(t) = pick::ray_tri(o, d, p(0), p(1), p(2)).filter(|t| best.is_none_or(|b| *t < b.2)) {
+                best = Some((bi, b.mesh.tri_face[ti] as usize, t));
+            }
+        }
+    }
+    best
+}
+
+fn slow_edge(s: &Scene, cam: &crate::camera::Camera, px: DVec2, size: DVec2) -> Option<(usize, usize)> {
+    let (o, d) = cam.ray(px, size);
+    let front = slow_face(s, o, d).map_or(f64::INFINITY, |f| f.2);
+    let mut best: Option<(f64, (usize, usize))> = None;
+    for (bi, b) in s.bodies.iter().enumerate().filter(|b| b.1.visible) {
+        for (ei, (_, pts)) in b.mesh.edges.iter().enumerate() {
+            for w in pts.windows(2) {
+                if let Some((dist, along)) = pick::edge_near(cam, size, px, o, d, w[0], w[1])
+                    && dist <= 6.0 && best.is_none_or(|b| dist < b.0) && along <= front + 1e-3 * front.max(1.0) + 1e-3
+                {
+                    best = Some((dist, (bi, ei)));
+                }
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// With boxes the same is found as by looking at all: from in front, flat along the faces,
+/// from inside, and in parallel projection.
+#[test]
+fn boxes_leave_nothing_out() {
+    let mut r = Run::new();
+    r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "20".into(), y: "20".into(), z: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None });
+    r.a.apply(Command::Attach { name: "wavy.stl".into(), bytes: wavy(40) });
+    r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ImportMesh { attachment: "wavy.stl".into() }, index: None });
+    let kind = PrimitiveKind::Cylinder { radius: "9".into(), height: "30".into() };
+    let origin = ["60", "20", "-10"].map(String::from);
+    r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin, op: BodyOp::NewBody, targets: vec![] }, index: None });
+    assert_eq!(r.shown(), 3);
+    let s = r.a.scene.clone().unwrap();
+    let size = DVec2::new(900.0, 700.0);
+    let (mut faces, mut edges, mut missed) = (0, 0, 0);
+    for (target, distance, azimuth, elevation, orthographic) in [([50.0, 50.0, 0.0], 160.0, 0.6, 0.5, false), ([50.0, 50.0, 0.0], 160.0, 0.0, 0.0, true), ([60.0, 20.0, 0.0], 2.0, 1.0, 0.2, false), ([0.0, 0.0, 0.0], 60.0, 0.0, 1.57, true), ([50.0, 50.0, 0.0], 100.0, -2.0, -0.4, false)] {
+        let mut cam = r.a.cam.clone();
+        (cam.target, cam.distance, cam.yaw, cam.pitch, cam.ortho) = (DVec3::from_array(target), distance, azimuth, elevation, orthographic);
+        for i in 0..45 {
+            for j in 0..35 {
+                let px = DVec2::new(i as f64 * 20.0 + 0.5, j as f64 * 20.0 + 0.5);
+                let (o, d) = cam.ray(px, size);
+                let fast = pick::pick_face(&s, o, d).map(|h| if let Hit::Face { body, face, t, .. } = h { (body, face, t) } else { unreachable!() });
+                assert_eq!(fast, slow_face(&s, o, d), "{px}");
+                let edge = pick::pick_edge(&s, &cam, px, size, 6.0).map(|h| if let Hit::Edge { body, edge, .. } = h { (body, edge) } else { unreachable!() });
+                assert_eq!(edge, slow_edge(&s, &cam, px, size), "{px}");
+                faces += usize::from(fast.is_some());
+                edges += usize::from(edge.is_some());
+                missed += usize::from(fast.is_none());
+            }
+        }
+    }
+    assert!(faces > 1000 && edges > 50 && missed > 500, "{faces} {edges} {missed}");
+}
+
+/// What is selected or pointed at looks as if the part had that colour: one body, one face of
+/// it, a mesh with so many scattered triangles that they are asked for one by one, and on both
+/// kinds of graphics.
+#[test]
+fn what_is_marked_has_that_colour_and_nothing_else_changes() {
+    // OpenGL does not give the last of 255 steps the same each time, for the same drawing too
+    let apart = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 1)).count();
+    let mut cards = 0;
+    for rs in [card(), card_with(wgpu::Limits::downlevel_webgl2_defaults(), wgpu::Backends::GL)].into_iter().flatten() {
+        cards += 1;
+        // the plate face down: where it hangs over it stays red, in patches
+        let mut under = wavy(400);
+        for t in under[84..].chunks_exact_mut(50) {
+            let (a, b) = t[24..48].split_at_mut(12);
+            a.swap_with_slice(b);
+        }
+        let mut r = Run::new();
+        r.a.show_grid = false;
+        let kind = PrimitiveKind::Cylinder { radius: "20".into(), height: "30".into() };
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["-30", "20", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None });
+        r.a.apply(Command::Attach { name: "wavy.stl".into(), bytes: under });
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ImportMesh { attachment: "wavy.stl".into() }, index: None });
+        assert_eq!(r.shown(), 2);
+        r.frame(vec![]);
+        let screen = Screen::new(rs);
+        r.a.ui_cfg.visual_style = gpu::Style::Shaded.index();
+        r.a.cam.target = DVec3::new(20.0, 40.0, 0.0);
+        r.a.cam.distance = 200.0;
+        r.a.overhang_view = true;
+        r.a.overhang_deg = 45.0;
+        let bodies: Vec<BodyId> = r.a.scene.as_ref().unwrap().bodies.iter().map(|b| b.id).collect();
+        r.a.hover = None;
+        r.a.rebuild_draw();
+        let plain = screen.see(&r.a);
+        for (i, b) in bodies.iter().enumerate() {
+            let rev = r.a.draw.rev;
+            r.a.sel = vec![Sel::Body(*b)];
+            r.a.rebuild_draw();
+            assert_eq!(r.a.draw.rev, rev, "the geometry is left alone");
+            let runs: usize = r.a.top.marked.iter().map(|m| m.runs.len()).sum();
+            assert!(if i == 0 { runs < 10 } else { runs > 1000 }, "{runs}");
+            let marked = screen.see(&r.a);
+            r.a.sel.clear();
+            r.a.doc.body_appearance.insert(*b, SEL);
+            r.a.draw_key = 0;
+            r.a.rebuild_draw();
+            let painted = screen.see(&r.a);
+            r.a.doc.body_appearance.clear();
+            r.a.draw_key = 0;
+            r.a.rebuild_draw();
+            // where a marked triangle and another are equally far away, on an outline they share,
+            // the one drawn first stays, and that may be the other one now
+            let others = apart(&marked, &painted);
+            eprintln!("part {i}: {runs} runs, {others} pixels are others");
+            assert!(others <= 40, "part {i}: {others}");
+            assert!(apart(&marked, &plain) > 10_000);
+            assert_eq!(apart(&screen.see(&r.a), &plain), 0);
+        }
+    }
+    eprintln!("{cards} graphics tried");
 }
