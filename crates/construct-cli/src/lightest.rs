@@ -53,6 +53,9 @@ pub fn tell(r: &construct_generative::Lightest, l: &Light) {
     if r.too_thick > 0 {
         println!("  {} cells are in places thicker than the {} mm asked for", r.too_thick, l.thickest.unwrap_or_default());
     }
+    if r.apart {
+        println!("  it is in {} pieces: something is not joined; more --iterations or a thinner smallest thickness may do", o.pieces);
+    }
     if r.unreached > 0 {
         println!("  {} cells of the regions that stay empty are out of the tool's reach from these sides", r.unreached);
     }

@@ -168,6 +168,9 @@ fn advice(r: &Lightest, ask: &Ask) -> Vec<String> {
         if r.too_thick > 0 {
             out.push("Some places are thicker than allowed.".into());
         }
+        if r.apart {
+            out.push(format!("It is in {} pieces: something is not joined. Let it run longer, or allow thinner.", r.outcome.pieces));
+        }
         if r.unreached > 0 {
             out.push("A region that stays empty is out of the tool's reach from these sides.".into());
         }

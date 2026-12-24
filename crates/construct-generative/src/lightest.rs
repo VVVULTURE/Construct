@@ -56,7 +56,9 @@ pub struct Lightest {
     pub too_thick: usize,
     /// Empty cells no tool gets to: in regions that have to be empty.
     pub unreached: usize,
-    /// Whether every case keeps the safety asked for and no place moves too far.
+    /// It is in more pieces than its room: something that stays, or a place, is not joined.
+    pub apart: bool,
+    /// Whether every case keeps the safety asked for, no place moves too far and it is one piece.
     pub holds: bool,
 }
 
@@ -532,8 +534,9 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
     o.compliance = vec![];
     let too_thick = l.thickest.map_or(0, |t| o.thicker_than(t).len());
     let unreached = l.making.mill.as_ref().map_or(0, |t| unreached(&o.solid, &o.part, o.dims, &t.sides, t.radius / p.cell).len());
-    let holds = too_thick == 0 && unreached == 0 && checked.iter().all(|c| c.safety >= l.safety && c.still.iter().zip(still).all(|(a, s)| *a <= s.most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)));
-    Ok(Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, holds })
+    let apart = o.pieces > pieces(&m.cells.iter().map(|c| *c != Cell::Off).collect::<Vec<_>>(), m.dims).1;
+    let holds = !apart && too_thick == 0 && unreached == 0 && checked.iter().all(|c| c.safety >= l.safety && c.still.iter().zip(still).all(|(a, s)| *a <= s.most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)));
+    Ok(Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, apart, holds })
 }
 
 #[cfg(test)]

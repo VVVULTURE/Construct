@@ -688,11 +688,11 @@ mod tests {
     #[test]
     fn points_are_joined_with_and_without_a_load() {
         let ball = |name: &str, at: DVec3| Place { name: name.into(), spot: Spot::Ball { at, radius: 5.0 } };
-        let j = Join { places: vec![ball("a", DVec3::ZERO), ball("b", v(30.0, 0.0, 0.0)), ball("c", v(15.0, 0.0, 25.0))], cases: vec![pull(&[0], vec![(1, force(0.0, 0.0, -200.0))])], room: Room::Round(2.0), ..tie(2.0) };
-        let (_, r) = run(&j, 35);
+        let j = Join { places: vec![ball("a", DVec3::ZERO), ball("b", v(30.0, 0.0, 0.0)), ball("c", v(15.0, 0.0, 25.0))], cases: vec![pull(&[0], vec![(1, force(0.0, 0.0, -200.0))])], room: Room::Round(2.0), ..tie(2.5) };
+        let (_, r) = run(&j, 60);
         assert!(r.holds, "{:?}", r.checked);
         let two = Join { places: j.places[..2].to_vec(), ..j };
-        assert!(run(&two, 25).1.holds);
+        assert!(run(&two, 40).1.holds);
     }
 
     /// Places that touch are one already: nothing has to be added for the way between them.
@@ -768,5 +768,23 @@ mod tests {
         let off = |p: &[f32; 3]| (p[0] - 8.0).abs().max((p[1] - 8.0).abs());
         assert!(new.positions.iter().all(|p| off(p) >= 3.0), "{:?}", new.positions.iter().map(off).fold(9.0, f32::min));
         assert!(q.new_part(&r.outcome).indices.len() < r.outcome.shape().indices.len());
+    }
+
+    /// Stopped long before anything is joined it does not say that it holds, whatever the stresses.
+    #[test]
+    fn a_shape_in_pieces_does_not_hold() {
+        let ball = |name: &str, at: DVec3| Place { name: name.into(), spot: Spot::Ball { at, radius: 5.0 } };
+        let j = Join { places: vec![ball("a", DVec3::ZERO), ball("b", v(30.0, 0.0, 0.0)), ball("c", v(15.0, 0.0, 25.0))], cases: vec![pull(&[0], vec![(1, force(0.0, 0.0, -200.0))])], room: Room::Round(2.0), ..tie(2.5) };
+        let q = join(&j).unwrap();
+        let mut some = 0;
+        for steps in [1, 5, 10, 20] {
+            let r = lightest(&q.problem, &light(&j, steps), &AtomicBool::new(false), &mut |_| true).unwrap();
+            println!("{steps}: pieces {} apart {} holds {} {:?}", r.outcome.pieces, r.apart, r.holds, r.checked[0].stress);
+            assert_eq!(r.apart, r.outcome.pieces > 1);
+            assert!(!(r.apart && r.holds));
+            some += r.apart as usize;
+        }
+        // with so few steps some are, or this shows nothing
+        assert!(some > 0);
     }
 }
