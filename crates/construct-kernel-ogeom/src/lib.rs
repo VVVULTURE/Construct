@@ -71,6 +71,8 @@ pub struct OgeomSession {
     /// Solids put together from patches side by side, every edge between two that run along it
     /// opposite ways, and more than nothing inside.
     joined: std::collections::HashSet<BodyH>,
+    /// Whether the rounds beside faces of a body can be taken off and put back as they were.
+    put_back: HashMap<(BodyH, Vec<FaceH>), bool>,
 }
 
 /// How many steps a ruled strip is read in along its edge.
@@ -250,6 +252,7 @@ impl OgeomSession {
             notes: Default::default(),
             known: HashMap::new(),
             joined: Default::default(),
+            put_back: HashMap::new(),
         }
     }
 

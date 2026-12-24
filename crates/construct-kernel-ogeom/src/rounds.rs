@@ -181,12 +181,12 @@ impl OgeomSession {
             return Err(KernelError::Invalid(format!("that is as much as the round's radius of {:.4} mm or more: nothing would be left of it", rounds[f].radius)));
         }
         let last = order.values().copied().max().unwrap_or(0);
-        let mut run = |by: f64| -> KResult<Track> {
+        let run = |this: &mut Self, by: f64| -> KResult<Track> {
             let bad = |t: &str| KernelError::Invalid(t.into());
-            let mut t = Track { body, faces: self.faces(body)?.into_iter().map(|f| (f, vec![Parent::Face(f)])).collect() };
+            let mut t = Track { body, faces: this.faces(body)?.into_iter().map(|f| (f, vec![Parent::Face(f)])).collect() };
             for n in (0..=last).rev() {
                 let gone: Vec<FaceH> = order.iter().filter(|o| *o.1 == n).flat_map(|o| t.now(*o.0)).collect();
-                let out = self.remove_faces(t.body, &gone)?;
+                let out = this.remove_faces(t.body, &gone)?;
                 t.step(out, &BTreeMap::new());
             }
             if by != 0.0 && !flat.is_empty() {
@@ -194,11 +194,11 @@ impl OgeomSession {
                 if now.is_empty() {
                     return Err(bad("the face is gone without its rounds"));
                 }
-                let out = self.move_plainly(t.body, &now, by)?;
+                let out = this.move_plainly(t.body, &now, by)?;
                 t.step(out, &BTreeMap::new());
             }
             for n in 0..=last {
-                let map = self.edge_face_map(t.body)?;
+                let map = this.edge_face_map(t.body)?;
                 let mut made: BTreeMap<EdgeH, FaceH> = BTreeMap::new();
                 for f in order.iter().filter(|o| *o.1 == n).map(|o| *o.0).filter(|f| !rounds[f].sides.is_empty()) {
                     let r = &rounds[&f];
@@ -213,7 +213,7 @@ impl OgeomSession {
                                 if a.contains(&x) && b.contains(&y) || a.contains(&y) && b.contains(&x) {
                                     let mut d = f64::INFINITY;
                                     for q in &r.at {
-                                        d = d.min(self.edge_distance(*e, *q)?);
+                                        d = d.min(this.edge_distance(*e, *q)?);
                                     }
                                     if d < near && best.is_none_or(|b| d < b.0) {
                                         best = Some((d, *e));
@@ -233,26 +233,35 @@ impl OgeomSession {
                         return Err(bad("an edge that was rounded is gone"));
                     }
                 }
-                let (s, fs, es) = self.body_faces_edges(t.body)?;
+                let (s, fs, es) = this.body_faces_edges(t.body)?;
                 let mut ask = ogeom::fillet::BlendRequest::new();
                 for (e, f) in &made {
-                    ask = ask.round(vec![self.shape(*e)?.clone()], radius(*f, by));
+                    ask = ask.round(vec![this.shape(*e)?.clone()], radius(*f, by));
                 }
-                let built = ask.build(&mut self.model, &s, T).map_err(err)?;
-                let out = self.finish(built, &fs, &es)?;
+                let built = ask.build(&mut this.model, &s, T).map_err(err)?;
+                let out = this.finish(built, &fs, &es)?;
                 t.step(out, &made);
             }
             Ok(t)
         };
         // (whatever goes wrong here, the rounds are not of the kind that can be put back)
-        let Ok(same) = run(0.0) else { return Ok(None) };
-        let moved = run(by);
-        let size = |b: BodyH| -> KResult<[f64; 2]> { self.mass(b).map(|m| [m.volume, m.area]) };
-        let (was, is) = (size(body)?, size(same.body)?);
-        if (0..2).any(|i| (is[i] / was[i] - 1.0).abs() > 1e-6) || self.faces(body)?.len() != same.faces.len() {
+        let key = (body, picked.to_vec());
+        let known = self.put_back.get(&key).copied();
+        let same = if known.is_none() { run(self, 0.0).ok() } else { None };
+        let good = match (known, same) {
+            (Some(k), _) => k,
+            (_, None) => false,
+            (_, Some(t)) => {
+                let size = |b: BodyH| -> KResult<[f64; 2]> { self.mass(b).map(|m| [m.volume, m.area]) };
+                let (was, is) = (size(body)?, size(t.body)?);
+                (0..2).all(|i| (is[i] / was[i] - 1.0).abs() < 1e-6) && self.faces(body)?.len() == t.faces.len()
+            }
+        };
+        self.put_back.insert(key, good);
+        if !good {
             return Ok(None);
         }
-        let mut t = moved.map_err(|e| KernelError::Invalid(format!("the rounded edges beside it cannot be made again there: {}", match e { KernelError::Invalid(s) => s, e => e.to_string() })))?;
+        let mut t = run(self, by).map_err(|e| KernelError::Invalid(format!("the rounded edges beside it cannot be made again there: {}", match e { KernelError::Invalid(s) => s, e => e.to_string() })))?;
         // a corner is made with its edges and says nothing of where it came from
         for f in off.iter().filter(|f| rounds[f].sides.is_empty()) {
             let mut best: Option<(f64, usize)> = None;
