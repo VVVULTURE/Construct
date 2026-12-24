@@ -84,6 +84,9 @@ impl App {
                 ui.label(RichText::new("Click a body to cover it with a picture.").small().weak());
             }
         });
+        if self.wgpu.as_ref().is_some_and(|w| !crate::gpu::shows_pictures(&w.device)) && !(self.doc.decals.is_empty() && self.doc.body_pictures.is_empty()) {
+            ui.label(RichText::new("The live view cannot show pictures on this computer (OpenGL): they are seen in a render.").small().weak());
+        }
         let wide = f64::from(self.model_extent).max(1.0);
         if let Some(mut p) = now.clone() {
             let size = self.picture_size(&p.picture);

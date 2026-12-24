@@ -199,6 +199,51 @@ fn a_loft_follows_rails() {
     assert!(e.contains("at least three"), "{e}");
 }
 
+/// How far a place is from a body's surface.
+fn off(m: &construct_geom::BodyMesh, q: [f64; 3]) -> f64 {
+    let q = glam::DVec3::from(q);
+    let at = |i: u32| glam::DVec3::from(m.positions[i as usize].map(f64::from));
+    let piece = |a: glam::DVec3, b: glam::DVec3| (a + (b - a) * ((q - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0) - q).length();
+    let one = |t: &[u32]| {
+        let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        let within = [(a, b), (b, c), (c, a)].iter().all(|(s, e)| (*e - *s).cross(q - *s).dot(n) >= 0.0);
+        if within && n != glam::DVec3::ZERO { (q - a).dot(n).abs() } else { piece(a, b).min(piece(b, c)).min(piece(c, a)) }
+    };
+    m.indices.chunks_exact(3).map(one).fold(f64::INFINITY, f64::min)
+}
+
+/// Two rails that mirror each other give a skin that does, without a crease along either.
+#[test]
+fn rails_that_mirror_each_other_make_a_loft_that_does() {
+    let mut p = Part::new();
+    let (a, b) = (p.up(0.0, round(5.0)), p.up(10.0, round(5.0)));
+    let r = 34.0 / 6.0;
+    let half = f64::asin(5.0 / r);
+    let right = p.path(OriginPlane::XZ, |s| { s.add_arc([8.0 - r, 5.0], r, -half, half); });
+    let left = p.path(OriginPlane::XZ, |s| { s.add_arc([r - 8.0, 5.0], r, PI - half, PI + half); });
+    for rails in [vec![right.clone(), left.clone()], vec![left, right.clone()]] {
+        let (_, id) = p.way(vec![a.clone(), b.clone()], LoftWay { rails, ..Default::default() }).unwrap();
+        let m = p.scene().body(id).unwrap().mesh.clone();
+        // half way up each rail stands 3 out; between them its pull goes from all to none as
+        // 1 - 3s² + 2s³ does, so an eighth round, s = 1/4, 27/32 of one and 5/32 of the other are left
+        let k = 5.0 / 2f64.sqrt();
+        let x = k + 3.0 * 22.0 / 32.0;
+        for (x, y) in [(x, k), (x, -k), (-x, k), (-x, -k), (0.0, 5.0), (0.0, -5.0), (8.0, 0.0), (-8.0, 0.0)] {
+            assert!(off(&m, [x, y, 5.0]) < 0.03, "{x} {y}: {}", off(&m, [x, y, 5.0]));
+        }
+        // and midway between the rails they undo each other at every height
+        for z in [1.0, 2.5, 4.0, 6.0, 7.5] {
+            for y in [5.0, -5.0] {
+                assert!(off(&m, [0.0, y, z]) < 0.03, "{y} {z}: {}", off(&m, [0.0, y, z]));
+            }
+        }
+    }
+    // one alone moves all of the profile with it: discs of the same size, further over
+    let (v, _) = p.way(vec![a, b], LoftWay { rails: vec![right], ..Default::default() }).unwrap();
+    assert!((v / (PI * 250.0) - 1.0).abs() < 1e-6, "{v}");
+}
+
 #[test]
 fn a_loft_has_ends_a_centreline_and_goes_round() {
     // a disc moved 6 to the side on the way up: every cut is that disc, however it gets there

@@ -1,0 +1,1014 @@
+//! Lofts that follow guide curves.
+//!
+//! A guided loft is a Gordon surface. The skin across the sections (each
+//! section's control points interpolated across, as an unguided loft
+//! does) is corrected, for each guide, by the guide's departure from that
+//! skin's interpolation of the guide's own crossing points, the
+//! corrections blended along the sections by the functions that
+//! interpolate across the guides. For that, every section is paced so each
+//! guide crosses it at one common parameter and every guide so it crosses
+//! each section at one common parameter, both by a piecewise linear change
+//! of parameter, which leaves every curve where it is.
+//!
+//! The sum is taken in homogeneous coordinates. Each guide is first given
+//! the weight the sections carry where it crosses them, by multiplying it
+//! through with the scalar spline that interpolates the ratio of the
+//! weights (which leaves the guide where it is). At a crossing the guide's
+//! term and the section's are then one homogeneous point, the corrections
+//! vanish on every section, and the skin passes through every section
+//! exactly and along every guide to within the distance by which the guide
+//! misses the sections. Both are measured on the skin.
+
+use ogeom_algo::{Built, History};
+use ogeom_core::{OgeomResult, Tolerances, ogeom_bail};
+use ogeom_geom::Curve3d as _;
+use ogeom_geom::Surface as _;
+use ogeom_geom::{BSplineCurve, BSplineSurface};
+use ogeom_math::bspline::{self, Spline};
+use ogeom_math::{Blend, KnotVector, Point, Weighted};
+use ogeom_topo::{Model, Shape};
+
+use super::{KNOT_SAME, Section, SectionEdge, inverted, read_section, sheet, standard, surface_of};
+
+/// Parameters closer than this to each other, or to an end of the unit
+/// domain, are one parameter.
+const ONE_PARAMETER: f64 = 1e-8;
+
+/// Points per curve at which the skin is measured against its sections
+/// and guides.
+const MEASURED: u32 = 256;
+
+/// A homogeneous spline: a rational curve's control points multiplied
+/// through by their weights.
+type Homogeneous = Spline<Weighted<Point>>;
+
+/// The guided loft through `sections` following `guides`; see
+/// [`make_loft_surface`](super::make_loft_surface).
+pub(super) fn guided_loft(
+    model: &mut Model,
+    sections: &[Shape],
+    closed: bool,
+    guides: &[Shape],
+    ruled: bool,
+    tol: Tolerances,
+) -> OgeomResult<Built> {
+    if ruled {
+        ogeom_bail!(
+            Construction,
+            "a ruled loft surface is straight between its sections and follows no guide curves"
+        );
+    }
+    if closed {
+        ogeom_bail!(
+            Construction,
+            "a closed loft surface does not follow guide curves"
+        );
+    }
+    if sections.len() < 2 {
+        ogeom_bail!(
+            Construction,
+            "a loft surface needs at least 2 sections, given {}",
+            sections.len()
+        );
+    }
+    let mut read: Vec<Section> = Vec::with_capacity(sections.len());
+    for shape in sections {
+        read.push(read_section(model, shape, "loft section", tol)?);
+    }
+    let closed_u = read[0].closed;
+    for (k, s) in read.iter().enumerate() {
+        if s.closed != closed_u {
+            ogeom_bail!(
+                Construction,
+                "loft sections are all closed or all open; section {k} is {} and section 0 \
+                 is not",
+                if s.closed { "closed" } else { "open" }
+            );
+        }
+    }
+    let mut rails: Vec<BSplineCurve> = Vec::with_capacity(guides.len());
+    for shape in guides {
+        rails.push(joined(
+            &read_section(model, shape, "loft guide", tol)?,
+            tol,
+        )?);
+    }
+    let shape = if read.iter().all(|s| s.edges.len() == 1) {
+        one_face(model, read, rails, tol)?
+    } else {
+        walls(model, read, rails, tol)?
+    };
+    let mut history = History::new();
+    for input in sections.iter().chain(guides) {
+        history.generate(input, shape.clone());
+    }
+    Ok(Built { shape, history })
+}
+
+/// The guided sheet through sections of one edge each: one Gordon face.
+fn one_face(
+    model: &mut Model,
+    mut read: Vec<Section>,
+    mut rails: Vec<BSplineCurve>,
+    tol: Tolerances,
+) -> OgeomResult<Shape> {
+    let closed_u = read[0].closed;
+    let near = tol.confusion() * 10.0;
+    let (m, n) = (rails.len(), read.len());
+
+    // Closed sections are cut open where the first guide crosses them.
+    if closed_u {
+        for s in &mut read {
+            let (u, _, off) = crossing(&s.edges[0].curve, &rails[0], tol)?;
+            if off <= near && u > ONE_PARAMETER && u < 1.0 - ONE_PARAMETER {
+                s.edges[0].curve = standard(&s.edges[0].curve.reseamed_at(u, tol)?)?;
+                s.edges[0].edge = None;
+            }
+        }
+    }
+
+    // Where each guide crosses each section: `(u, t)`, the section's
+    // parameter and the guide's.
+    let mut cross = vec![vec![(0.0, 0.0); n]; m];
+    for (j, rail) in rails.iter().enumerate() {
+        for (k, s) in read.iter().enumerate() {
+            let (u, t, off) = crossing(&s.edges[0].curve, rail, tol)?;
+            if off > near {
+                ogeom_bail!(
+                    Construction,
+                    "guide {j} misses section {k} by {off:.3e}; a guide must cross every \
+                     section within {near:.1e}"
+                );
+            }
+            let u = if closed_u && u >= 1.0 - ONE_PARAMETER {
+                0.0
+            } else {
+                at_ends(u)
+            };
+            cross[j][k] = (u, at_ends(t));
+        }
+    }
+    for j in 0..m {
+        along_sections(j, &mut rails[j], &mut cross[j])?;
+        let at_start = cross[j].iter().filter(|c| c.0 == 0.0).count();
+        let at_end = cross[j].iter().filter(|c| c.0 == 1.0).count();
+        if (at_start != 0 && at_start != n) || (at_end != 0 && at_end != n) {
+            ogeom_bail!(
+                Construction,
+                "guide {j} crosses some sections at an end and others inside them"
+            );
+        }
+    }
+    let names: Vec<usize> = (0..m).collect();
+    let order = ordered(&names, &cross)?;
+    let v_at = common_v(&cross);
+    let crossed: Vec<Crossed> = order
+        .iter()
+        .map(|&j| {
+            Ok(Crossed {
+                u: cross[j].iter().map(|c| c.0).collect(),
+                rail: paced_guide(&rails[j], &cross[j], &v_at, tol)?,
+                name: j,
+            })
+        })
+        .collect::<OgeomResult<_>>()?;
+    let mut edges: Vec<SectionEdge> = read.iter().map(|s| s.edges[0].clone()).collect();
+    let surface = gordon(&mut edges, &crossed, &v_at, closed_u, tol)?;
+    for (s, e) in read.iter_mut().zip(edges) {
+        s.edges[0] = e;
+    }
+    sheet(
+        model,
+        &read,
+        &[vec![surface]],
+        &[(0, n - 1)],
+        false,
+        false,
+        tol,
+    )
+}
+
+/// Where a guide crosses a section of several edges.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// Through the corner where edge `.0` starts (on an open section, the
+    /// section's end when it is the edge count).
+    Corner(usize),
+    /// Inside edge `.0`, at its parameter `.1`.
+    Inside(usize, f64),
+}
+
+/// The guided sheet through sections of several edges: one Gordon face
+/// per edge, each following the guides through its two corners and those
+/// that cross it inside. A guide runs through every corner where two
+/// edges meet, so each face's sides along the guides are those guides,
+/// shared with its neighbours.
+#[allow(clippy::too_many_lines, reason = "one construction, spelled out")]
+fn walls(
+    model: &mut Model,
+    mut read: Vec<Section>,
+    mut rails: Vec<BSplineCurve>,
+    tol: Tolerances,
+) -> OgeomResult<Shape> {
+    let closed_u = read[0].closed;
+    let count = read[0].edges.len();
+    if let Some(k) = read.iter().position(|s| s.edges.len() != count) {
+        ogeom_bail!(
+            Construction,
+            "a guided loft surface takes sections of one edge count; section {k} has {} and \
+             section 0 has {count}",
+            read[k].edges.len()
+        );
+    }
+    let near = tol.confusion() * 10.0;
+    let (m, n) = (rails.len(), read.len());
+    let corner = |e: usize| if closed_u { e % count } else { e };
+
+    // Where each guide crosses each section: the edge it crosses, or the
+    // corner it runs through, and the guide's parameter.
+    let mut places = vec![vec![Place::Corner(0); n]; m];
+    let mut cross = vec![vec![(0.0, 0.0); n]; m];
+    for (j, rail) in rails.iter().enumerate() {
+        for (k, s) in read.iter().enumerate() {
+            let mut best = (0, 0.0, 0.0, f64::INFINITY);
+            for (e, edge) in s.edges.iter().enumerate() {
+                let (u, t, off) = crossing(&edge.curve, rail, tol)?;
+                if off < best.3 {
+                    best = (e, u, t, off);
+                }
+            }
+            let (e, u, t, off) = best;
+            if off > near {
+                ogeom_bail!(
+                    Construction,
+                    "guide {j} misses section {k} by {off:.3e}; a guide must cross every \
+                     section within {near:.1e}"
+                );
+            }
+            let u = at_ends(u);
+            places[j][k] = if u == 0.0 {
+                Place::Corner(e)
+            } else if u == 1.0 {
+                Place::Corner(corner(e + 1))
+            } else {
+                Place::Inside(e, u)
+            };
+            cross[j][k] = (u, at_ends(t));
+        }
+    }
+    let mut through: Vec<Option<usize>> = vec![None; if closed_u { count } else { count + 1 }];
+    for j in 0..m {
+        along_sections(j, &mut rails[j], &mut cross[j])?;
+        let first = places[j][0];
+        for (k, &place) in places[j].iter().enumerate().skip(1) {
+            let same = match (first, place) {
+                (Place::Corner(a), Place::Corner(b)) => a == b,
+                (Place::Inside(a, _), Place::Inside(b, _)) => a == b,
+                _ => false,
+            };
+            if !same {
+                ogeom_bail!(
+                    Construction,
+                    "guide {j} crosses section {k} at another corner or edge than section 0"
+                );
+            }
+        }
+        if let Place::Corner(c) = first {
+            if let Some(other) = through[c] {
+                ogeom_bail!(
+                    Construction,
+                    "guides {other} and {j} both run through corner {c} of the sections"
+                );
+            }
+            through[c] = Some(j);
+        }
+    }
+    let inner = if closed_u { 0..count } else { 1..count };
+    for c in inner {
+        if through[c].is_none() {
+            ogeom_bail!(
+                Construction,
+                "a guided loft through sections of {count} edges needs a guide through every \
+                 corner where two edges meet; corner {c} has none"
+            );
+        }
+    }
+
+    let v_at = common_v(&cross);
+    let paced: Vec<BSplineCurve> = rails
+        .iter()
+        .zip(&cross)
+        .map(|(rail, c)| paced_guide(rail, c, &v_at, tol))
+        .collect::<OgeomResult<_>>()?;
+    let mut surfaces = Vec::with_capacity(count);
+    for e in 0..count {
+        // The guides this edge's face follows, with where they cross it.
+        let mut names = Vec::new();
+        let mut on_edge = Vec::new();
+        for (j, place) in places.iter().enumerate() {
+            let u: Vec<f64> = match place[0] {
+                Place::Corner(c) if c == e => vec![0.0; n],
+                Place::Corner(c) if c == corner(e + 1) => vec![1.0; n],
+                Place::Inside(f, _) if f == e => place
+                    .iter()
+                    .map(|p| match p {
+                        Place::Inside(_, u) => *u,
+                        Place::Corner(_) => 0.0,
+                    })
+                    .collect(),
+                _ => continue,
+            };
+            names.push(j);
+            on_edge.push(u.into_iter().map(|u| (u, 0.0)).collect::<Vec<_>>());
+        }
+        let order = ordered(&names, &on_edge)?;
+        let crossed: Vec<Crossed> = order
+            .iter()
+            .map(|&i| Crossed {
+                u: on_edge[i].iter().map(|c| c.0).collect(),
+                rail: paced[names[i]].clone(),
+                name: names[i],
+            })
+            .collect();
+        let mut edges: Vec<SectionEdge> = read.iter().map(|s| s.edges[e].clone()).collect();
+        let surface = gordon(&mut edges, &crossed, &v_at, false, tol)?;
+        for (s, edge) in read.iter_mut().zip(edges) {
+            s.edges[e] = edge;
+        }
+        surfaces.push(vec![surface]);
+    }
+    sheet(model, &read, &surfaces, &[(0, n - 1)], false, false, tol)
+}
+
+/// A guide turned to run from the first section to the last, refused
+/// unless it then crosses the sections in their order. `cross` holds its
+/// crossings, `(section parameter, guide parameter)` per section.
+fn along_sections(j: usize, rail: &mut BSplineCurve, cross: &mut [(f64, f64)]) -> OgeomResult<()> {
+    let n = cross.len();
+    if cross[n - 1].1 < cross[0].1 {
+        *rail = reversed(rail)?;
+        for c in cross.iter_mut() {
+            c.1 = 1.0 - c.1;
+        }
+    }
+    if cross.windows(2).any(|w| w[1].1 <= w[0].1 + ONE_PARAMETER) {
+        ogeom_bail!(
+            Construction,
+            "guide {j} does not cross the sections in their order"
+        );
+    }
+    Ok(())
+}
+
+/// The guides, by index into `cross`, in their order along section 0,
+/// refused unless every section has them in that order, apart. `names`
+/// are the caller's indices of the guides.
+fn ordered(names: &[usize], cross: &[Vec<(f64, f64)>]) -> OgeomResult<Vec<usize>> {
+    let mut order: Vec<usize> = (0..cross.len()).collect();
+    order.sort_by(|&a, &b| cross[a][0].0.total_cmp(&cross[b][0].0));
+    for w in order.windows(2) {
+        let (before, after) = (&cross[w[0]], &cross[w[1]]);
+        if let Some(k) = (0..before.len()).find(|&k| after[k].0 <= before[k].0 + ONE_PARAMETER) {
+            ogeom_bail!(
+                Construction,
+                "guides {} and {} cross section {k} in another order than section 0, or at one \
+                 point",
+                names[w[0]],
+                names[w[1]]
+            );
+        }
+    }
+    Ok(order)
+}
+
+/// Each section's common parameter across the sections: its mean along
+/// the guides, each guide's run between the first section and the last
+/// taken as the unit.
+fn common_v(cross: &[Vec<(f64, f64)>]) -> Vec<f64> {
+    let n = cross[0].len();
+    #[allow(clippy::cast_precision_loss)]
+    let guides_count = cross.len() as f64;
+    let mut v_at: Vec<f64> = (0..n)
+        .map(|k| {
+            cross
+                .iter()
+                .map(|c| (c[k].1 - c[0].1) / (c[n - 1].1 - c[0].1))
+                .sum::<f64>()
+                / guides_count
+        })
+        .collect();
+    v_at[0] = 0.0;
+    v_at[n - 1] = 1.0;
+    v_at
+}
+
+/// A guide paced so it crosses section `k` at `v_at[k]`, trimmed to the
+/// run between the first section and the last.
+fn paced_guide(
+    rail: &BSplineCurve,
+    cross: &[(f64, f64)],
+    v_at: &[f64],
+    tol: Tolerances,
+) -> OgeomResult<BSplineCurve> {
+    let pairs: Vec<(f64, f64)> = cross.iter().zip(v_at).map(|(c, v)| (c.1, *v)).collect();
+    repaced(rail, &pairs, tol)
+}
+
+/// A guide as a Gordon patch reads it: the section parameter where it
+/// crosses each section, its curve paced to cross section `k` at the
+/// common `v_at[k]`, and its index among the caller's guides.
+struct Crossed {
+    u: Vec<f64>,
+    rail: BSplineCurve,
+    name: usize,
+}
+
+/// The Gordon patch through `edges`, one per section, following `guides`
+/// in their order along the edges, the sections at `v_at` across. Each
+/// edge is paced in place so every guide crosses it at one common
+/// parameter. With `closed_u` the edges close on themselves and the first
+/// guide stands at both ends. The patch is measured against every edge
+/// and every guide.
+#[allow(clippy::too_many_lines, reason = "one construction, spelled out")]
+fn gordon(
+    edges: &mut [SectionEdge],
+    guides: &[Crossed],
+    v_at: &[f64],
+    closed_u: bool,
+    tol: Tolerances,
+) -> OgeomResult<BSplineSurface> {
+    let n = edges.len();
+    // The common parameters along the sections: each guide's mean.
+    #[allow(clippy::cast_precision_loss)]
+    let sections_count = n as f64;
+    let mut u_at: Vec<f64> = guides
+        .iter()
+        .map(|g| {
+            let c0 = g.u[0];
+            if c0 == 0.0 || c0 == 1.0 {
+                c0
+            } else {
+                g.u.iter().sum::<f64>() / sections_count
+            }
+        })
+        .collect();
+
+    // Sections paced so guide `i` crosses each at `u_at[i]`.
+    for (k, edge) in edges.iter_mut().enumerate() {
+        let mut pairs = vec![(0.0, 0.0)];
+        for (g, &at) in guides.iter().zip(&u_at) {
+            let u = g.u[k];
+            if u > 0.0 && u < 1.0 {
+                pairs.push((u, at));
+            }
+        }
+        pairs.push((1.0, 1.0));
+        if pairs.iter().any(|(a, b)| (a - b).abs() > KNOT_SAME) {
+            edge.curve = repaced(&edge.curve, &pairs, tol)?;
+            edge.paced = false;
+        }
+    }
+    let mut paced_rails: Vec<BSplineCurve> = guides.iter().map(|g| g.rail.clone()).collect();
+    let mut names: Vec<usize> = guides.iter().map(|g| g.name).collect();
+    // Through closed sections the seam's guide stands at both ends.
+    if closed_u {
+        u_at.push(1.0);
+        paced_rails.push(paced_rails[0].clone());
+        names.push(names[0]);
+    }
+
+    let (u_knots, u_cardinals) = if closed_u {
+        round_cardinals(&u_at, tol)?
+    } else {
+        cardinals(&u_at, tol)?
+    };
+    let (v_knots, v_cardinals) = cardinals(v_at, tol)?;
+    let curves: Vec<Homogeneous> = edges
+        .iter()
+        .map(|e| (e.curve.knots().clone(), e.curve.control_points().to_vec()))
+        .collect();
+
+    // Each guide weighted as the sections are where it crosses them, and
+    // its homogeneous points at the crossings.
+    let mut weighted: Vec<Homogeneous> = Vec::with_capacity(paced_rails.len());
+    let mut corners: Vec<Vec<Weighted<Point>>> = Vec::with_capacity(paced_rails.len());
+    for (rail, &u) in paced_rails.iter().zip(&u_at) {
+        let own: Homogeneous = (rail.knots().clone(), rail.control_points().to_vec());
+        let mut ratios = Vec::with_capacity(n);
+        let mut at = Vec::with_capacity(n);
+        for (curve, &v) in curves.iter().zip(v_at) {
+            let on_section = bspline::evaluate(&curve.0, &curve.1, u, tol)?;
+            let on_guide = bspline::evaluate(&own.0, &own.1, v, tol)?;
+            let ratio = on_section.weight / on_guide.weight;
+            ratios.push(ratio);
+            at.push(on_guide.scale(ratio));
+        }
+        let first = ratios[0];
+        let guide = if ratios
+            .iter()
+            .all(|r| (r - first).abs() <= 1e-12 * first.abs())
+        {
+            (own.0, own.1.iter().map(|p| p.scale(first)).collect())
+        } else {
+            let width = v_cardinals[0].len();
+            let scale: Vec<f64> = (0..width)
+                .map(|l| v_cardinals.iter().zip(&ratios).map(|(c, r)| c[l] * r).sum())
+                .collect();
+            product(&(v_knots.clone(), scale), &own, tol)?
+        };
+        weighted.push(guide);
+        corners.push(at);
+    }
+
+    // Everything in one space along the sections and one across them.
+    let along: Vec<&KnotVector> = curves
+        .iter()
+        .map(|c| &c.0)
+        .chain(core::iter::once(&u_knots))
+        .collect();
+    let (u_degree, u_inner) = common_space(&along);
+    // Homogeneous points are divided by the weight the sections have there:
+    // each blend carries that weight, or a guide would pull harder where
+    // it is low, with a crease wherever it has one.
+    let (w_degree, w_inner) = common_space(&curves.iter().map(|c| &c.0).collect::<Vec<_>>());
+    let mut weight: Spline<f64> = (KnotVector::new(space_knots(w_degree, &w_inner), w_degree)?, vec![]);
+    for curve in &curves {
+        let own = into_space(curve, w_degree, &w_inner, tol)?.1;
+        weight.1.resize(own.len(), 0.0);
+        for (w, p) in weight.1.iter_mut().zip(own) {
+            *w += p.weight / sections_count;
+        }
+    }
+    let even = weight.1.iter().all(|w| (w - weight.1[0]).abs() <= 1e-12 * weight.1[0].abs());
+    let mut blends: Vec<Spline<f64>> = Vec::with_capacity(u_cardinals.len());
+    for (f, &u) in u_cardinals.iter().zip(&u_at) {
+        let f = (u_knots.clone(), f.clone());
+        blends.push(if even {
+            f
+        } else {
+            let here = bspline::evaluate(&weight.0, &weight.1, u, tol)?;
+            product(&(f.0, f.1.iter().map(|v| v / here).collect()), &weight, tol)?
+        });
+    }
+    let (u_degree, u_inner) = if even {
+        (u_degree, u_inner)
+    } else {
+        let all: Vec<&KnotVector> = along.iter().copied().chain(blends.iter().map(|b| &b.0)).collect();
+        common_space(&all)
+    };
+    let across: Vec<&KnotVector> = weighted
+        .iter()
+        .map(|g| &g.0)
+        .chain(core::iter::once(&v_knots))
+        .collect();
+    let (v_degree, v_inner) = common_space(&across);
+    let mut c = Vec::with_capacity(n);
+    for curve in &curves {
+        c.push(into_space(curve, u_degree, &u_inner, tol)?);
+    }
+    let mut mu = Vec::with_capacity(u_cardinals.len());
+    for f in &blends {
+        mu.push(into_space(f, u_degree, &u_inner, tol)?.1);
+    }
+    let mut lv = Vec::with_capacity(n);
+    for f in &v_cardinals {
+        lv.push(into_space(&(v_knots.clone(), f.clone()), v_degree, &v_inner, tol)?.1);
+    }
+    let mut g = Vec::with_capacity(weighted.len());
+    for guide in &weighted {
+        g.push(into_space(guide, v_degree, &v_inner, tol)?.1);
+    }
+    let (net_u, net_v) = (c[0].1.len(), lv[0].len());
+    // Each guide's departure from the skin's interpolation of its corners.
+    let departures: Vec<Vec<Weighted<Point>>> = g
+        .iter()
+        .zip(&corners)
+        .map(|(guide, at)| {
+            (0..net_v)
+                .map(|l| {
+                    let across = at
+                        .iter()
+                        .zip(&lv)
+                        .fold(Weighted::<Point>::zero(), |acc, (p, f)| {
+                            acc.add(p.scale(f[l]))
+                        });
+                    guide[l].sub(across)
+                })
+                .collect()
+        })
+        .collect();
+    let rows: Vec<Vec<Weighted<Point>>> = (0..net_v)
+        .map(|l| {
+            (0..net_u)
+                .map(|i| {
+                    let skin = c
+                        .iter()
+                        .zip(&lv)
+                        .fold(Weighted::<Point>::zero(), |acc, (s, f)| {
+                            acc.add(s.1[i].scale(f[l]))
+                        });
+                    departures
+                        .iter()
+                        .zip(&mu)
+                        .fold(skin, |acc, (d, f)| acc.add(d[l].scale(f[i])))
+                })
+                .collect()
+        })
+        .collect();
+    let v_space = KnotVector::new(space_knots(v_degree, &v_inner), v_degree)?;
+    let surface = surface_of(&c[0].0, v_space, &rows, tol)?;
+
+    // Measured: every section on its row, every guide on its column.
+    let target = tol.confusion() * 10.0;
+    for (k, (e, &v)) in edges.iter().zip(v_at).enumerate() {
+        let worst = strays(|f| {
+            Ok(surface
+                .point_at(f, v, tol)?
+                .distance(e.curve.point_at(f, tol)?))
+        })?;
+        if worst > target {
+            ogeom_bail!(
+                NotDone,
+                "the guided skin strays {worst:.3e} from section {k}"
+            );
+        }
+    }
+    for ((rail, &u), &j) in paced_rails.iter().zip(&u_at).zip(&names) {
+        let worst = strays(|f| {
+            Ok(surface
+                .point_at(u, f, tol)?
+                .distance(rail.point_at(f, tol)?))
+        })?;
+        if worst > target {
+            ogeom_bail!(
+                NotDone,
+                "the guided skin strays {worst:.3e} from guide {j}, farther than {target:.1e}"
+            );
+        }
+    }
+    Ok(surface)
+}
+
+/// A parameter on the unit domain, an end where it is within
+/// [`ONE_PARAMETER`] of one.
+fn at_ends(t: f64) -> f64 {
+    if t <= ONE_PARAMETER {
+        0.0
+    } else if t >= 1.0 - ONE_PARAMETER {
+        1.0
+    } else {
+        t
+    }
+}
+
+/// The largest of `distance` at [`MEASURED`] steps over the unit domain.
+fn strays(distance: impl Fn(f64) -> OgeomResult<f64>) -> OgeomResult<f64> {
+    let mut worst: f64 = 0.0;
+    for i in 0..=MEASURED {
+        worst = worst.max(distance(f64::from(i) / f64::from(MEASURED))?);
+    }
+    Ok(worst)
+}
+
+/// A section's edges as one curve over `[0, 1]`, each edge raised to the
+/// highest degree among them and its weights scaled to meet the one
+/// before, joined end to end.
+fn joined(section: &Section, tol: Tolerances) -> OgeomResult<BSplineCurve> {
+    if section.edges.len() == 1 {
+        return Ok(section.edges[0].curve.clone());
+    }
+    let degree = section
+        .edges
+        .iter()
+        .map(|e| e.curve.degree())
+        .max()
+        .unwrap_or(1);
+    let mut out: Option<Homogeneous> = None;
+    for (i, e) in section.edges.iter().enumerate() {
+        let mut c = e.curve.clone();
+        while c.degree() < degree {
+            c = c.elevated(tol)?;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let knots = c.knots().reparameterized(i as f64, (i + 1) as f64)?;
+        let mut control = c.control_points().to_vec();
+        if let Some((_, before)) = &out {
+            let k = before[before.len() - 1].weight / control[0].weight;
+            control = control.iter().map(|p| p.scale(k)).collect();
+        }
+        let piece = (knots, control);
+        out = Some(match out {
+            None => piece,
+            Some(before) => bspline::join(&before, &piece)?,
+        });
+    }
+    let Some((knots, control)) = out else {
+        ogeom_bail!(Construction, "a loft guide has no edges");
+    };
+    standard(&BSplineCurve::rational(knots, control)?)
+}
+
+/// The same curve run the other way over `[0, 1]`.
+fn reversed(curve: &BSplineCurve) -> OgeomResult<BSplineCurve> {
+    let (knots, control) = bspline::reverse(curve.knots(), curve.control_points());
+    BSplineCurve::rational(knots, control)
+}
+
+/// Where a guide crosses a section, or comes nearest to it: the section's
+/// parameter, the guide's, and the distance between the two points. Seeded
+/// from the nearest pair of samples and polished by Gauss-Newton on the
+/// difference of the two points, each parameter held to its domain.
+fn crossing(
+    section: &BSplineCurve,
+    guide: &BSplineCurve,
+    tol: Tolerances,
+) -> OgeomResult<(f64, f64, f64)> {
+    const ALONG_SECTION: u32 = 64;
+    const ALONG_GUIDE: u32 = 256;
+    let sample = |c: &BSplineCurve, count: u32| -> OgeomResult<Vec<(f64, Point)>> {
+        (0..=count)
+            .map(|i| {
+                let f = f64::from(i) / f64::from(count);
+                Ok((f, c.point_at(f, tol)?))
+            })
+            .collect()
+    };
+    let on_section = sample(section, ALONG_SECTION)?;
+    let on_guide = sample(guide, ALONG_GUIDE)?;
+    let mut seed = (0.0, 0.0, f64::INFINITY);
+    for &(a, p) in &on_section {
+        for &(b, q) in &on_guide {
+            let d = p.distance(q);
+            if d < seed.2 {
+                seed = (a, b, d);
+            }
+        }
+    }
+    let (mut u, mut t) = (seed.0, seed.1);
+    for _ in 0..64 {
+        let r = section.point_at(u, tol)? - guide.point_at(t, tol)?;
+        let (da, db) = (section.d1_at(u, tol)?, guide.d1_at(t, tol)?);
+        let (aa, ab, bb) = (da.dot(da), da.dot(db), db.dot(db));
+        let (ra, rb) = (r.dot(da), r.dot(db));
+        let det = aa * bb - ab * ab;
+        if det.is_nan() || det <= 1e-24 * aa * bb {
+            break;
+        }
+        let du = (ab * rb - ra * bb) / det;
+        let dt = (aa * rb - ab * ra) / det;
+        let (nu, nt) = ((u + du).clamp(0.0, 1.0), (t + dt).clamp(0.0, 1.0));
+        let moved = (nu - u).abs() + (nt - t).abs();
+        (u, t) = (nu, nt);
+        if moved <= 1e-16 {
+            break;
+        }
+    }
+    let off = section.point_at(u, tol)?.distance(guide.point_at(t, tol)?);
+    Ok(if off <= seed.2 { (u, t, off) } else { seed })
+}
+
+/// The same curve with its parameter changed piecewise linearly: each
+/// `pairs[i].0` (increasing over the curve's domain) carried onto
+/// `pairs[i].1` (increasing), the curve outside the first and last
+/// dropped. Each piece is the curve's own with its knots rescaled: the
+/// same point set, run at another pace.
+fn repaced(
+    curve: &BSplineCurve,
+    pairs: &[(f64, f64)],
+    tol: Tolerances,
+) -> OgeomResult<BSplineCurve> {
+    let mut out: Option<Homogeneous> = None;
+    for w in pairs.windows(2) {
+        let ((a, c), (b, d)) = (w[0], w[1]);
+        let piece = curve.segment((a, b), tol)?;
+        let piece = (
+            piece.knots().reparameterized(c, d)?,
+            piece.control_points().to_vec(),
+        );
+        out = Some(match out {
+            None => piece,
+            Some(before) => bspline::join(&before, &piece)?,
+        });
+    }
+    let Some((knots, control)) = out else {
+        ogeom_bail!(Construction, "a curve paced over no pieces");
+    };
+    BSplineCurve::rational(knots, control)
+}
+
+/// The functions over `[0, 1]` that interpolate at `params`: function `i`
+/// is one at `params[i]` and zero at every other. They share one clamped
+/// space, of degree `params.len() - 1` up to three, its interior knots the
+/// averages of the parameters; one parameter gives the constant one.
+/// Returns the space's knots and each function's coefficients in it.
+fn cardinals(params: &[f64], tol: Tolerances) -> OgeomResult<(KnotVector, Vec<Vec<f64>>)> {
+    let n = params.len();
+    if n == 1 {
+        return Ok((
+            KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1)?,
+            vec![vec![1.0, 1.0]],
+        ));
+    }
+    let degree = (n - 1).min(3);
+    let mut knots = vec![0.0; degree + 1];
+    #[allow(clippy::cast_precision_loss)]
+    for j in 1..n - degree {
+        knots.push(params[j..j + degree].iter().sum::<f64>() / degree as f64);
+    }
+    knots.extend(core::iter::repeat_n(1.0, degree + 1));
+    let knots = KnotVector::new(knots, degree)?;
+    let mut matrix = vec![vec![0.0; n]; n];
+    for (row, &x) in matrix.iter_mut().zip(params) {
+        let span = knots.span(x, tol)?;
+        for (b, j) in knots.basis(span, x).iter().zip(span - degree..=span) {
+            row[j] = *b;
+        }
+    }
+    let inverse = inverted(matrix)?;
+    let functions = (0..n)
+        .map(|j| inverse.iter().map(|row| row[j]).collect())
+        .collect();
+    Ok((knots, functions))
+}
+
+/// [`cardinals`] for sections that close on themselves: `params` runs from
+/// zero to one, both of which are the first guide's. The functions go on
+/// across the seam as smoothly as elsewhere (cubic, two derivatives
+/// continuous), so the skin has no crease along the first guide. The first
+/// function is one at both ends, and the last, the same guide again, is
+/// zero.
+fn round_cardinals(params: &[f64], tol: Tolerances) -> OgeomResult<(KnotVector, Vec<Vec<f64>>)> {
+    let n = params.len() - 1;
+    let mut knots = vec![0.0; 4];
+    knots.extend(&params[1..n]);
+    knots.extend([1.0; 4]);
+    let knots = KnotVector::new(knots, 3)?;
+    let size = n + 3;
+    let mut matrix = vec![vec![0.0; size]; size];
+    for (row, &x) in matrix.iter_mut().zip(params) {
+        let span = knots.span(x, tol)?;
+        for (b, j) in knots.basis(span, x).iter().zip(span - 3..=span) {
+            row[j] = *b;
+        }
+    }
+    // The first and second derivatives at the end less those at the start,
+    // from the knots nearest each.
+    let (a, b) = (params[1], *params.get(2).unwrap_or(&1.0));
+    let (y, z) = (1.0 - params[n - 1], 1.0 - if n > 1 { params[n - 2] } else { 0.0 });
+    for (j, d) in [(0, 1.0 / a), (1, -1.0 / a), (size - 1, 1.0 / y), (size - 2, -1.0 / y)] {
+        matrix[n + 1][j] += d;
+    }
+    let second = [
+        (0, -1.0 / (a * a)),
+        (1, 1.0 / (a * b) + 1.0 / (a * a)),
+        (2, -1.0 / (a * b)),
+        (size - 1, 1.0 / (y * y)),
+        (size - 2, -1.0 / (y * z) - 1.0 / (y * y)),
+        (size - 3, 1.0 / (y * z)),
+    ];
+    for (j, d) in second {
+        matrix[n + 2][j] += d;
+    }
+    let inverse = inverted(matrix)?;
+    let functions = (0..=n)
+        .map(|j| {
+            inverse
+                .iter()
+                .map(|row| match j {
+                    0 => row[0] + row[n],
+                    _ if j == n => 0.0,
+                    _ => row[j],
+                })
+                .collect()
+        })
+        .collect();
+    Ok((knots, functions))
+}
+
+/// Interior knots of a vector over `[0, 1]`, with their multiplicities.
+fn interior(knots: &KnotVector) -> Vec<(f64, usize)> {
+    knots
+        .distinct()
+        .into_iter()
+        .filter(|(v, _)| *v > KNOT_SAME && *v < 1.0 - KNOT_SAME)
+        .collect()
+}
+
+/// The least space over `[0, 1]` holding splines of every one of `spaces`:
+/// the highest degree, and each interior knot at the highest multiplicity
+/// it reaches once each space is raised to that degree.
+fn common_space(spaces: &[&KnotVector]) -> (usize, Vec<(f64, usize)>) {
+    let degree = spaces.iter().map(|k| k.degree()).max().unwrap_or(1);
+    let mut union: Vec<(f64, usize)> = Vec::new();
+    for space in spaces {
+        let raise = degree - space.degree();
+        for (value, mult) in interior(space) {
+            match union
+                .iter_mut()
+                .find(|(v, _)| (*v - value).abs() <= KNOT_SAME)
+            {
+                Some(entry) => entry.1 = entry.1.max(mult + raise),
+                None => union.push((value, mult + raise)),
+            }
+        }
+    }
+    union.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (degree, union)
+}
+
+/// The clamped knots over `[0, 1]` of a space of `degree` with `inner`
+/// knots.
+fn space_knots(degree: usize, inner: &[(f64, usize)]) -> Vec<f64> {
+    let mut knots = vec![0.0; degree + 1];
+    for &(value, mult) in inner {
+        knots.extend(core::iter::repeat_n(value, mult));
+    }
+    knots.extend(core::iter::repeat_n(1.0, degree + 1));
+    knots
+}
+
+/// A spline over `[0, 1]` restated in a larger space, unchanged: raised to
+/// its degree and refined to its knots.
+fn into_space<P: Blend>(
+    spline: &Spline<P>,
+    degree: usize,
+    inner: &[(f64, usize)],
+    tol: Tolerances,
+) -> OgeomResult<Spline<P>> {
+    let (mut knots, mut control) = spline.clone();
+    while knots.degree() < degree {
+        (knots, control) = bspline::elevate_degree(&knots, &control, tol)?;
+    }
+    for &(value, mult) in inner {
+        let (at, have) = interior(&knots)
+            .into_iter()
+            .find(|(v, _)| (*v - value).abs() <= KNOT_SAME)
+            .unwrap_or((value, 0));
+        if have < mult {
+            (knots, control) = bspline::insert_knot(&knots, &control, at, mult - have, tol)?;
+        }
+    }
+    let target = space_knots(degree, inner);
+    let same = target.len() == knots.knots().len()
+        && target
+            .iter()
+            .zip(knots.knots())
+            .all(|(a, b)| (a - b).abs() <= KNOT_SAME * 10.0);
+    if !same {
+        ogeom_bail!(
+            Construction,
+            "the guided loft's curves could not be brought to one knot vector"
+        );
+    }
+    Ok((KnotVector::new(target, degree)?, control))
+}
+
+/// The product of a scalar spline and another one over `[0, 1]`: of
+/// the summed degree, each knot as smooth as the rougher factor is there,
+/// found by interpolating the product at the space's Greville abscissae,
+/// where it is exact.
+fn product<P: Blend>(scale: &Spline<f64>, curve: &Spline<P>, tol: Tolerances) -> OgeomResult<Spline<P>> {
+    let (ds, dc) = (scale.0.degree(), curve.0.degree());
+    let degree = ds + dc;
+    let mut inner: Vec<(f64, usize)> = Vec::new();
+    for (space, own) in [(&scale.0, ds), (&curve.0, dc)] {
+        for (value, mult) in interior(space) {
+            let smooth = own - mult;
+            match inner
+                .iter_mut()
+                .find(|(v, _)| (*v - value).abs() <= KNOT_SAME)
+            {
+                Some(entry) => entry.1 = entry.1.max(degree - smooth),
+                None => inner.push((value, degree - smooth)),
+            }
+        }
+    }
+    inner.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let knots = KnotVector::new(space_knots(degree, &inner), degree)?;
+    let flat = knots.knots();
+    let count = flat.len() - degree - 1;
+    let mut matrix = vec![vec![0.0; count]; count];
+    let mut values = Vec::with_capacity(count);
+    for (i, row) in matrix.iter_mut().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let x = flat[i + 1..=i + degree].iter().sum::<f64>() / degree as f64;
+        let span = knots.span(x, tol)?;
+        for (b, j) in knots.basis(span, x).iter().zip(span - degree..=span) {
+            row[j] = *b;
+        }
+        let s = bspline::evaluate(&scale.0, &scale.1, x, tol)?;
+        values.push(bspline::evaluate(&curve.0, &curve.1, x, tol)?.scale(s));
+    }
+    let inverse = inverted(matrix)?;
+    let control = inverse
+        .iter()
+        .map(|line| {
+            line.iter()
+                .zip(&values)
+                .fold(P::zero(), |acc, (a, p)| {
+                    acc.add(p.scale(*a))
+                })
+        })
+        .collect();
+    Ok((knots, control))
+}

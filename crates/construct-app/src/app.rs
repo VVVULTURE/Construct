@@ -4791,8 +4791,11 @@ impl App {
         };
         let limit = (self.overhang_deg as f64).to_radians().sin();
         if let Some(s) = &self.scene {
-            let most = self.wgpu.as_ref().map_or(usize::MAX, |w| w.device.limits().max_storage_buffer_binding_size as usize);
-            self.pictured.update(&self.doc, s, self.scene_rev, most);
+            // where the graphics device cannot show pictures, those faces are drawn as the others
+            if self.wgpu.as_ref().is_none_or(|w| crate::gpu::shows_pictures(&w.device)) {
+                let most = self.wgpu.as_ref().map_or(usize::MAX, |w| w.device.limits().max_storage_buffer_binding_size as usize);
+                self.pictured.update(&self.doc, s, self.scene_rev, most);
+            }
             (dd.rows, dd.pixels) = (self.pictured.rows.clone(), self.pictured.pixels.clone());
             let bed = s
                 .bodies

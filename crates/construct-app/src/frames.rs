@@ -17,9 +17,13 @@ fn at_once<T>(f: impl Future<Output = T>) -> T {
 
 /// A graphics card as the window has it, or none.
 pub(super) fn card() -> Option<egui_wgpu::RenderState> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    card_with(wgpu::Limits::default(), wgpu::Backends::PRIMARY)
+}
+
+fn card_with(required_limits: wgpu::Limits, backends: wgpu::Backends) -> Option<egui_wgpu::RenderState> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
     let adapter = at_once(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).ok()?;
-    let (device, queue) = at_once(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+    let (device, queue) = at_once(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, ..Default::default() })).ok()?;
     let target_format = wgpu::TextureFormat::Bgra8Unorm;
     let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions { msaa_samples: gpu::MSAA, depth_stencil_format: Some(gpu::DEPTH), ..Default::default() });
     let rs = egui_wgpu::RenderState { adapter, available_adapters: vec![], instance, device, queue, target_format, renderer: Arc::new(egui::mutex::RwLock::new(renderer)) };
@@ -172,6 +176,47 @@ fn the_view_shows_pictures_where_they_are() {
     for (x, y) in [(5.6, 6.4), (2.5, 9.0), (7.5, 9.0)] {
         assert_eq!(again(x, y), bare(x, y));
     }
+}
+
+/// A device as egui-wgpu asks the OpenGL backend for one, without storage buffers: the view
+/// starts, and a body with a picture is drawn, plain.
+#[test]
+fn a_device_without_storage_buffers_shows_bodies_plain() {
+    let limits = wgpu::Limits { max_texture_dimension_2d: 8192, ..wgpu::Limits::downlevel_webgl2_defaults() };
+    assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
+    // such a device of the card's own backend, and OpenGL itself where there is one
+    for backends in [wgpu::Backends::PRIMARY, wgpu::Backends::GL] {
+        match card_with(limits.clone(), backends).filter(|rs| construct_render::gpu::can_trace(&rs.adapter)) {
+            Some(rs) => bodies_plain(rs),
+            None => eprintln!("{backends:?}: no graphics card: not tested"),
+        }
+    }
+}
+
+fn bodies_plain(rs: egui_wgpu::RenderState) {
+    use construct_model::decal::BodyPicture;
+    eprintln!("on {:?}", rs.adapter.get_info().backend);
+    let mut r = Run::new();
+    let id = r.a.apply(Command::AddFeature { name: None, kind: super::logic::sized("10"), index: None }).unwrap().feature.unwrap();
+    r.a.wgpu = Some(rs.clone());
+    let screen = Screen::new(rs);
+    r.shown();
+    r.a.rebuild_draw();
+    r.a.cam.target = DVec3::splat(5.0);
+    r.a.cam.distance = 40.0;
+    let bare = screen.see(&r.a);
+    // the box is there: its middle is not as the corner of the picture is
+    assert_ne!(bare[(450 * SIZE[0] + 700) as usize], bare[0]);
+    let mut png = vec![];
+    let mut e = png::Encoder::new(&mut png, 1, 1);
+    e.set_color(png::ColorType::Rgba);
+    e.write_header().unwrap().write_image_data(&[255, 0, 0, 255]).unwrap();
+    r.a.apply(Command::Attach { name: "picture-red.png".into(), bytes: png });
+    r.a.apply(Command::SetBodyPicture { body: BodyId(id, 0), picture: Some(BodyPicture { picture: "picture-red.png".into(), width: 10.0, angle: 0.0 }) }).unwrap();
+    r.shown();
+    r.a.rebuild_draw();
+    assert!(r.a.draw.pictured.is_empty() && !r.a.draw.tris.is_empty());
+    assert!(screen.see(&r.a) == bare);
 }
 
 /// A wavy plate of `n` × `n` squares, two triangles each, as a binary STL.

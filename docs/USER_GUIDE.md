@@ -112,6 +112,13 @@ them:
 **From a sketch:** Extrude, Revolve (about an axis), Sweep (along a path), Loft (through several
 profiles; click them one after another), Rib (a wall from an open chain of lines), Web (each separate open line becomes a wall).
 
+**Loft** goes through its profiles freely, or as you say in its dialog: Rails are curves its skin follows
+(press Rails, then click curves in the view; each has to cross the outline of every profile, and profiles
+with corners need one through every corner). Centreline is a path the profiles are carried along. Start
+and End can leave their profile square to it, and Close goes from the last profile back to the first.
+**Sweep** can twist on its way, end larger or smaller, stop part of the way, keep its direction, or turn
+with a Guide beside the path. A curve is clicked together with all that is joined to it end to end.
+
 **Holes:** pick a flat face and Hole, in either order. Centres says where they go: at the points of a
 sketch, so far from two straight edges (click them, then type the distances), or over points: construction
 points, corners, points of sketches, and round edges for a hole in the same middle. With the edges or

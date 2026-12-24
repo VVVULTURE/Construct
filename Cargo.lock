@@ -2762,8 +2762,6 @@ dependencies = [
 [[package]]
 name = "ogeom-offset"
 version = "0.24.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "482ee28fe2732cd31213feaf434865969a0999f6c334a7f57fce321e5d69a55b"
 dependencies = [
  "ogeom-algo",
  "ogeom-bool",

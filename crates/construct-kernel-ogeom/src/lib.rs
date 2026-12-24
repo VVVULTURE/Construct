@@ -1313,6 +1313,67 @@ impl OgeomSession {
     }
 }
 
+/// The same curve as a cubic without weights, to a billionth or so of its size: a rail's weights
+/// would push a loft's skin about away from the rail.
+fn unweighted(s: &PSeg) -> PSeg {
+    // places and speeds at even steps, as a cubic from each to the next
+    let through = |at: &dyn Fn(usize) -> (DVec2, DVec2), n: usize, tag: u32| {
+        let mut ctrl = vec![at(0).0];
+        let mut knots = vec![0.0; 4];
+        for k in 0..n {
+            let ((p, u), (q, v)) = (at(k), at(k + 1));
+            ctrl.extend([p + u / 3.0, q - v / 3.0]);
+            if k + 1 < n {
+                knots.extend([(k + 1) as f64 / n as f64; 2]);
+            }
+        }
+        ctrl.push(at(n).0);
+        knots.extend([1.0; 4]);
+        PSeg::Spline { degree: 3, knots, weights: vec![1.0; ctrl.len()], ctrl, tag }
+    };
+    match s {
+        PSeg::Arc { c, r, a0, a1, tag } => {
+            // the handles that put the middle of each piece on the arc too
+            let n = ((a1 - a0).abs() / 0.1).ceil().max(1.0) as usize;
+            let step = (a1 - a0) / n as f64;
+            let speed = 4.0 * (step / 4.0).tan();
+            through(&|k| { let (sin, cos) = (a0 + step * k as f64).sin_cos(); (*c + DVec2::new(cos, sin) * *r, DVec2::new(-sin, cos) * *r * speed) }, n, *tag)
+        }
+        PSeg::Spline { degree, knots, ctrl, weights, tag } if weights.iter().any(|w| (w - weights[0]).abs() > 1e-12 * weights[0].abs()) => {
+            let (lo, hi) = (knots[*degree], knots[knots.len() - 1 - degree]);
+            let spans = knots.windows(2).filter(|w| w[1] > w[0]).count();
+            let n = 32 * spans;
+            // de Boor's points one level before the last give the place and the speed, coming from
+            // the one side or the other
+            let side = |k: usize, before: bool| {
+                let t = if k == n { hi } else { lo + (hi - lo) * k as f64 / n as f64 };
+                let span = (*degree..ctrl.len()).rev().find(|i| knots[*i] < knots[*i + 1] && if before { knots[*i] < t - 1e-9 * (hi - lo) } else { knots[*i] <= t + 1e-9 * (hi - lo) }).unwrap_or(*degree);
+                let mut d: Vec<DVec3> = (span - degree..=span).map(|i| (ctrl[i] * weights[i]).extend(weights[i])).collect();
+                for r in 1..=*degree {
+                    if r == *degree {
+                        break;
+                    }
+                    for j in (r..=*degree).rev() {
+                        let i = span - degree + j;
+                        let a = (t - knots[i]) / (knots[i + degree + 1 - r] - knots[i]);
+                        d[j] = d[j - 1] * (1.0 - a) + d[j] * a;
+                    }
+                }
+                let (a, b, w) = (d[degree - 1], d[*degree], knots[span + 1] - knots[span]);
+                let h = a.lerp(b, (t - knots[span]) / w);
+                let dh = (b - a) * (*degree as f64 / w);
+                let p = h.truncate() / h.z;
+                (p, (dh.truncate() - p * dh.z) / h.z * ((hi - lo) / n as f64))
+            };
+            // where its speed jumps it cannot be had this way
+            let on = |v: f64| { let k = (v - lo) / (hi - lo) * n as f64; (k - k.round()).abs() < 1e-9 };
+            let even = (1..n).all(|k| { let (a, b) = (side(k, true).1, side(k, false).1); (a - b).length() <= 1e-9 * a.length() });
+            if even && knots[*degree..knots.len() - degree].iter().all(|v| on(*v)) { through(&|k| side(k, k == n), n, *tag) } else { s.clone() }
+        }
+        s => s.clone(),
+    }
+}
+
 impl KernelSession for OgeomSession {
     fn name(&self) -> &'static str {
         "ogeom 0.24.3"
@@ -2160,7 +2221,8 @@ impl KernelSession for OgeomSession {
         }
         let mut rails = Vec::new();
         for (fr, segs) in &how.rails {
-            rails.push(self.path_wire(fr, segs)?);
+            let segs: Vec<PSeg> = segs.iter().map(unweighted).collect();
+            rails.push(self.path_wire(fr, &segs)?);
         }
         let built = if let Some((fr, segs)) = &how.centre {
             let spine = self.path_wire(fr, segs)?;
@@ -3596,6 +3658,39 @@ mod tests {
 
     /// The quick mass of flat solids agrees with the kernel's integration, on a tilted
     /// non-convex solid with a square pocket; solids with any curved face do not use it.
+    /// A rail given without weights is the same curve: an arc, and half an oval.
+    #[test]
+    fn a_curve_without_weights_is_the_same_curve() {
+        let place = |s: &PSeg, piece: usize, t: f64| {
+            let PSeg::Spline { ctrl, weights, .. } = s else { panic!() };
+            assert!(weights.iter().all(|w| *w == 1.0));
+            // the pieces' own corners, from the double knots
+            let on = |k: usize| if k == 0 { ctrl[0] } else if 2 * k + 1 == ctrl.len() - 1 { ctrl[2 * k + 1] } else { (ctrl[2 * k] + ctrl[2 * k + 1]) / 2.0 };
+            let (a, b, c, d) = (on(piece), ctrl[2 * piece + 1], ctrl[2 * piece + 2], on(piece + 1));
+            let u = 1.0 - t;
+            a * u * u * u + b * 3.0 * u * u * t + c * 3.0 * u * t * t + d * t * t * t
+        };
+        let pieces = |s: &PSeg| if let PSeg::Spline { ctrl, .. } = s { ctrl.len() / 2 - 1 } else { 0 };
+        let c = DVec2::new(3.0, -2.0);
+        for (a0, a1) in [(0.3, 2.9), (2.0, -1.5), (0.0, 0.01)] {
+            let s = unweighted(&PSeg::Arc { c, r: 40.0, a0, a1, tag: 7 });
+            assert_eq!(s.tag(), 7);
+            let far = (0..pieces(&s)).flat_map(|k| (0..=10).map(move |t| (k, t as f64 / 10.0))).map(|(k, t)| ((place(&s, k, t) - c).length() - 40.0).abs()).fold(0.0, f64::max);
+            assert!(far < 1e-7, "{far}");
+            let end = |a: f64| c + 40.0 * DVec2::from_angle(a);
+            assert!((place(&s, 0, 0.0) - end(a0)).length() < 1e-12 && (place(&s, pieces(&s) - 1, 1.0) - end(a1)).length() < 1e-12);
+        }
+        // half an oval, 20 by 10: two quarters
+        let half = f64::sqrt(0.5);
+        let ctrl = [[20.0, 0.0], [20.0, 10.0], [0.0, 10.0], [-20.0, 10.0], [-20.0, 0.0]].map(DVec2::from).to_vec();
+        let oval = |mid: f64| PSeg::Spline { degree: 2, knots: vec![0.0, 0.0, 0.0, mid, mid, 1.0, 1.0, 1.0], ctrl: ctrl.clone(), weights: vec![1.0, half, 1.0, half, 1.0], tag: 1 };
+        // the second quarter run three times as fast: left as it is
+        assert!(matches!(unweighted(&oval(0.75)), PSeg::Spline { degree: 2, .. }));
+        let s = unweighted(&oval(0.5));
+        let far = (0..pieces(&s)).flat_map(|k| (0..=10).map(move |t| (k, t as f64 / 10.0))).map(|(k, t)| { let p = place(&s, k, t); (p / DVec2::new(20.0, 10.0)).length() - 1.0 }).fold(0.0, |a: f64, b| a.max(b.abs()));
+        assert!(far < 1e-6, "{far}");
+    }
+
     #[test]
     fn flat_mass_matches_the_integrated_mass() {
         let mut k = OgeomSession::new();

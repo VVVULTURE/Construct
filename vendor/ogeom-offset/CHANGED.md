@@ -1,0 +1,16 @@
+# Changed copy of ogeom-offset 0.24.3
+
+From https://crates.io/crates/ogeom-offset, LGPL-2.1-only (COPYING.LESSER). Construct uses this copy
+through `[patch.crates-io]` in its workspace's Cargo.toml. Its tests are left out.
+
+Two changes, on 2026-12-24, both in `src/sheet/guided.rs`.
+
+A loft through closed profiles that follows
+guides spreads each guide's pull round the profile by functions that go on smoothly across the
+seam (`round_cardinals`). Before, they were those of an open profile, so the skin had a crease along
+the first guide and two guides that mirror each other gave a lopsided body: 6.66 mm from the middle
+on one side and 5.45 mm on the other where both should be the same. And the pull was
+added to weighted points without the weight the profile has there, so round a circle it came out up
+to 17 % too strong between the quarters, with creases at them; the blends now carry that weight
+(`gordon`). Construct's test of both is
+`rails_that_mirror_each_other_make_a_loft_that_does` in construct-model.

@@ -132,7 +132,7 @@ verified.
 ## Licence
 
 Construct is licensed under the GNU GPL, version 3 or later (see LICENSE). The geometry kernel,
-ogeom, is LGPL-2.1; `vendor/ogeom-hlr` is a copy of one of its crates with a small correction (see its CHANGED.md). ARCHITECTURE.md explains the choice.
+ogeom, is LGPL-2.1; `vendor/ogeom-hlr` and `vendor/ogeom-offset` are copies of two of its crates with a small correction each (see their CHANGED.md). ARCHITECTURE.md explains the choice.
 
 "Autodesk" and "Fusion" are trademarks of Autodesk, Inc. Construct has no connection to Autodesk.
 The research document that guided the project compares against Fusion only to describe common CAD

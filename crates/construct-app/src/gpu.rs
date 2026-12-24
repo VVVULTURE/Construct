@@ -116,8 +116,8 @@ pub struct Resources {
     bind: wgpu::BindGroup,
     rev: u64,
     tris: Option<Buf>,
-    pic_pipe: wgpu::RenderPipeline,
-    pic_layout: wgpu::BindGroupLayout,
+    /// Where the device shows pictures.
+    pic: Option<(wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
     pictured: Option<(Buf, wgpu::BindGroup)>,
     /// The pixels on the graphics card, kept while they are the same.
     pixels: Option<(Arc<Vec<[u32; 4]>>, wgpu::Buffer)>,
@@ -257,6 +257,23 @@ fn shaded(v: VO) -> vec4<f32> {
 @fragment fn fs_tri(v: VO) -> @location(0) vec4<f32> {
     return shaded(v);
 }
+@fragment fn fs_line(v: VO) -> @location(0) vec4<f32> {
+    return vec4<f32>(v.c, 1.0);
+}
+@fragment fn fs_glass(v: VO) -> @location(0) vec4<f32> {
+    return vec4<f32>(v.c, 0.18);
+}
+@fragment fn fs_hidden(v: VO) -> @location(0) vec4<f32> {
+    // hidden edges: dashed by screen position, faded toward grey
+    let d = fract((v.pos.x + v.pos.y) / 9.0);
+    if (d > 0.55) { discard; }
+    return vec4<f32>(mix(v.c, vec3<f32>(0.55, 0.58, 0.64), 0.75), 1.0);
+}
+"#;
+
+/// What the faces with pictures are drawn by, after pictures.wgsl; only for a device that
+/// `shows_pictures`.
+const PICTURE_SHADER: &str = "
 struct PO {
     @builtin(position) pos: vec4<f32>,
     @location(0) n: vec3<f32>,
@@ -289,25 +306,21 @@ fn picture_pixels(i: u32) -> vec4<u32> { return pixels[i]; }
     let c = mix(pow(l.xyz, vec3<f32>(1.0 / 2.2)), v.tint.xyz, v.tint.w);
     return shaded(VO(v.pos, v.n, c, v.w, vec3<f32>(fin.x * l.w, fin.y, fin.z * l.w)));
 }
-@fragment fn fs_line(v: VO) -> @location(0) vec4<f32> {
-    return vec4<f32>(v.c, 1.0);
+";
+
+/// Whether a device can have the pictures of faces: they are in two storage buffers. One of the
+/// OpenGL backend is asked for as WebGL 2 has it, without any.
+pub fn shows_pictures(device: &wgpu::Device) -> bool {
+    device.limits().max_storage_buffers_per_shader_stage >= 2
 }
-@fragment fn fs_glass(v: VO) -> @location(0) vec4<f32> {
-    return vec4<f32>(v.c, 0.18);
-}
-@fragment fn fs_hidden(v: VO) -> @location(0) vec4<f32> {
-    // hidden edges: dashed by screen position, faded toward grey
-    let d = fract((v.pos.x + v.pos.y) / 9.0);
-    if (d > 0.55) { discard; }
-    return vec4<f32>(mix(v.c, vec3<f32>(0.55, 0.58, 0.64), 0.75), 1.0);
-}
-"#;
 
 pub fn init(rs: &egui_wgpu::RenderState) {
     let device = &rs.device;
+    let pictures = shows_pictures(device);
+    let more = if pictures { [construct_render::gpu::PICTURES_WGSL, PICTURE_SHADER] } else { [""; 2] };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("construct-viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{}\n{}", construct_render::gpu::PATTERNS_WGSL, construct_render::gpu::PICTURES_WGSL).into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{}\n{}\n{}", construct_render::gpu::PATTERNS_WGSL, more[0], more[1]).into()),
     });
     let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("uniforms"),
@@ -355,8 +368,8 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
         count: None,
     };
-    let pic_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pictures"), entries: &[read(0), read(1)] });
-    let pic_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(&pic_layout)], immediate_size: 0 });
+    let pic_layout = pictures.then(|| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pictures"), entries: &[read(0), read(1)] }));
+    let pic_pipe_layout = pic_layout.as_ref().map(|l| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&bgl), Some(l)], immediate_size: 0 }));
     let make = |topo: wgpu::PrimitiveTopology,
                 fs: &str,
                 depth_write: bool,
@@ -364,7 +377,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
                 bias: wgpu::DepthBiasState| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(fs),
-            layout: Some(if fs == "fs_pic" { &pic_pipe_layout } else { &layout }),
+            layout: if fs == "fs_pic" { pic_pipe_layout.as_ref() } else { Some(&layout) },
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some(if fs == "fs_pic" { "vs_pic" } else { "vs" }),
@@ -401,7 +414,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         })
     };
     // Faces are pushed back slightly so edges drawn on them win the depth test.
-    let [tri, pic_pipe] = ["fs_tri", "fs_pic"].map(|fs| {
+    let face = |fs| {
         make(
             wgpu::PrimitiveTopology::TriangleList,
             fs,
@@ -413,7 +426,8 @@ pub fn init(rs: &egui_wgpu::RenderState) {
                 clamp: 0.0,
             },
         )
-    });
+    };
+    let (tri, pic) = (face("fs_tri"), pic_layout.clone().map(|l| (face("fs_pic"), l)));
     let line = make(
         wgpu::PrimitiveTopology::LineList,
         "fs_line",
@@ -451,8 +465,7 @@ pub fn init(rs: &egui_wgpu::RenderState) {
         bind,
         rev: u64::MAX,
         tris: None,
-        pic_pipe,
-        pic_layout,
+        pic,
         pictured: None,
         pixels: None,
         lines: None,
@@ -503,14 +516,14 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         };
         if r.rev != self.data.rev {
             r.tris = upload(device, &self.data.tris);
-            r.pictured = upload(device, &self.data.pictured).map(|b| {
+            r.pictured = r.pic.as_ref().zip(upload(device, &self.data.pictured)).map(|((_, layout), b)| {
                 let storage = |v: &[[u32; 4]]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pictures"), contents: bytemuck::cast_slice(v), usage: wgpu::BufferUsages::STORAGE });
                 if r.pixels.as_ref().is_none_or(|(of, _)| !Arc::ptr_eq(of, &self.data.pixels)) {
                     r.pixels = Some((self.data.pixels.clone(), storage(&self.data.pixels)));
                 }
                 let (rows, (_, pixels)) = (storage(&self.data.rows), r.pixels.as_ref().expect("just put there"));
                 let entries = [wgpu::BindGroupEntry { binding: 0, resource: rows.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: pixels.as_entire_binding() }];
-                (b, device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pictures"), layout: &r.pic_layout, entries: &entries }))
+                (b, device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pictures"), layout, entries: &entries }))
             });
             if r.pictured.is_none() {
                 r.pixels = None;
@@ -554,10 +567,10 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             pass.set_pipeline(&r.tri);
             b.draw(pass);
         }
-        if let Some((b, bind)) = &r.pictured
+        if let (Some((b, bind)), Some((pipe, _))) = (&r.pictured, &r.pic)
             && self.style != Style::Wireframe
         {
-            pass.set_pipeline(&r.pic_pipe);
+            pass.set_pipeline(pipe);
             pass.set_bind_group(1, bind, &[]);
             b.draw(pass);
         }
