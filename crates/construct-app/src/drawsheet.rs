@@ -788,6 +788,12 @@ impl App {
         self.ui_cfg.space == Space::Drawing && self.sketch.is_none() && self.dialog.is_none() && !self.home
     }
 
+    /// Whether the sheet on screen is not that of the drawing yet.
+    #[cfg(test)]
+    pub(super) fn sheet_waits(&self) -> bool {
+        self.sheet_shown() && self.sheet.done != self.sheet.number
+    }
+
     pub(super) fn sheet_tool(&mut self, k: &str) {
         self.set_space(Space::Drawing);
         self.sheet.drop_tool();

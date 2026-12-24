@@ -910,7 +910,8 @@ pub fn read_back(mesh: &TriMesh, tp: &Toolpath, code: &str, cell: f64, side_tole
     }
     let area = cell * cell;
     let removed_volume = stock.iter().map(|h| (top - h) * area).sum();
-    let tol = 1e-6;
+    // programs say heights to a thousandth: half of one too low, and a little, is no gouge
+    let tol = 6e-4;
     let mut worst = None;
     let (mut max_gouge, mut gouged_cells, mut max_rest, mut sum_rest, mut part_cells) = (0.0f64, 0usize, 0.0f64, 0.0, 0usize);
     for k in 0..stock.len() {

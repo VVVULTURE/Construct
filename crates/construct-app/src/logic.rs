@@ -10,6 +10,16 @@ pub(super) struct Run {
     /// What the frames so far drew with, once `painted` is to be asked.
     pub textures: Option<egui::TexturesDelta>,
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// What the last frame says of its widgets, once `there` was asked.
+    nodes: Vec<egui::accesskit::Node>,
+}
+
+/// Something on the window that can be clicked or typed into.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Widget {
+    pub name: String,
+    pub role: egui::Role,
+    pub rect: egui::Rect,
 }
 
 pub(super) fn sized(side: &str) -> FeatureKind {
@@ -67,7 +77,7 @@ impl Run {
         // no test starts a program
         a.slicers = Some(vec![]);
         a.recovery = crate::recovery::Copies::new(Some(copies()), folder("old"));
-        Run { a, ctx, time: 0.0, last: egui::Pos2::ZERO, textures: None, shapes: vec![] }
+        Run { a, ctx, time: 0.0, last: egui::Pos2::ZERO, textures: None, shapes: vec![], nodes: vec![] }
     }
     fn add(&mut self, side: &str) -> FeatureId {
         self.a.apply(Command::AddFeature { name: None, kind: sized(side), index: None }).unwrap().feature.unwrap()
@@ -97,6 +107,23 @@ impl Run {
             None => out.textures_delta.clear(),
         }
         self.shapes = std::mem::take(&mut out.shapes);
+        self.nodes = out.platform_output.accesskit_update.map_or(vec![], |u| u.nodes.into_iter().map(|n| n.1).collect());
+    }
+    /// The widgets of the window that are not greyed out, by what a screen reader is told.
+    pub fn there(&mut self) -> Vec<Widget> {
+        self.ctx.enable_accesskit();
+        self.frame(vec![]);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        let of = |n: &egui::accesskit::Node| {
+            let b = n.bounds()?;
+            let rect = egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
+            let name = n.label().or(n.value()).unwrap_or_default().trim().to_string();
+            let used = n.supports_action(egui::accesskit::Action::Click) || n.supports_action(egui::accesskit::Action::SetValue);
+            (used && !n.is_disabled() && window.contains(rect.center()) && rect.area() > 0.0).then(|| Widget { name, role: n.role(), rect })
+        };
+        let mut all: Vec<Widget> = self.nodes.iter().filter_map(of).collect();
+        all.sort_by(|a, b| (a.rect.min.y, a.rect.min.x, &a.name).partial_cmp(&(b.rect.min.y, b.rect.min.x, &b.name)).unwrap());
+        all
     }
     /// Cuts the last frame in triangles, as egui does before it draws.
     pub fn cut(&mut self) {

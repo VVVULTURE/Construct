@@ -222,6 +222,9 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
 
 /// Shows a design in the system's file manager (its folder, with it selected on Windows).
 pub fn reveal(path: &Path) -> Result<(), String> {
+    if cfg!(test) {
+        return Err("no test opens a window".into());
+    }
     #[cfg(windows)]
     {
         let mut arg = std::ffi::OsString::from("/select,");

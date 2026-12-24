@@ -6,19 +6,42 @@ use egui::{Event, Key, Modifiers, PointerButton};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// Stands in for the system's file dialogs.
+/// Stands in for the system's file dialogs. They are cancelled, unless a session has said which
+/// file is meant.
 pub mod rfd {
+    use std::cell::{Cell, RefCell};
     use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static FROM: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        static NTH: Cell<usize> = const { Cell::new(0) };
+        static WRITTEN: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
+    }
+    /// From now on files are taken from `dir`, the `nth` that fits, and saved in `dir/out`.
+    pub fn files(dir: Option<PathBuf>, nth: usize) {
+        FROM.with(|f| *f.borrow_mut() = dir);
+        NTH.with(|n| n.set(nth));
+    }
+    /// Where files were to be saved since the last time this was asked.
+    pub fn written() -> Vec<PathBuf> {
+        WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()))
+    }
+
     #[derive(Default)]
-    pub struct FileDialog;
+    pub struct FileDialog {
+        ends: Vec<String>,
+        name: String,
+    }
     impl FileDialog {
         pub fn new() -> Self {
-            FileDialog
+            FileDialog::default()
         }
-        pub fn add_filter(self, _: impl Into<String>, _: &[impl ToString]) -> Self {
+        pub fn add_filter(mut self, _: impl Into<String>, ends: &[impl ToString]) -> Self {
+            self.ends.extend(ends.iter().map(|e| e.to_string().to_lowercase()));
             self
         }
-        pub fn set_file_name(self, _: impl Into<String>) -> Self {
+        pub fn set_file_name(mut self, name: impl Into<String>) -> Self {
+            self.name = name.into();
             self
         }
         pub fn set_directory(self, _: impl AsRef<Path>) -> Self {
@@ -27,11 +50,24 @@ pub mod rfd {
         pub fn set_title(self, _: impl Into<String>) -> Self {
             self
         }
+        /// Only of a kind that was asked for: what takes any file wants a program to start.
         pub fn pick_file(self) -> Option<PathBuf> {
-            None
+            let dir = FROM.with(|f| f.borrow().clone())?;
+            let mut all: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| self.ends.iter().any(|e| x.eq_ignore_ascii_case(e)))).collect();
+            all.sort();
+            (!all.is_empty()).then(|| all[NTH.with(Cell::get) % all.len()].clone())
         }
         pub fn save_file(self) -> Option<PathBuf> {
-            None
+            let dir = FROM.with(|f| f.borrow().clone())?.join("out");
+            std::fs::create_dir_all(&dir).ok()?;
+            let name: String = self.name.chars().map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).take(60).collect();
+            let mut p = dir.join(if name.is_empty() { "file".into() } else { name });
+            // one of the kinds offered
+            if !self.ends.is_empty() && NTH.with(Cell::get) % 3 > 0 {
+                p.set_extension(&self.ends[NTH.with(Cell::get) % self.ends.len()]);
+            }
+            WRITTEN.with(|w| w.borrow_mut().push(p.clone()));
+            Some(p)
         }
         pub fn pick_folder(self) -> Option<PathBuf> {
             None
@@ -56,6 +92,8 @@ enum Side {
     Panel,
     Timeline,
     Menus,
+    /// The view, with the windows over it.
+    View,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +139,14 @@ enum Step {
     Near(f32, f32),
     /// Something the app has marked, such as a row of the browser or a cell of the timeline.
     Mark(&'static str, u32, How),
+    /// One of the widgets there are, by its name: the numbered one of those in that part of the
+    /// window, or of those whose name starts so.
+    Named(Side, u32, How),
+    Called(&'static str, u32),
+    /// Which file the next file dialogs mean.
+    File(usize),
+    /// Another program changes a file that others are linked to.
+    Source(usize, u32),
 }
 
 const VALUES: [&str; 14] = ["5", "10 mm", "2 mm", "0.5", "-3", "0", "1e9", "width", "width / 2", "abc", "", "45 deg", "3", "7,5"];
@@ -117,6 +163,8 @@ const SCRIPTS: [&str; 5] = [
 ];
 
 const SECOND: u64 = 1_000_000;
+/// From here on: drawing sheets, printing and milling, linked designs and forms.
+const THIRD: u64 = 2_000_000;
 
 struct Dice(u64);
 
@@ -168,7 +216,7 @@ fn round_about(d: &mut Dice, v: &mut Vec<Step>) {
             v.extend([Step::Tool("component"), Step::Mark("component-ok", 0, How::Once)]);
         }
         1 | 2 => {
-            v.push(Step::Space(4 + d.below(4)));
+            v.push(Step::Space(4 + d.below(crate::workspace::Space::ALL.len() - 4)));
             for _ in 0..3 + d.below(8) {
                 v.push(match d.below(8) {
                     0 => Step::Click(d.aim(), d.below(3) == 0),
@@ -201,10 +249,134 @@ fn round_about(d: &mut Dice, v: &mut Vec<Step>) {
     }
 }
 
+/// The number of a workspace.
+fn space(key: &str) -> usize {
+    crate::workspace::Space::ALL.iter().position(|s| s.key() == key).expect("there is such a workspace")
+}
+
+/// Sheets, programs for machines, linked designs and forms, by widgets with names.
+fn third_round(d: &mut Dice) -> Vec<Step> {
+    let how = |d: &mut Dice| [How::Once, How::Once, How::Once, How::Once, How::Twice, How::Right][d.below(6)];
+    let mut v = vec![Step::File(d.below(9))];
+    // something to draw and to mill
+    for _ in 0..1 + d.below(3) {
+        v.extend([Step::Tool(["box", "cylinder", "box", "torus", "form_box", "form_ball", "form_ring"][d.below(7)]), Step::Click(d.aim(), false)]);
+        if d.below(2) == 0 {
+            v.extend([Step::Dialog(d.part(), d.part()), Step::Type(VALUES[d.below(4)])]);
+        }
+        v.push(Step::Ok);
+        if d.below(3) == 0 {
+            v.extend([Step::Click(d.aim(), false), Step::Tool(["hole", "fillet", "chamfer", "shell"][d.below(4)]), Step::Click(d.aim(), false), Step::Ok]);
+        }
+    }
+    let round = d.below(4);
+    let sheet: Vec<&'static str> = crate::workspace::groups(crate::workspace::Space::Drawing).iter().flat_map(|g| g.1.iter().copied()).collect();
+    for _ in 0..2 + d.below(4) {
+        match round {
+            0 => {
+                v.push(Step::Space(space("drawing")));
+                for _ in 0..2 + d.below(5) {
+                    match d.below(3) {
+                        0 => v.push(Step::Named(Side::Panel, d.next() as u32, how(d))),
+                        _ => v.push(Step::Tool(sheet[d.below(sheet.len())])),
+                    }
+                    for _ in 0..d.below(5) {
+                        v.push(match d.below(8) {
+                            0 => Step::Type(VALUES[d.below(VALUES.len())]),
+                            1 => Step::Press([Key::Enter, Key::Delete, Key::Escape][d.below(3)]),
+                            2 => Step::Drag(Aim::At(d.part(), d.part()), Aim::At(d.part(), d.part())),
+                            3 => Step::Named(Side::View, d.next() as u32, How::Once),
+                            _ => Step::Click(Aim::At(0.1 + 0.8 * d.part(), 0.1 + 0.8 * d.part()), d.below(6) == 0),
+                        });
+                    }
+                }
+            }
+            1 => {
+                v.extend([Step::Space(space("manufacture")), Step::Tool(["print", "mill"][d.below(2)])]);
+                for _ in 0..3 + d.below(8) {
+                    v.push(match d.below(8) {
+                        0 => Step::Type(VALUES[d.below(VALUES.len())]),
+                        1 => Step::Pull(Side::Panel, [d.part(), d.part(), d.part(), d.part()]),
+                        2 => Step::Called(["Preview", "Simulate", "Save", "Setup", "Slice"][d.below(5)], d.next() as u32),
+                        3 => Step::File(d.below(9)),
+                        _ => Step::Named(Side::Panel, d.next() as u32, how(d)),
+                    });
+                }
+            }
+            2 => {
+                v.push(Step::Space(0));
+                for _ in 0..2 + d.below(4) {
+                    match d.below(5) {
+                        0 | 1 => {
+                            v.extend([Step::File(d.below(9)), Step::Tool(["insert_design", "insert_design", "derive"][d.below(3)])]);
+                            if d.below(2) == 0 {
+                                v.extend([Step::Dialog(d.part(), d.part()), Step::Type(VALUES[d.below(4)])]);
+                            }
+                            v.push(if d.below(5) > 0 { Step::Ok } else { Step::Cancel });
+                        }
+                        2 => v.extend([Step::Source(d.below(3), d.next() as u32), Step::Called("Update", d.next() as u32)]),
+                        3 => v.extend([Step::Mark("comp-", d.next() as u32, How::Right), Step::Called(["Open Its Design", "Place", "Ground", "Delete", "Rename"][d.below(5)], 0)]),
+                        _ => v.push(Step::Named(Side::Browser, d.next() as u32, how(d))),
+                    }
+                }
+            }
+            _ => {
+                v.extend([Step::Space(0), Step::Tool("form")]);
+                for _ in 0..4 + d.below(10) {
+                    v.push(match d.below(8) {
+                        0 => Step::Type(VALUES[d.below(VALUES.len())]),
+                        1 => Step::Drag(d.aim(), Aim::At(d.part(), d.part())),
+                        2 | 3 => Step::Click(d.aim(), d.below(3) == 0),
+                        4 => Step::Mark("form", d.next() as u32, How::Once),
+                        5 => Step::Named(Side::Menus, d.next() as u32, How::Once),
+                        6 => Step::Press([Key::Delete, Key::Enter, Key::Escape][d.below(3)]),
+                        _ => Step::Named(Side::Panel, d.next() as u32, How::Once),
+                    });
+                }
+                v.extend([Step::Mark("form-finish", 0, How::Once), Step::Ok]);
+                if d.below(2) == 0 {
+                    v.extend([Step::Click(d.aim(), false), Step::Tool(["hole", "fillet", "shell", "combine"][d.below(4)]), Step::Click(d.aim(), false), Step::Ok]);
+                }
+            }
+        }
+        if d.below(4) == 0 {
+            v.push([Step::Undo, Step::Redo][d.below(2)].clone());
+        }
+    }
+    v
+}
+
+/// Files for a session to take: designs that have others in them, and changed ones.
+fn linked(dir: &Path) {
+    for (n, name) in ["bracket", "pin", "tray"].iter().enumerate() {
+        source(dir, name, 8 + 4 * n as u32);
+    }
+    // one that has one of them inside
+    let (mut doc, mut h) = (Document::new("Assembly"), History::new());
+    h.apply(&mut doc, &Command::AddFeature { name: None, kind: sized("6"), index: None }).unwrap();
+    let cmds = construct_io::insert_commands(&doc, &dir.join("pin.construct"), "", ["9", "0", "0"].map(String::from)).unwrap().0;
+    h.apply_all(&mut doc, "Insert", &cmds).unwrap();
+    construct_io::save_fresh(&doc, &dir.join("with a pin.construct")).unwrap();
+    std::fs::write(dir.join("broken.construct"), b"not a design").unwrap();
+}
+
+/// A block of that size with a hole, as a file.
+fn source(dir: &Path, name: &str, size: u32) {
+    let (mut doc, mut h) = (Document::new(name), History::new());
+    h.apply(&mut doc, &Command::SetParam { name: "side".into(), expr: format!("{size} mm"), comment: String::new() }).unwrap();
+    let body = BodyId(h.apply(&mut doc, &Command::AddFeature { name: None, kind: sized("side"), index: None }).unwrap().feature.unwrap(), 0);
+    let kind = FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "side / 4".into(), height: "side * 3".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["side / 2", "side / 2", "-side"].map(String::from), op: BodyOp::Cut, targets: vec![body] };
+    h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap();
+    construct_io::save_fresh(&doc, &dir.join(format!("{name}.construct"))).unwrap();
+}
+
 /// What session `seed` does. From SECOND on it goes round the view as well; below that the
 /// sessions are the ones they always were.
 fn plan(seed: u64) -> Vec<Step> {
     let mut d = Dice(seed);
+    if seed >= THIRD {
+        return third_round(&mut d);
+    }
     let tools = tools();
     let mut v = vec![];
     let whole = 4 + d.below(5);
@@ -272,6 +444,11 @@ fn plan(seed: u64) -> Vec<Step> {
     v
 }
 
+/// Names of what takes the design away, which other sessions look at.
+fn leaves(name: &str) -> bool {
+    ["New", "Open", "Exit", "Quit", "Close", "Home", "File"].iter().any(|n| name.starts_with(n)) && name != "Open Its Design"
+}
+
 /// What happened in many sessions.
 #[derive(Default)]
 struct Seen {
@@ -279,10 +456,20 @@ struct Seen {
     made: BTreeMap<String, usize>,
     drawn: BTreeMap<String, usize>,
     marks: BTreeMap<String, usize>,
+    /// Widgets clicked, by workspace, sort and name.
+    hits: BTreeMap<String, usize>,
+    /// What the app said was wrong, and the first session it was in.
+    said: BTreeMap<String, (usize, u64, String)>,
+    /// Files written, by kind.
+    files: BTreeMap<String, usize>,
     /// Sessions that ended early with a new design.
     left: usize,
     /// How often what was being worked out was stopped.
     stopped: usize,
+    /// And how often because it took too long.
+    long: usize,
+    /// Where Stop did not help within a minute.
+    deaf: Vec<String>,
     broke: BTreeMap<String, (usize, u64)>,
     slow: Vec<(u128, u64)>,
     /// Seconds for starting, for frames, for waiting on the kernel and for the checks.
@@ -303,7 +490,11 @@ fn looks(s: &Scene) -> String {
             SceneBodyKind::Sheet { area, .. } => format!("{area:.6e}"),
             SceneBodyKind::Mesh => format!("{}", b.mesh.triangle_count()),
         };
-        t += &format!("{} {} {} {size} {:?} {:?}\n", b.id, b.name, b.visible, b.face_names, b.edge_names);
+        // the kernel may list the same faces in another order
+        let [mut faces, mut edges] = [&b.face_names, &b.edge_names].map(|n| n.iter().collect::<Vec<_>>());
+        faces.sort();
+        edges.sort();
+        t += &format!("{} {} {} {size} {faces:?} {edges:?}\n", b.id, b.name, b.visible);
     }
     for (f, st) in &s.status {
         // where the kernel gives up first, and so its words, can differ from session to session
@@ -315,8 +506,13 @@ fn looks(s: &Scene) -> String {
 
 /// The first line two texts differ in.
 fn first_difference(a: &str, b: &str) -> String {
-    let cut = |s: &str| s.trim().chars().take(260).collect::<String>();
-    a.lines().zip(b.lines()).find(|(x, y)| x != y).map_or_else(|| format!("{} and {} lines", a.lines().count(), b.lines().count()), |(x, y)| format!("[{}] and [{}]", cut(x), cut(y)))
+    let of = |x: &str, y: &str| {
+        // from a little before the place on
+        let same = x.chars().zip(y.chars()).take_while(|(a, b)| a == b).count().saturating_sub(60);
+        let cut = |s: &str| s.chars().skip(same).take(200).collect::<String>();
+        format!("[{}] and [{}]", cut(x).trim(), cut(y).trim())
+    };
+    a.lines().zip(b.lines()).find(|(x, y)| x != y).map_or_else(|| format!("{} and {} lines", a.lines().count(), b.lines().count()), |(x, y)| of(x, y))
 }
 
 impl Run {
@@ -360,6 +556,7 @@ impl Run {
             Side::Panel => egui::Rect::from_min_max(egui::pos2(v.max.x + 6.0, v.min.y), egui::pos2(all.max.x, v.max.y)),
             Side::Timeline => egui::Rect::from_min_max(egui::pos2(0.0, v.max.y), egui::pos2(all.max.x, all.max.y - 22.0)),
             Side::Menus => egui::Rect::from_min_max(Pos2::ZERO, egui::pos2(all.max.x, v.min.y)),
+            Side::View => v,
         };
         r.min + egui::vec2(x * r.width(), y * r.height())
     }
@@ -579,6 +776,27 @@ impl Run {
                     self.click_as(r.center(), *how);
                 }
             }
+            Step::Named(side, n, how) => {
+                let part = egui::Rect::from_two_pos(self.beside(*side, 0.0, 0.0), self.beside(*side, 1.0, 1.0));
+                let there: Vec<super::logic::Widget> = self.there().into_iter().filter(|w| part.contains(w.rect.center()) && !leaves(&w.name)).collect();
+                if !there.is_empty() {
+                    self.hit(&there[*n as usize % there.len()], *how, seen);
+                }
+            }
+            Step::Called(name, n) => {
+                let there: Vec<super::logic::Widget> = self.there().into_iter().filter(|w| w.name.starts_with(name)).collect();
+                if !there.is_empty() {
+                    self.hit(&there[*n as usize % there.len()], How::Once, seen);
+                }
+            }
+            Step::File(n) => rfd::files(Some(folder("linked")), *n),
+            Step::Source(n, size) => {
+                source(&folder("linked"), ["bracket", "pin", "tray"][*n], 5 + size % 20);
+                // looked at now and not in two seconds
+                self.a.derived_at = None;
+                self.a.derived_key = 0;
+                self.frame(vec![]);
+            }
             Step::Finish(keep) => {
                 if let Some(se) = &self.a.sketch {
                     for c in &se.sketch.curves {
@@ -588,6 +806,25 @@ impl Run {
                 }
                 self.a.finish_sketch(*keep);
             }
+        }
+    }
+
+    fn hit(&mut self, w: &super::logic::Widget, how: How, seen: &mut Seen) {
+        if std::env::var_os("CONSTRUCT_TELL").is_some() {
+            println!("  hits {:?} '{}' {how:?}", w.role, w.name);
+        }
+        let space = if self.a.form_open() { "Form".into() } else { format!("{:?}", self.a.ui_cfg.space) };
+        *seen.hits.entry(format!("{space} {:?} {}", w.role, sort_of(&w.name).trim())).or_default() += 1;
+        self.click_as(w.rect.center(), how);
+    }
+
+    /// Lets what runs beside the app come to its end: sheets, simulations, exports.
+    fn settle(&mut self) {
+        let since = Instant::now();
+        while self.a.sheet_waits() || self.a.sim_rx.is_some() {
+            assert!(since.elapsed().as_secs() < 120, "a sheet or a simulation goes on and on");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            self.frame(vec![]);
         }
     }
 
@@ -736,8 +973,18 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
     let (first, first_view) = (r.a.doc.clone(), r.view());
     let name = first.meta.name.clone();
     let mut known = (r.a.hist.revision, json(&r.a.doc));
+    let mut logged = r.a.log.len();
+    let mut steps_known = r.a.hist.undo_len();
+    rfd::files(None, 0);
+    rfd::written();
+    if seed >= THIRD {
+        linked(&folder("linked"));
+        // long enough for what is milled here
+        r.a.mill_settings.tool.flute_length = 60.0;
+    }
     for (i, s) in steps.iter().enumerate() {
         let began = Instant::now();
+        NOW.lock().unwrap_or_else(|e| e.into_inner()).insert(seed, (began, format!("step {i} {s:?}")));
         r.go(s, seen);
         // the question about unsaved work is answered with Cancel, and the home page left again
         r.a.confirm = None;
@@ -748,6 +995,10 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
             return Ok(());
         }
         seen.time[1] += began.elapsed().as_secs_f64();
+        if std::env::var_os("CONSTRUCT_TELL").is_some_and(|t| t == "2") {
+            println!("step {i} {s:?}: {}", serde_json::to_string(&r.a.dialog.as_ref().map(|d| &d.kind)).unwrap().chars().take(600).collect::<String>());
+        }
+        r.settle();
         let kernel = Instant::now();
         // now and then it is stopped after some milliseconds
         let chance = seed.wrapping_mul(31).wrapping_add(i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
@@ -756,13 +1007,33 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(chance / 8 % 40));
             r.a.pump();
             if r.a.want != r.a.scene_rev {
-                let changed = r.a.hist.revision != known.0;
+                // (a step that only changed the one before goes with it)
+                let changed = r.a.hist.revision != known.0 && r.a.hist.undo_len() != steps_known;
                 r.a.stop_work();
                 let now = json(&r.a.doc);
                 if changed && r.a.sketch.is_none() && now != known.1 {
                     return Err(format!("stopped it is not what it was: step {i} {s:?}: {}", first_difference(&known.1, &now)));
                 }
                 seen.stopped += 1;
+            }
+        }
+        // whoever waits that long presses Stop
+        while kernel.elapsed().as_secs() < 20 && (r.a.sent != r.a.want || r.a.scene_rev != r.a.want) {
+            r.a.pump();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        if r.a.scene_rev != r.a.want {
+            r.a.stop_work();
+            seen.long += 1;
+            // some steps do not listen: the session ends with that
+            while kernel.elapsed().as_secs() < 80 && (r.a.sent != r.a.want || r.a.scene_rev != r.a.want) {
+                r.a.pump();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if r.a.scene_rev != r.a.want {
+                let last = r.a.hist.can_redo().map(String::from).or(r.a.dialog.as_ref().map(|d| d.name.clone()));
+                seen.deaf.push(format!("session {seed}, step {i} {s:?}: {}", last.unwrap_or_default()));
+                return Ok(());
             }
         }
         r.shown();
@@ -780,6 +1051,22 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
                 seen.broke.entry(e.clone()).or_insert((0, seed)).0 += 1;
             }
         }
+        for (t, _) in r.a.log[logged.min(r.a.log.len())..].iter().filter(|l| l.1) {
+            seen.said.entry(sort_of(t)).or_insert((0, seed, t.clone())).0 += 1;
+            if t.starts_with("Not saved, as it must not be run") {
+                return Err(format!("a program that must not be run: step {i} {s:?}: {t}"));
+            }
+        }
+        logged = r.a.log.len();
+        for p in rfd::written() {
+            // some are written by the worker, after this
+            r.a.pump();
+            let kind = p.extension().unwrap_or_default().to_string_lossy().to_string();
+            *seen.files.entry(format!("{kind}{}", if p.exists() { "" } else { " (not there)" })).or_default() += 1;
+            if kind == "construct" && p.exists() {
+                construct_io::load(&p).map_err(|e| format!("what was saved cannot be opened: {e}"))?;
+            }
+        }
         let now = json(&r.a.doc);
         if r.a.hist.revision == known.0 && now != known.1 {
             return Err(format!("changed without a step in the history: step {i} {s:?}: {}", first_difference(&known.1, &now)));
@@ -788,6 +1075,7 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
             return Err(format!("changed by looking: step {i} {s:?}: {}", first_difference(&known.1, &now)));
         }
         known = (r.a.hist.revision, now);
+        steps_known = r.a.hist.undo_len();
     }
     let clock = Instant::now();
     r.leave()?;
@@ -823,6 +1111,9 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
     Ok(())
 }
 
+/// Which step each session is at, and since when.
+static NOW: std::sync::Mutex<BTreeMap<u64, (Instant, String)>> = std::sync::Mutex::new(BTreeMap::new());
+
 thread_local! {
     static PANIC: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
@@ -840,7 +1131,9 @@ fn tried(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
             }
         }));
     });
-    catch_unwind(AssertUnwindSafe(|| session(seed, steps, seen))).unwrap_or_else(|_| Err(PANIC.with(|p| p.borrow().clone())))
+    let r = catch_unwind(AssertUnwindSafe(|| session(seed, steps, seen))).unwrap_or_else(|_| Err(PANIC.with(|p| p.borrow().clone())));
+    NOW.lock().unwrap_or_else(|e| e.into_inner()).remove(&seed);
+    r
 }
 
 /// What sort of fault it is, whatever the numbers in it.
@@ -870,7 +1163,7 @@ fn shorten(seed: u64, mut steps: Vec<Step>, fault: String) -> (Vec<Step>, String
 /// A few in every run of the tests.
 #[test]
 fn a_few_random_sessions() {
-    for seed in (0..14).chain(SECOND..SECOND + 14).chain([10767]) {
+    for seed in (0..14).chain(SECOND..SECOND + 14).chain(THIRD..THIRD + 8).chain([10767]) {
         if let Err(e) = tried(seed, &plan(seed), &mut Seen::default()) {
             let (steps, e) = shorten(seed, plan(seed), e);
             panic!("session {seed}: {e}\n{steps:#?}");
@@ -902,6 +1195,18 @@ fn many_sessions() {
     let next = std::sync::atomic::AtomicU64::new(first);
     let all = std::sync::Mutex::new((Seen::default(), BTreeMap::<String, (usize, u64, String)>::new()));
     let since = Instant::now();
+    // a step that goes on and on is named while it does
+    std::thread::spawn(|| {
+        let mut told = std::collections::BTreeSet::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            for (seed, (began, step)) in NOW.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|n| n.1.0.elapsed().as_secs() >= 60) {
+                if told.insert((*seed, step.clone())) {
+                    println!("session {seed} is at this for a minute: {step}");
+                }
+            }
+        }
+    });
     std::thread::scope(|s| {
         for t in 0..threads {
             let (next, all) = (&next, &all);
@@ -915,13 +1220,16 @@ fn many_sessions() {
                         let r = tried(seed, &plan(seed), &mut seen);
                         let mut guard = all.lock().unwrap();
                         let a = &mut *guard;
-                        for (to, from) in [(&mut a.0.opened, seen.opened), (&mut a.0.made, seen.made), (&mut a.0.drawn, seen.drawn), (&mut a.0.marks, seen.marks)] {
+                        for (to, from) in [(&mut a.0.opened, seen.opened), (&mut a.0.made, seen.made), (&mut a.0.drawn, seen.drawn), (&mut a.0.marks, seen.marks), (&mut a.0.hits, seen.hits), (&mut a.0.files, seen.files)] {
                             from.into_iter().for_each(|(k, n)| *to.entry(k).or_default() += n);
                         }
                         seen.broke.into_iter().for_each(|(k, (n, s))| a.0.broke.entry(k).or_insert((0, s)).0 += n);
+                        seen.said.into_iter().for_each(|(k, (n, s, t))| a.0.said.entry(k).or_insert((0, s, t)).0 += n);
                         a.0.slow.extend(seen.slow);
                         a.0.left += seen.left;
                         a.0.stopped += seen.stopped;
+                        a.0.long += seen.long;
+                        a.0.deaf.extend(seen.deaf);
                         a.0.time.iter_mut().zip(seen.time).for_each(|(a, b)| *a += b);
                         if let Err(e) = r {
                             a.1.entry(sort_of(&e)).or_insert((0, seed, e)).0 += 1;
@@ -937,10 +1245,16 @@ fn many_sessions() {
     println!("opened {:?}\nnever opened {:?}", seen.opened, tools().into_iter().filter(|t| !seen.opened.contains_key(*t)).collect::<Vec<_>>());
     println!("reached OK {:?}\ndrawn {:?}", seen.made, seen.drawn);
     println!("marks clicked {:?}\nended early with a new design {}", seen.marks, seen.left);
+    println!("widgets clicked: {} sorts, {} clicks\nfiles written {:?}", seen.hits.len(), seen.hits.values().sum::<usize>(), seen.files);
+    if std::env::var_os("CONSTRUCT_HITS").is_some() {
+        seen.hits.iter().for_each(|(k, n)| println!("  hit {n} {k}"));
+        seen.said.iter().for_each(|(_, (n, s, t))| println!("  said {n} from session {s}: {}", t.chars().take(220).collect::<String>()));
+    }
     println!("seconds in all threads: start {:.0?}", seen.time);
     seen.slow.sort();
     println!("slow steps (ms, session) {} {:?}", seen.slow.len(), seen.slow.iter().rev().take(8).collect::<Vec<_>>());
-    println!("stopped {}\nkernel panics {}", seen.stopped, seen.broke.len());
+    println!("stopped {}, and {} that took over 20 s\nkernel panics {}", seen.stopped, seen.long, seen.broke.len());
+    seen.deaf.iter().for_each(|t| println!("  not stopped within a minute: {t}"));
     seen.broke.iter().for_each(|(k, (n, s))| println!("  {n} from session {s}: {k}"));
     println!("FAULTS {}", faults.len());
     for (n, seed, e) in faults.values() {

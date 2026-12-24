@@ -485,8 +485,8 @@ impl App {
                     }
                 }
             }
-            Act::Open(p) => match std::env::current_exe().and_then(|me| std::process::Command::new(me).arg(&p).spawn()) {
-                Ok(_) => self.info(format!("Opening {}. Saved there, its changes are offered here.", p.display())),
+            Act::Open(p) => match beside(&p) {
+                Ok(()) => self.info(format!("Opening {}. Saved there, its changes are offered here.", p.display())),
                 Err(e) => self.error(format!("{}: {e}", p.display())),
             },
             Act::EditOrigin(o) => self.edit_feature(o),
@@ -672,4 +672,13 @@ mod tests {
         assert!(!i.show(b(9), false));
         assert_eq!(now(&i), [2, 3]);
     }
+}
+
+/// Opens a design in another window: the program, started once more.
+fn beside(p: &Path) -> Result<(), String> {
+    if cfg!(test) {
+        // no window in a test, but there has to be a design to open
+        return construct_io::load(p).map(|_| ()).map_err(|e| e.to_string());
+    }
+    std::env::current_exe().and_then(|me| std::process::Command::new(me).arg(p).spawn()).map(|_| ()).map_err(|e| e.to_string())
 }

@@ -304,3 +304,38 @@ fn many_small_steps_do_not_run_away() {
     println!("cutting {:.0} mm against {:.0} for a block of that size", length(&stairs), length(&plain));
     assert!(m.rest.0 < 0.01, "{:?}", m.rest);
 }
+
+/// A program says its heights to a thousandth of a millimetre. That it cuts a floor by less than
+/// that is no reason not to write it.
+#[test]
+fn floors_between_two_thousandths_are_milled() {
+    for floor in [5.0, 5.0004, 5.0005, 5.0006, 4.99951, 5.00049] {
+        // a step: high on the left, low on the right
+        let m = steps(&[(0.0, 10.0, 10.0), (10.0, 30.0, floor)], 20.0);
+        let s = MillSettings { stock_top: 1.0, ..Default::default() };
+        let tp = plan(&m, &s).unwrap();
+        let sim = check(&m, &tp, &mill_gcode(&tp).0).unwrap();
+        assert_eq!(sim.fault(), None, "a floor at {floor}");
+        // two thousandths too deep is
+        let z = tp.passes.iter().map(|p| p.z).min_by(|a, b| (a - floor).abs().total_cmp(&(b - floor).abs())).unwrap();
+        let deep = mill_gcode(&tp).0.replace(&format!("Z{z:.3}"), &format!("Z{:.3}", z - 0.002));
+        assert!(check(&m, &tp, &deep).unwrap().fault().is_some_and(|f| f.contains("into the part")), "a floor at {floor}");
+    }
+}
+
+/// Blocks side by side along x, each from one place to another and so high, all `wide` in y.
+fn steps(all: &[(f64, f64, f64)], wide: f64) -> TriMesh {
+    let mut m = TriMesh { positions: vec![], indices: vec![] };
+    for (x0, x1, h) in all {
+        let base = m.positions.len() as u32;
+        for z in [0.0, *h] {
+            for (x, y) in [(*x0, 0.0), (*x1, 0.0), (*x1, wide), (*x0, wide)] {
+                m.positions.push([x as f32, y as f32, z as f32]);
+            }
+        }
+        for q in [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]] {
+            m.indices.extend([q[0], q[1], q[2], q[0], q[2], q[3]].map(|i| base + i));
+        }
+    }
+    m
+}
