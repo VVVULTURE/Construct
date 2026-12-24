@@ -2834,6 +2834,9 @@ pub struct Document {
     /// Appearances of single faces, by name, over their body's.
     #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
     pub face_looks: BTreeMap<BodyId, BTreeMap<String, look::Look>>,
+    /// Pictures all over bodies.
+    #[serde(default, with = "body_map", skip_serializing_if = "BTreeMap::is_empty")]
+    pub body_pictures: BTreeMap<BodyId, decal::BodyPicture>,
     /// Pictures on faces, each over those before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decals: Vec<decal::Decal>,
@@ -2906,6 +2909,7 @@ impl Default for Document {
             body_names: BTreeMap::new(),
             body_appearance: BTreeMap::new(),
             face_looks: BTreeMap::new(),
+            body_pictures: BTreeMap::new(),
             decals: vec![],
             materials: Vec::new(),
             body_materials: BTreeMap::new(),

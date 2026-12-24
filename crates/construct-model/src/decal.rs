@@ -1,4 +1,4 @@
-//! Decals: pictures on single faces, seen in a render. They follow their face, as it is found
+//! Pictures seen in a render: again and again all over a body, and decals on single faces. They follow their face, as it is found
 //! by name after every change.
 
 use crate::{BodyId, Document};
@@ -6,8 +6,51 @@ use construct_geom::BodyMesh;
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
-/// How the names of embedded pictures begin.
+/// How the names of embedded pictures begin, for faces and for bodies.
 pub const PREFIX: &str = "decal-";
+pub const BODY_PREFIX: &str = "picture-";
+/// How wide a picture may be, in mm, and how far moved or turned.
+const WIDTHS: std::ops::RangeInclusive<f64> = 0.01..=1e5;
+const FAR: std::ops::RangeInclusive<f64> = -1e6..=1e6;
+
+/// A picture all over a body in place of its colour, again and again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BodyPicture {
+    /// The embedded file, a PNG or JPEG.
+    pub picture: String,
+    /// The width of one, in mm; the height follows from the picture.
+    pub width: f64,
+    /// Degrees it is turned to the left.
+    #[serde(default)]
+    pub angle: f64,
+}
+
+impl BodyPicture {
+    /// Whether it can be drawn, as with a decal.
+    pub fn check(&self) -> Result<(), String> {
+        if !WIDTHS.contains(&self.width) || !FAR.contains(&self.angle) {
+            return Err("a picture's width goes from 0.01 to 100000 mm, and its turn is a number of degrees".into());
+        }
+        Ok(())
+    }
+}
+
+impl Document {
+    fn pictures(&self) -> impl Iterator<Item = &String> {
+        self.decals.iter().map(|d| &d.picture).chain(self.body_pictures.values().map(|p| &p.picture))
+    }
+
+    /// Makes a change, and drops the pictures embedded for what is gone after it.
+    pub(crate) fn tidy_pictures(&mut self, change: impl FnOnce(&mut Document)) {
+        let old: Vec<String> = self.pictures().filter(|p| p.starts_with(PREFIX) || p.starts_with(BODY_PREFIX)).cloned().collect();
+        change(self);
+        for p in old {
+            if !self.pictures().any(|q| *q == p) {
+                self.attachments.remove(&p);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Decal {
@@ -55,23 +98,32 @@ impl FacePlace {
     }
 }
 
-pub(crate) fn check(all: &[Decal], doc: &Document) -> Result<(), String> {
-    for d in all {
-        let bad = |what: &str| Err(format!("decal '{}': {what}", d.name.trim()));
-        if d.name.trim().is_empty() || d.name.chars().any(char::is_control) {
+impl Decal {
+    /// Whether it can be drawn. Commands see to that, but a file may say anything.
+    pub fn check(&self) -> Result<(), String> {
+        let bad = |what: &str| Err(format!("decal '{}': {what}", self.name.trim()));
+        if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err("a decal needs a name of one line".into());
         }
-        if d.face.is_empty() {
+        if self.face.is_empty() {
             return bad("which face is it for?");
         }
-        if !(0.01..=1e5).contains(&d.width) {
+        if !WIDTHS.contains(&self.width) {
             return bad("its width goes from 0.01 to 100000 mm");
         }
-        if !d.at.iter().chain([&d.angle]).all(|v| v.abs() <= 1e6) || !(0.0..=1.0).contains(&d.opacity) {
+        if !self.at.iter().chain([&self.angle]).all(|v| FAR.contains(v)) || !(0.0..=1.0).contains(&self.opacity) {
             return bad("its place, turn or opacity is out of range (opacity goes from 0 to 1)");
         }
+        Ok(())
+    }
+}
+
+/// Those that are there already are let be, so that one from a damaged file is in nobody's way.
+pub(crate) fn check(all: &[Decal], doc: &Document) -> Result<(), String> {
+    for d in all.iter().filter(|d| !doc.decals.contains(d)) {
+        d.check()?;
         if !doc.attachments.contains_key(&d.picture) {
-            return bad(&format!("the design has no file '{}'; attach it first", d.picture));
+            return Err(format!("decal '{}': the design has no file '{}'; attach it first", d.name.trim(), d.picture));
         }
     }
     Ok(())

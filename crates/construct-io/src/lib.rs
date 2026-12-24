@@ -1098,13 +1098,27 @@ pub fn decal_place(b: &construct_model::engine::SceneBody, d: &construct_model::
     Some((face, construct_model::decal::place(&b.mesh, face)?))
 }
 
-/// A body's decals as layers for a render, by the face they are on. A picture that is missing
-/// or cannot be read is left out; `read` keeps those read.
-fn decal_layers(b: &construct_model::engine::SceneBody, doc: &Document, read: &mut std::collections::HashMap<String, Option<std::sync::Arc<construct_render::Picture>>>) -> Vec<(u32, construct_render::Layer)> {
+/// Pictures read so far, by file; none for one that cannot be.
+type Pictures = std::collections::HashMap<String, Option<std::sync::Arc<construct_render::Picture>>>;
+
+fn picture(doc: &Document, file: &str, read: &mut Pictures) -> Option<std::sync::Arc<construct_render::Picture>> {
+    read.entry(file.into()).or_insert_with(|| doc.attachments.get(file).and_then(|f| construct_render::Picture::read(f).ok()).map(std::sync::Arc::new)).clone()
+}
+
+/// The picture all over a body for a render, unless it is missing, cannot be read, or has
+/// numbers from a file that no command would take.
+fn body_cover(b: BodyId, doc: &Document, read: &mut Pictures) -> Option<construct_render::Cover> {
+    let p = doc.body_pictures.get(&b).filter(|p| p.check().is_ok())?;
+    let picture = picture(doc, &p.picture, read)?;
+    let [w, h] = picture.size().map(|n| n as f64);
+    Some(construct_render::Cover { size: glam::DVec2::new(p.width, p.width * h / w).as_vec2(), angle: p.angle.to_radians() as f32, picture })
+}
+
+/// A body's decals as layers for a render, by the face they are on; left out as above.
+fn decal_layers(b: &construct_model::engine::SceneBody, doc: &Document, read: &mut Pictures) -> Vec<(u32, construct_render::Layer)> {
     let mut out = vec![];
-    for d in doc.decals.iter().filter(|d| d.body == b.id) {
-        let picture = read.entry(d.picture.clone()).or_insert_with(|| doc.attachments.get(&d.picture).and_then(|f| construct_render::Picture::read(f).ok()).map(std::sync::Arc::new));
-        let (Some((face, p)), Some(picture)) = (decal_place(b, d), picture.clone()) else { continue };
+    for d in doc.decals.iter().filter(|d| d.body == b.id && d.check().is_ok()) {
+        let (Some((face, p)), Some(picture)) = (decal_place(b, d), picture(doc, &d.picture, read)) else { continue };
         let [w, h] = picture.size().map(|n| n as f64);
         out.push((
             face,
@@ -1132,9 +1146,10 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
         let srgb = doc.body_appearance.get(&b.id).copied().or(body_material_look(doc, b.id).map(|l| l.0)).unwrap_or(BODY_PALETTE[i % BODY_PALETTE.len()]);
         let (color, finish) = (linear(srgb), body_finish(doc, b.id));
         let layers = decal_layers(b, doc, &mut read);
+        let cover = body_cover(b.id, doc, &mut read);
         let own = doc.face_looks.get(&b.id);
         if own.is_none() && layers.is_empty() {
-            out.push(construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color, finish, layers: vec![] });
+            out.push(construct_render::Mesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone(), color, finish, cover, layers: vec![] });
             continue;
         }
         // the triangles of each appearance, the body's first
@@ -1165,7 +1180,7 @@ pub fn render_meshes(scene: &construct_model::engine::Scene, doc: &Document) -> 
                 });
             }
             let (color, finish) = look.map_or((color, finish), |l| (linear(l.rgb), look_finish(l)));
-            out.push(construct_render::Mesh { positions, indices, color, finish, layers: layers.iter().filter(|(f, _)| Some(*f) == laid).map(|(_, l)| l.clone()).collect() });
+            out.push(construct_render::Mesh { positions, indices, color, finish, cover: cover.clone().filter(|_| look.is_none()), layers: layers.iter().filter(|(f, _)| Some(*f) == laid).map(|(_, l)| l.clone()).collect() });
         }
     }
     out
@@ -1374,6 +1389,13 @@ pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Resu
         }
         if let Some(t) = doc.body_textures.get(old) {
             cmds.push(Command::SetBodyTexture { body: new, texture: t.clone() });
+        }
+        // its file went with the features
+        if let Some(p) = doc.body_pictures.get(old)
+            && let Some(bytes) = doc.attachments.get(&p.picture)
+        {
+            cmds.push(Command::Attach { name: p.picture.clone(), bytes: bytes.clone() });
+            cmds.push(Command::SetBodyPicture { body: new, picture: Some(p.clone()) });
         }
     }
     Ok(cmds)

@@ -158,14 +158,30 @@ fn hit(o: vec3f, d: vec3f) -> Hit {
     return h;
 }
 
-// A pixel of a picture, linear, its colour times how solid it is.
-fn pixel(l: vec4u, x: f32, y: f32) -> vec4f {
-    let i = min(u32(max(y, 0.0)), l.z - 1u) * l.y + min(u32(max(x, 0.0)), l.y - 1u);
+// A pixel of a picture, linear, its colour times how solid it is; over an edge the picture
+// again, or its last pixel.
+fn pixel(l: vec4u, x: f32, y: f32, again: bool) -> vec4f {
+    let n = vec2f(f32(l.y), f32(l.z));
+    var q = max(vec2f(x, y), vec2f(0.0));
+    if (again) { q = vec2f(x, y) - n * floor(vec2f(x, y) / n); }
+    let i = min(u32(q.y), l.z - 1u) * l.y + min(u32(q.x), l.y - 1u);
     let c = unpack4x8unorm(mats[l.x + i / 4u][i % 4u]);
     return vec4f(pow(c.xyz, vec3f(2.2)), 1.0) * c.w;
 }
 
-// The pictures at q over a hit's colour, as Layer in picture.rs: paint, neither metal nor clear.
+// A picture at v, from 0 to 1, between its four nearest pixels.
+fn sample_picture(pic: vec4u, v: vec2f, again: bool) -> vec4f {
+    let s = v * vec2f(f32(pic.y), f32(pic.z)) - 0.5;
+    let b = floor(s);
+    let f = s - b;
+    return mix(mix(pixel(pic, b.x, b.y, again), pixel(pic, b.x + 1.0, b.y, again), f.x), mix(pixel(pic, b.x, b.y + 1.0, again), pixel(pic, b.x + 1.0, b.y + 1.0, again), f.x), f.y);
+}
+
+fn cover_side(pic: vec4u, turn: vec4f, x: f32, y: f32) -> vec4f {
+    return sample_picture(pic, vec2f(x * turn.x + y * turn.y, x * turn.z - y * turn.w), true);
+}
+
+// The pictures at q over a hit's colour, as Cover and Layer in picture.rs: paint, neither metal nor clear.
 fn lay(h0: Hit, q: vec3f) -> Hit {
     var h = h0;
     for (var k = 0u; k < (h.layers & 255u); k += 1u) {
@@ -176,6 +192,14 @@ fn lay(h0: Hit, q: vec3f) -> Hit {
         let out = bitcast<vec4f>(mats[i + 3u]);
         let turn = bitcast<vec4f>(mats[i + 4u]);
         let pic = mats[i + 5u];
+        if (o.w < 0.0) {
+            var w = pow(abs(h.n), vec3f(8.0));
+            w /= w.x + w.y + w.z;
+            let side = select(vec3f(1.0), vec3f(-1.0), h.n < vec3f(0.0));
+            let c = cover_side(pic, turn, q.y * side.x, q.z) * w.x + cover_side(pic, turn, -q.x * side.y, q.z) * w.y + cover_side(pic, turn, q.x * side.z, q.y) * w.z;
+            h.color = c.xyz + h.color * (1.0 - c.w);
+            continue;
+        }
         let d = q - o.xyz;
         var x = dot(d, across.xyz) - across.w;
         let y = dot(d, up.xyz) - up.w;
@@ -185,10 +209,7 @@ fn lay(h0: Hit, q: vec3f) -> Hit {
         }
         let v = vec2f(x * turn.x + y * turn.y, x * turn.z - y * turn.w) + 0.5;
         if (min(v.x, v.y) < 0.0 || max(v.x, v.y) > 1.0) { continue; }
-        let s = v * vec2f(f32(pic.y), f32(pic.z)) - 0.5;
-        let b = floor(s);
-        let f = s - b;
-        let c = mix(mix(pixel(pic, b.x, b.y), pixel(pic, b.x + 1.0, b.y), f.x), mix(pixel(pic, b.x, b.y + 1.0), pixel(pic, b.x + 1.0, b.y + 1.0), f.x), f.y) * out.w;
+        let c = sample_picture(pic, v, false) * out.w;
         h.color = c.xyz + h.color * (1.0 - c.w);
         h.metal *= 1.0 - c.w;
         h.trans *= 1.0 - c.w;

@@ -9477,6 +9477,9 @@ impl App {
         ui.strong("Appearance");
         self.looks_ui(ui);
         ui.separator();
+        ui.strong("Picture on a body");
+        self.body_picture_ui(ui);
+        ui.separator();
         ui.strong("Decals");
         self.decals_ui(ui);
         ui.separator();

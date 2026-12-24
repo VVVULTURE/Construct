@@ -154,8 +154,13 @@ pub enum Command {
         face: String,
         look: Option<crate::look::Look>,
     },
-    /// Replaces the pictures on faces. Their files are attached before; a `decal-` file that
-    /// none of them uses any more is dropped.
+    /// A picture all over a body, or none. Its file is attached before; a `picture-` or `decal-`
+    /// file that nothing uses any more is dropped.
+    SetBodyPicture {
+        body: BodyId,
+        picture: Option<crate::decal::BodyPicture>,
+    },
+    /// Replaces the pictures on faces, with their files as in SetBodyPicture.
     SetDecals {
         decals: Vec<crate::decal::Decal>,
     },
@@ -411,7 +416,10 @@ impl Command {
                 doc.body_names.retain(|b, _| !gone(b));
                 doc.body_appearance.retain(|b, _| !gone(b));
                 doc.face_looks.retain(|b, _| !gone(b));
-                doc.decals.retain(|d| !gone(&d.body));
+                doc.tidy_pictures(|doc| {
+                    doc.decals.retain(|d| !gone(&d.body));
+                    doc.body_pictures.retain(|b, _| !gone(b));
+                });
                 doc.body_materials.retain(|b, _| !gone(b));
                 doc.body_textures.retain(|b, _| !gone(b));
                 doc.body_finishes.retain(|b, _| !gone(b));
@@ -533,12 +541,23 @@ impl Command {
             },
             Command::SetDecals { decals } => {
                 crate::decal::check(decals, doc).map_err(CommandError::Invalid)?;
-                let old = std::mem::replace(&mut doc.decals, decals.clone());
-                for d in old.iter().filter(|d| d.picture.starts_with(crate::decal::PREFIX)) {
-                    if !decals.iter().any(|n| n.picture == d.picture) {
-                        doc.attachments.remove(&d.picture);
+                doc.tidy_pictures(|doc| doc.decals = decals.clone());
+            }
+            Command::SetBodyPicture { body, picture } => {
+                if let Some(p) = picture {
+                    p.check().map_err(CommandError::Invalid)?;
+                    if !doc.attachments.contains_key(&p.picture) {
+                        return Err(CommandError::Invalid(format!("the design has no file '{}'; attach it first", p.picture)));
                     }
                 }
+                doc.tidy_pictures(|doc| {
+                    for b in doc.alike(*body) {
+                        match picture {
+                            Some(p) => drop(doc.body_pictures.insert(b, p.clone())),
+                            None => drop(doc.body_pictures.remove(&b)),
+                        }
+                    }
+                });
             }
             Command::SetBodyProperties { body, properties } => {
                 crate::check_properties(properties).map_err(CommandError::Invalid)?;
@@ -823,6 +842,7 @@ impl Command {
             Command::SetMaterial { .. } => "Material".into(),
             Command::SetFaceLook { .. } => "Appearance".into(),
             Command::SetDecals { .. } => "Decal".into(),
+            Command::SetBodyPicture { .. } => "Body picture".into(),
             Command::SetBodyLook { .. } => "Appearance".into(),
             Command::SetBodyProperties { .. } => "Properties".into(),
             Command::SetExtraParts { .. } => "Parts list".into(),

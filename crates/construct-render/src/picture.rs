@@ -125,11 +125,12 @@ impl Picture {
 
     /// The linear colour, times how solid it is, `at` from the top left (0) to the bottom
     /// right (1), between the four nearest pixels.
-    fn sample(&self, at: Vec2) -> Vec4 {
+    fn sample(&self, at: Vec2, again: bool) -> Vec4 {
         let q = at * Vec2::new(self.size[0] as f32, self.size[1] as f32) - 0.5;
         let (i, f) = (q.floor(), q - q.floor());
         let px = |dx: f32, dy: f32| {
-            let on = |v: f32, n: usize| (v.max(0.0) as usize).min(n - 1);
+            // over an edge: the picture again, or its last pixel
+            let on = |v: f32, n: usize| if again { (v as i64).rem_euclid(n as i64) as usize } else { (v.max(0.0) as usize).min(n - 1) };
             linear(self.rgba[on(i.y + dy, self.size[1]) * self.size[0] + on(i.x + dx, self.size[0])])
         };
         px(0.0, 0.0).lerp(px(1.0, 0.0), f.x).lerp(px(0.0, 1.0).lerp(px(1.0, 1.0), f.x), f.y)
@@ -181,7 +182,7 @@ impl Layer {
 
     /// The linear colour at a point, times how solid it is there.
     pub(crate) fn colour(&self, p: Vec3) -> Vec4 {
-        self.within(p).map_or(Vec4::ZERO, |v| self.picture.sample(v) * self.opacity)
+        self.within(p).map_or(Vec4::ZERO, |v| self.picture.sample(v, false) * self.opacity)
     }
 
     /// As the shader has it; the last holds where its pixels are, and its size.
@@ -191,6 +192,41 @@ impl Layer {
         let f = |v: Vec3, w: f32| v.extend(w).to_array().map(f32::to_bits);
         let [w, h] = self.picture.size.map(|n| n as u32);
         [f(g.origin, g.radius), f(g.across, self.at.x), f(g.up, self.at.y), f(g.out, self.opacity), [c / self.size.x, s / self.size.x, s / self.size.y, c / self.size.y].map(f32::to_bits), [first, w, h, 0]]
+    }
+}
+
+/// A picture again and again all over a body, from the six sides of the world's box, mixed
+/// where a surface turns from one to another. One has its lower left corner at the origin.
+#[derive(Debug, Clone)]
+pub struct Cover {
+    pub picture: Arc<Picture>,
+    /// Width and height of one.
+    pub size: Vec2,
+    /// Radians it is turned to the left, seen from outside.
+    pub angle: f32,
+}
+
+impl Cover {
+    /// How much of each side there is on a surface facing `n`.
+    fn shares(n: Vec3) -> Vec3 {
+        let w = n.abs().powf(8.0);
+        w / w.element_sum()
+    }
+
+    /// The linear colour at a point of a surface facing `n`, times how solid it is.
+    pub(crate) fn colour(&self, p: Vec3, n: Vec3) -> Vec4 {
+        let (s, c) = self.angle.sin_cos();
+        let one = |x: f32, y: f32| self.picture.sample(Vec2::new(x * c + y * s, x * s - y * c) / self.size, true);
+        let w = Cover::shares(n);
+        let side = |n: f32| if n < 0.0 { -1.0 } else { 1.0 };
+        one(p.y * side(n.x), p.z) * w.x + one(-p.x * side(n.y), p.z) * w.y + one(p.x * side(n.z), p.y) * w.z
+    }
+
+    /// As the shader has it: a layer whose radius is below 0.
+    pub(crate) fn packed(&self, first: u32) -> [[u32; 4]; 6] {
+        let (s, c) = self.angle.sin_cos();
+        let [w, h] = self.picture.size.map(|n| n as u32);
+        [[0, 0, 0, (-1.0f32).to_bits()], [0; 4], [0; 4], [0; 4], [c / self.size.x, s / self.size.x, s / self.size.y, c / self.size.y].map(f32::to_bits), [first, w, h, 0]]
     }
 }
 
@@ -251,6 +287,33 @@ pub(crate) mod tests {
         for bad in [huge, vec![], b"GIF89a".to_vec(), JPEG[..60].to_vec(), vec![0; MOST_BYTES + 1]] {
             assert!(Picture::read(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn a_cover_repeats_from_every_side() {
+        // red green over blue white, 10 wide and high
+        let four = Arc::new(picture(2, 2, |x, y| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4]][x + 2 * y]));
+        let c = Cover { picture: four, size: Vec2::splat(10.0), angle: 0.0 };
+        let [red, green, blue, white] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0; 3]].map(|v| Vec3::from(v).extend(1.0));
+        let near = |c: &Cover, p: [f32; 3], n: Vec3, want: Vec4| {
+            let got = c.colour(p.into(), n);
+            assert!((got - want).length() < 1e-4, "{p:?} facing {n}: {got} for {want}");
+        };
+        // from the front right is +x, from behind -x, from the right +y; up is +z
+        for (p, want) in [([2.5, 0.0, 2.5], blue), ([7.5, 0.0, 2.5], white), ([2.5, 0.0, 7.5], red), ([7.5, 0.0, 7.5], green), ([-2.5, 0.0, -2.5], green), ([102.5, 0.0, 1007.5], red)] {
+            near(&c, p, -Vec3::Y, want);
+        }
+        near(&c, [2.5, 0.0, 2.5], Vec3::Y, white);
+        near(&c, [0.0, 7.5, 7.5], Vec3::X, green);
+        near(&c, [0.0, 7.5, 7.5], -Vec3::X, red);
+        near(&c, [7.5, 2.5, 0.0], Vec3::Z, white);
+        near(&c, [7.5, 2.5, 0.0], -Vec3::Z, blue);
+        // over the edge from one to the next: half of each
+        near(&c, [10.0, 0.0, 2.5], -Vec3::Y, (blue + white) / 2.0);
+        // half way round a corner: half from each side
+        near(&c, [2.5, 7.5, 2.5], Vec3::new(1.0, -1.0, 0.0).normalize(), (white + blue) / 2.0);
+        // a quarter to the left: what was on the right is above
+        near(&Cover { angle: std::f32::consts::FRAC_PI_2, ..c }, [-2.5, 0.0, 7.5], -Vec3::Y, white);
     }
 
     #[test]

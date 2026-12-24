@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub mod gpu;
 pub mod picture;
-pub use picture::{Layer, Picture, Place};
+pub use picture::{Cover, Layer, Picture, Place};
 
 /// Render quality, by Fusion's names: samples per pixel, or `None` to keep refining until
 /// stopped (Infinite).
@@ -97,6 +97,8 @@ pub struct Mesh {
     pub indices: Vec<u32>,
     pub color: [f32; 3],
     pub finish: Finish,
+    /// A picture all over it, in place of its colour.
+    pub cover: Option<Cover>,
     /// Pictures on it, each over those before it.
     pub layers: Vec<Layer>,
 }
@@ -591,6 +593,7 @@ pub struct Scene {
     nodes: Vec<Node>,
     colors: Vec<Vec3>,
     finishes: Vec<Finish>,
+    covers: Vec<Option<Cover>>,
     layers: Vec<Vec<Layer>>,
     ground_z: f32,
     extent: f32,
@@ -655,6 +658,7 @@ impl Scene {
             nodes: vec![],
             colors: meshes.iter().map(|m| Vec3::from(m.color)).collect(),
             finishes: meshes.iter().map(|m| m.finish).collect(),
+            covers: meshes.iter().map(|m| m.cover.clone()).collect(),
             layers: meshes.iter().map(|m| m.layers.clone()).collect(),
             ground_z: mn.z - (mx - mn).length() * 1e-4,
             extent: (mx - mn).length().max(1e-3),
@@ -825,10 +829,15 @@ impl Scene {
         best
     }
 
-    /// Puts the pictures at `p` over a hit's colour: paint, neither metal nor clear.
+    /// Puts the pictures at `p` over a hit's colour. Those that are laid on are paint, neither
+    /// metal nor clear.
     fn lay(&self, h: &mut Hit, p: Vec3) {
         if h.ground {
             return;
+        }
+        if let Some(l) = &self.covers[h.mesh] {
+            let c = l.colour(p, h.n);
+            h.color = c.truncate() + h.color * (1.0 - c.w);
         }
         for l in &self.layers[h.mesh] {
             let c = l.colour(p);
@@ -1114,7 +1123,7 @@ mod tests {
             }
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-        Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default(), layers: vec![] }
+        Mesh { positions, indices, color: [0.7, 0.72, 0.78], finish: Finish::default(), cover: None, layers: vec![] }
     }
 
     /// A light on an empty floor, on both tracers, against the square of the distance and the
@@ -1504,6 +1513,26 @@ mod tests {
             let im = draw(steel, [0.7; 3], vec![layer(four, 5.0)], on_gpu);
             for (x, y, most) in [(22, 22, 0), (37, 22, 1), (22, 37, 2)] {
                 let p = im.pixel(x, y);
+                assert!((0..3).all(|i| i == most || i32::from(p[most]) > i32::from(p[i]) + 60), "{x},{y}: {p:?} on the GPU: {on_gpu}");
+            }
+            // all over it: the metal stays metal, and each colour is where it was worked out
+            let red = std::sync::Arc::new(picture(3, 2, |_, _| [230, 40, 20, 255]));
+            let cover = |picture| Some(Cover { picture, size: glam::Vec2::splat(10.0), angle: 0.0 });
+            let covered = |color: [f32; 3], cover: Option<Cover>| {
+                let sc = Scene::new(&[Mesh { color, finish: steel, cover, ..cube(Vec3::ZERO, 10.0) }]);
+                match &gpu {
+                    Some((d, q, _)) if on_gpu => gpu::render_gpu(d, q, &sc, &cam, &st).unwrap(),
+                    _ => render_scene(&sc, &cam, &st, None),
+                }
+            };
+            let (a, b) = (covered([0.7; 3], cover(red)), covered(c, None));
+            let most = a.rgba.iter().zip(&b.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(most <= 1, "{most} on the GPU: {on_gpu}");
+            let four = std::sync::Arc::new(picture(2, 2, |x, y| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [0, 0, 0, 0]][x + 2 * y]));
+            let all = covered([0.7; 3], cover(four));
+            // to the right of the middle and below it the picture begins at its top left
+            for (x, y, most) in [(42, 42, 0), (17, 42, 1), (42, 17, 2)] {
+                let p = all.pixel(x, y);
                 assert!((0..3).all(|i| i == most || i32::from(p[most]) > i32::from(p[i]) + 60), "{x},{y}: {p:?} on the GPU: {on_gpu}");
             }
             // seen through where the picture is, and untouched beside it

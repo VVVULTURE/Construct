@@ -459,6 +459,7 @@ impl Document {
             same(&mut self.body_appearance, of, to);
             same(&mut self.body_finishes, of, to);
             same(&mut self.body_textures, of, to);
+            same(&mut self.body_pictures, of, to);
             same(&mut self.body_properties, of, to);
             self.face_looks.remove(&to);
             if let Some(f) = self.face_looks.get(&of) {

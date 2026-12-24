@@ -1889,6 +1889,65 @@ fn decals_lie_on_their_faces_and_travel_in_the_file() {
     assert!((round[0].radius - 6.0).abs() < 1e-3 && (round[0].origin - glam::DVec3::new(12.0, 15.0, 5.0)).length() < 1e-3 && (round[0].out - glam::DVec3::Y).length() < 1e-3, "{:?}", round[0]);
     // a design without any says nothing of them, so it is written as before
     assert!(!bare.to_json().contains("\"decals\":"));
+    // a picture all over the box, which its red top and the shaft are without; it goes with a
+    // copy of the box, and is there again after Bake
+    let mut tiled = doc.clone();
+    let red = construct_model::look::by_name("Gloss red").unwrap();
+    let all_over = construct_model::decal::BodyPicture { picture: "picture-tile.png".into(), width: 8.0, angle: 90.0 };
+    let set = |picture| Command::SetBodyPicture { body: b, picture };
+    assert!(set(Some(all_over.clone())).apply(&mut tiled).is_err(), "without its file");
+    for c in [
+        Command::Attach { name: "picture-tile.png".into(), bytes: png.clone() },
+        set(Some(all_over)),
+        Command::SetFaceLook { body: b, face: format!("{}:+z", b.0), look: Some(red) },
+        Command::SetComponents { components: vec![construct_model::Component { name: "Block".into(), bodies: vec![b], ..Default::default() }] },
+        Command::PlaceComponent { component: "Block".into(), translate: ["0", "50", "0"].map(String::from), axis: construct_model::OriginAxis::Z, angle: "0".into() },
+    ] {
+        c.apply(&mut tiled).unwrap();
+    }
+    let mut e = engine();
+    let scene = e.recompute(&tiled);
+    let covers = |m: &[construct_render::Mesh]| m.iter().map(|m| m.cover.as_ref().map(|c| (c.size.to_array(), (c.angle.to_degrees() * 10.0).round()))).collect::<Vec<_>>();
+    let is = Some(([8.0, 4.0], 900.0));
+    let m = construct_io::render_meshes(&scene, &tiled);
+    assert_eq!(covers(&m), [is, None, None, None, is, None]);
+    assert_eq!(construct_io::from_bytes(&construct_io::to_bytes(&tiled).unwrap()).unwrap(), tiled);
+    let cmds = construct_io::bake_commands(&mut e, &scene, &tiled).unwrap();
+    History::new().apply_all(&mut tiled, "Bake", &cmds).unwrap();
+    let m = construct_io::render_meshes(&engine().recompute(&tiled), &tiled);
+    assert_eq!(covers(&m), [is, None, is]);
+    // the file stays while the second body has it
+    for body in tiled.body_pictures.keys().copied().collect::<Vec<_>>() {
+        assert!(tiled.attachments.contains_key("picture-tile.png"));
+        Command::SetBodyPicture { body, picture: None }.apply(&mut tiled).unwrap();
+    }
+    assert!(!tiled.attachments.contains_key("picture-tile.png"));
+    // numbers in a file that no command would take: such a decal or picture is left out, and
+    // is not in the way of the others
+    let text = doc.to_json();
+    let from = |key: &str, bad: &str| {
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let bad: serde_json::Value = serde_json::from_str(bad).unwrap();
+        v["decals"][0][key] = bad.clone();
+        v["body_pictures"] = serde_json::json!({ b.to_string(): { "picture": "decal-badge.png", "width": 5.0, "angle": 0.0 } });
+        if key == "width" || key == "angle" {
+            v["body_pictures"][b.to_string()][key] = bad;
+        }
+        let mut d = Document::from_json(&v.to_string()).unwrap();
+        d.attachments = doc.attachments.clone();
+        d
+    };
+    for (key, bad, covered) in [("width", "0", false), ("width", "-4", false), ("width", "1e-300", false), ("width", "1e300", false), ("angle", "1e300", false), ("opacity", "9", true), ("opacity", "-3", true), ("at", "[1e300, 0]", true)] {
+        let mut d = from(key, bad);
+        let m = construct_io::render_meshes(&engine().recompute(&d), &d);
+        assert_eq!(m.iter().map(|m| m.layers.len()).sum::<usize>(), 1, "{key} {bad}");
+        assert_eq!(m.iter().any(|m| m.cover.is_some()), covered, "{key} {bad}");
+        let (damaged, mut other) = (d.decals[0].clone(), d.decals[1].clone());
+        other.angle = 5.0;
+        Command::SetDecals { decals: vec![damaged.clone(), other.clone()] }.apply(&mut d).unwrap();
+        Command::SetDecals { decals: vec![other] }.apply(&mut d).unwrap();
+        assert!(Command::SetDecals { decals: vec![damaged] }.apply(&mut d).is_err());
+    }
     // a damaged picture is left out, and the rest is drawn
     let mut torn = doc.clone();
     torn.attachments.insert("decal-badge.png".into(), png[..40].to_vec());

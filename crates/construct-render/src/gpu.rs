@@ -99,24 +99,30 @@ impl GpuTracer {
         // two rows a material, then the pictures' layers, then their pixels, four to a row
         let mut mats: Vec<[u32; 4]> = vec![];
         let mut next = 2 * scene.colors.len();
-        for ((c, f), l) in scene.colors.iter().zip(&scene.finishes).zip(&scene.layers) {
+        // a cover first, as the lowest layer
+        let laid = |i: usize| scene.layers[i].len().min(254) + usize::from(scene.covers[i].is_some());
+        for (i, (c, f)) in scene.colors.iter().zip(&scene.finishes).enumerate() {
             mats.push(v4(*c, f.metal).map(f32::to_bits));
             // where its layers begin, and how many there are
-            mats.push([f.roughness.to_bits(), f.transmission.to_bits(), f.pattern.id(), (next as u32) << 8 | l.len().min(255) as u32]);
-            next += 6 * l.len().min(255);
+            mats.push([f.roughness.to_bits(), f.transmission.to_bits(), f.pattern.id(), (next as u32) << 8 | laid(i) as u32]);
+            next += 6 * laid(i);
         }
         let mut pictures: Vec<&std::sync::Arc<crate::Picture>> = vec![];
-        for l in scene.layers.iter().flat_map(|l| l.iter().take(255)) {
+        for (cover, layers) in scene.covers.iter().zip(&scene.layers) {
             // one picture used again is there once
-            let mut first = next;
-            match pictures.iter().position(|p| std::sync::Arc::ptr_eq(p, &l.picture)) {
-                Some(i) => first += pictures[..i].iter().map(|p| p.pixels().len().div_ceil(4)).sum::<usize>(),
-                None => {
-                    first += pictures.iter().map(|p| p.pixels().len().div_ceil(4)).sum::<usize>();
-                    pictures.push(&l.picture);
+            let mut place = |picture| {
+                let i = pictures.iter().position(|p| std::sync::Arc::ptr_eq(p, picture)).unwrap_or(pictures.len());
+                if i == pictures.len() {
+                    pictures.push(picture);
                 }
+                (next + pictures[..i].iter().map(|p| p.pixels().len().div_ceil(4)).sum::<usize>()) as u32
+            };
+            if let Some(c) = cover {
+                mats.extend(c.packed(place(&c.picture)));
             }
-            mats.extend(l.packed(first as u32));
+            for l in layers.iter().take(254) {
+                mats.extend(l.packed(place(&l.picture)));
+            }
         }
         for p in pictures {
             mats.extend(p.pixels().chunks(4).map(|c| [0, 1, 2, 3].map(|i| c.get(i).map_or(0, |p| u32::from_le_bytes(*p)))));
