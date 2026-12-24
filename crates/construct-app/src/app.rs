@@ -9765,7 +9765,7 @@ impl App {
                     }
                 }
                 Err((p, e)) => {
-                    ui.label(RichText::new(format!("⚠ {}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())).color(Color32::from_rgb(230, 150, 90)))
+                    ui.label(RichText::new(format!("{} (not usable)", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())).color(Color32::from_rgb(230, 150, 90)))
                         .on_hover_text(e);
                 }
             }
