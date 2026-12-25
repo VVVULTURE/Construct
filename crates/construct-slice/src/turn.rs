@@ -316,6 +316,8 @@ pub fn gcode(t: &TurnPath) -> String {
     let deepest = t.finish.iter().chain(t.rough.iter().flatten()).map(|p| p.x).fold(f64::INFINITY, f64::min);
     let _ = writeln!(o, "(Z0 is the model's origin: the part goes from Z{:.3} to Z{:.3}, the stock has to end at Z{:.3})", t.zs[0], t.zs[t.zs.len() - 1], t.z_end);
     let _ = writeln!(o, "(the tool goes down to Z{deepest:.3}: chuck and jaws have to stay below that)");
+    // v = pi D n: what the chuck, the jaws and the stock have to bear is for the one at the machine to judge
+    let _ = writeln!(o, "(at {:.0} rpm the outside of the stock goes {:.0} m/min: chuck, jaws and tool have to be made for that)", s.spindle_rpm, std::f64::consts::PI * 2.0 * t.stock_radius * s.spindle_rpm / 1000.0);
     o += "(written for LinuxCNC: where G7, G90 or G95 mean something else, as on many Fanuc lathes, it must not be run)\n";
     o += "G18 G21 G90 G95 G7 (XZ plane, mm, absolute, feed per rev, diameter mode)\n";
     let _ = writeln!(o, "G97 S{:.0} M3", s.spindle_rpm);

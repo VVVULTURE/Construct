@@ -148,6 +148,43 @@ fn opt(args: &[String], name: &str) -> Option<String> {
         .and_then(|i| args.get(i + 1).cloned())
 }
 
+/// The options of the commands that write programs for a machine: those with a value, and those without.
+const MACHINE: [(&str, &[&str], &[&str]); 5] = [
+    ("mill", &["--tool", "--flute", "--stepover", "--stepdown", "--allowance", "--drill", "--rpm", "--feed", "--tool-name", "--material", "--max-rpm", "--post", "--post-file", "--sheet", "--setup"], &["--no-finish", "--no-sim", "--force"]),
+    ("cut", &["--kerf", "--feed", "--power", "--z"], &["--force"]),
+    ("nest", &["--sheet", "--spacing", "--kerf", "--feed", "--qty", "--svg", "--sheets"], &["--no-rotate", "--force"]),
+    ("turn", &["--axis", "--stock", "--doc", "--allowance", "--plunge", "--nose", "--rpm"], &["--force"]),
+    ("finish", &["--cutter", "--tool", "--stepover", "--step", "--margin", "--floor", "--tolerance", "--rpm", "--feed"], &["--along-y", "--force"]),
+];
+
+/// Refuses what such a command does not know. A mistyped option would be left out without a word, and the machine
+/// would run with a speed or a depth nobody asked for.
+fn only_known(args: &[String]) -> Result<(), String> {
+    let Some((name, values, flags)) = args.first().and_then(|a| MACHINE.iter().find(|m| m.0 == a)) else { return Ok(()) };
+    let mut seen: Vec<&str> = Vec::new();
+    let mut rest = args[1..].iter().enumerate();
+    while let Some((n, a)) = rest.next() {
+        let a = a.as_str();
+        if n < 2 && !a.starts_with("--") {
+            continue;
+        }
+        if n < 2 {
+            return Err(format!("construct {name} needs the design and the file to write first, before {a}"));
+        }
+        if !values.contains(&a) && !flags.contains(&a) {
+            return Err(format!("construct {name} does not know {a}; it takes {}", values.iter().chain(*flags).copied().collect::<Vec<_>>().join(", ")));
+        }
+        if seen.contains(&a) {
+            return Err(format!("{a} is given twice"));
+        }
+        seen.push(a);
+        if values.contains(&a) && rest.next().is_none_or(|(_, v)| v.starts_with("--")) {
+            return Err(format!("{a} needs a value after it"));
+        }
+    }
+    Ok(())
+}
+
 fn report(doc: &Document, scene: &Scene) {
     println!(
         "{}  ({} features, units {}, kernel ogeom)",
@@ -279,7 +316,7 @@ fn main() -> ExitCode {
         print!("{USAGE}");
         return ExitCode::from(2);
     };
-    let r = guarded(|| match cmd {
+    let r = only_known(&args).and_then(|()| guarded(|| match cmd {
         "--version" | "-V" => {
             println!(
                 "construct {} (kernel ogeom 0.24.3)",
@@ -2172,7 +2209,7 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
-    });
+    }));
     match r {
         Ok(c) => c,
         Err(e) => fail(e),
@@ -2366,4 +2403,46 @@ fn tool_library_path() -> std::path::PathBuf {
         std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
     };
     base.unwrap_or_else(|| std::path::PathBuf::from(".")).join("Construct").join("tools.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `turn --depth 50` wrote a program with the depth it had by itself, and said nothing: it is called --doc.
+    #[test]
+    fn a_mistyped_option_writes_no_program() {
+        let say = |line: &str| only_known(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
+        for good in [
+            "mill a.construct b.nc", "mill a.construct b.nc --tool 6 --rpm 9000 --no-sim --force", "mill a.construct b.nc --setup Top --post-file my.json --sheet s.html", "turn a.construct b.nc --axis x --doc 0.5",
+            "finish a.construct b.nc --floor -5 --along-y", "cut a.construct b.nc --z -2.5", "nest a.construct b.nc --sheet 600x400 --no-rotate --sheets 3", "info a.construct --whatever", "",
+        ] {
+            assert_eq!(say(good), Ok(()), "{good}");
+        }
+        for (bad, why) in [
+            ("turn a.construct b.nc --depth 50", "does not know --depth"), ("mill a.construct b.nc --rmp 500", "does not know --rmp"), ("mill a.construct b.nc --rpm=500", "does not know --rpm=500"),
+            ("mill a.construct b.nc -rpm 500", "does not know -rpm"), ("cut a.construct b.nc 0.2", "does not know 0.2"), ("nest a.construct b.nc --power 200", "does not know --power"),
+            ("mill a.construct b.nc --rpm", "needs a value"), ("mill a.construct b.nc --rpm --force", "needs a value"), ("mill a.construct b.nc --feed 100 --feed 900", "given twice"), ("finish a.construct --force", "file to write first"),
+        ] {
+            assert!(say(bad).is_err_and(|e| e.contains(why)), "{bad}: {:?}", say(bad));
+        }
+    }
+
+    /// What the help promises is taken.
+    #[test]
+    fn the_help_names_only_options_there_are() {
+        let mut of = None;
+        let mut found = 0;
+        for l in USAGE.lines() {
+            if let Some(c) = l.strip_prefix("  construct ") {
+                of = MACHINE.iter().find(|m| c.split_whitespace().next() == Some(m.0));
+            }
+            let Some((name, values, flags)) = of else { continue };
+            for o in l.split(|c: char| !(c.is_ascii_lowercase() || c == '-')).filter(|o| o.starts_with("--") && o.len() > 2) {
+                assert!(values.contains(&o) || flags.contains(&o), "{name} {o}");
+                found += 1;
+            }
+        }
+        assert!(found > 40, "{found}");
+    }
 }
