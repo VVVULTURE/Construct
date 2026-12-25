@@ -315,3 +315,52 @@ fn a_boss_does_not_lose_its_end() {
         }
     }
 }
+
+/// Delete Face on the flat end of a ball, on a knob and in a dent: the ball closes, by the cap that was
+/// missing. The end of a rounded post has nothing to close on.
+#[test]
+fn a_ball_without_its_flat_end_closes() {
+    let mut k = OgeomSession::new();
+    let r = 5.0;
+    let cap = |h: f64| PI * h * h * (r - h / 3.0);
+    let flat = |k: &OgeomSession, b: BodyH, n: DVec3, p: DVec3| k.faces(b).unwrap().into_iter().find(|f| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.cross(n).length() < 1e-9 && (i.point - p).dot(n).abs() < 1e-9 && i.area < 90.0)).unwrap();
+    let mirrored = glam::DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0));
+    for tilt in [0.0f64, 0.3] {
+        for lie in [DVec3::Z, -DVec3::Z, DVec3::X] {
+            for high in [3.0, 1.0, -0.5] {
+                // the ball's middle, and the end above it, tilted
+                let c = DVec3::new(12.0, 10.0, 7.0);
+                let n = DVec3::new(tilt.sin(), 0.0, tilt.cos());
+                let end = c + n * high;
+                let x = lie.any_orthonormal_vector();
+                let ball = k.primitive(&Primitive::Sphere { r }, &Frame3 { origin: c, x, y: lie.cross(x) }).unwrap().body;
+                let y = DVec3::Y;
+                let over = k.primitive(&Primitive::Box { dx: 40.0, dy: 40.0, dz: 20.0 }, &Frame3 { origin: end - y.cross(n) * 20.0 - y * 20.0, x: y.cross(n), y }).unwrap().body;
+                let cut = k.boolean(ball, over, BoolOp::Subtract).unwrap().body;
+                let low = k.primitive(&Primitive::Box { dx: 24.0, dy: 20.0, dz: 4.0 }, &Frame3::WORLD).unwrap().body;
+                let knob = k.boolean(low, cut, BoolOp::Union).unwrap().body;
+                // the same upside down as a dent: what is left of a block without it
+                let block = k.primitive(&Primitive::Box { dx: 24.0, dy: 20.0, dz: 16.0 }, &Frame3 { origin: DVec3::new(0.0, 0.0, 4.0), ..Frame3::WORLD }).unwrap().body;
+                let dent = k.boolean(block, cut, BoolOp::Subtract).unwrap().body;
+                for (body, sign) in [(knob, 1.0), (dent, -1.0)] {
+                    let image = k.transform(body, &mirrored).unwrap().body;
+                    for (b, m) in [(body, glam::DMat4::IDENTITY), (image, mirrored)] {
+                        let f = flat(&k, b, m.transform_vector3(n), m.transform_point3(end));
+                        let o = k.remove_faces(b, &[f]).unwrap().body;
+                        let grown = k.mass(o).unwrap().volume - k.mass(b).unwrap().volume;
+                        assert!((grown - sign * cap(r - high)).abs() < 1e-5, "{tilt} {lie} {high} {sign}: {grown} for {}", cap(r - high));
+                        assert!(k.check(o).unwrap().is_empty());
+                        assert_eq!(k.faces(o).unwrap().len(), k.faces(b).unwrap().len() - 1);
+                    }
+                }
+            }
+        }
+    }
+    for q in [1.0, 2.5, 2.9] {
+        let post = k.primitive(&Primitive::Cylinder { r: 3.0, h: 6.0 }, &Frame3::WORLD).unwrap().body;
+        let rim = k.edges(post).unwrap().into_iter().find(|e| k.edge_info(*e).is_ok_and(|i| (i.start.z - 6.0).abs() < 1e-9 && i.circle.is_some())).unwrap();
+        let b = k.fillet(post, &[rim], q).unwrap().body;
+        let f = flat(&k, b, DVec3::Z, DVec3::Z * 6.0);
+        assert!(k.remove_faces(b, &[f]).is_err());
+    }
+}

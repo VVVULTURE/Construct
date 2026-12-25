@@ -14,6 +14,10 @@ pub(crate) fn plain(text: &str, cannot: &str) -> Option<String> {
     let said = SORTS.iter().find_map(|s| said.strip_prefix(s)).unwrap_or(said);
     // what it says of its own documentation is always the last
     let said = said.split("; see docs/").next().unwrap_or(said);
+    // (it says no more than that; what is left to do is to go without that edge)
+    if said.starts_with("the blend engine builds no ") {
+        return Some(format!("{before}{cannot}: at least one of them cannot be done, mostly where a curved face meets another at a slant. Try them one by one, and leave that one out"));
+    }
     let said = match said.split_once(" check: [Problem {") {
         // a result it made and found bad: the first thing that is wrong with it
         Some((_, list)) => match list.split_once("what: \"").map(|w| w.1.split(['"', ':', '(']).next().unwrap_or_default()) {
@@ -78,6 +82,10 @@ mod tests {
                 "no: a blend of radius 2 on the edge through (7.756, -5.161, 20) sets back 2 across a face that does not reach so far",
             ),
             ("body Box1: the kernel could not perform the operation: not done: 3 of 4 did not close; see docs/CAPABILITIES.md, \"Blends\"", "body Box1: no: 3 of 4 did not close"),
+            (
+                "the kernel could not perform the operation: construction failed: the blend engine builds no chamfer of this kind here: the edge's faces, its seat or the request lie outside what it chamfers; see docs/CAPABILITIES.md",
+                "no: at least one of them cannot be done, mostly where a curved face meets another at a slant. Try them one by one, and leave that one out",
+            ),
             ("the kernel could not perform the operation: off by 1.5e-7 at 0.0004, not 12.", "no: off by 1.5e-7 at 0.0004, not 12."),
             ("the kernel could not perform the operation: a { x: b", "no: a { x: b"),
         ] {

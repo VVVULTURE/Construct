@@ -34,3 +34,8 @@ cut off at a slant is refused. The test is `a_cone_without_its_narrow_end_has_a_
 A seventh, in `src/defeature.rs` (`runs_out`): the end of a round boss, or the bottom of a hole, taken away left its wall
 bounded at one end only, and nothing said. Such a removal is refused now. The test is
 `a_boss_does_not_lose_its_end` in `construct-kernel-ogeom/tests/moving.rs`.
+
+`runs_out` asks every wall that goes round, a ring and a ball as well. The flat end of a ball taken away made a body of
+the wrong size, half the time with nothing said: now the ball closes (`ball_closed`, by the cap that is missing, as
+`run_to_tip` does for a cone), and it is refused where the volume does not change by just that cap. The test is
+`a_ball_without_its_flat_end_closes` in `construct-kernel-ogeom/tests/moving.rs`.

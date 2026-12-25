@@ -424,6 +424,7 @@ fn crossed(e: KernelError, help: &str) -> String {
 
 const THICK: &str = "walls this thick run into each other here, as they do at a step narrower than the wall: try a thinner wall, or open another face";
 const FAR: &str = "faces moved this far run into each other here, as they do at a step narrower than the distance: try a shorter one";
+const OPEN: &str = "the faces around do not close the gap without running into each other: pick every face of the hole, pocket or boss";
 const STEEP: &str = "faces tilted this far run into others here: try a smaller angle, or other faces";
 
 /// Two bodies that overlap (volume > 0) or sit closer than a clearance.
@@ -1611,6 +1612,9 @@ impl Engine {
                 None => self.kernel.remove_faces(b.h, &hs),
             }
             .map_err(ke)?;
+            if dist.is_none() {
+                self.still_sound(b.h, &out, OPEN)?;
+            }
             let names = self.name(fid, &out, vec![&b.names])?;
             st.bodies.insert(bid, BodyState { h: out.body, names });
         }

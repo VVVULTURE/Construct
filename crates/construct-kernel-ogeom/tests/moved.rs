@@ -254,3 +254,37 @@ fn a_mirrored_body_is_the_body_mirrored() {
     }
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// A body in two pieces stays in two pieces whatever is done to it, and can be moved and mirrored
+/// after that: one of them was turned inside out, and its volume taken off instead of added.
+#[test]
+fn a_body_in_two_pieces_can_be_moved_after_every_step() {
+    let mut k = OgeomSession::new();
+    let at = |x: f64, y: f64, z: f64| Frame3 { origin: DVec3::new(x, y, z), ..Frame3::WORLD };
+    let bx = |k: &mut OgeomSession, d: [f64; 3], f: Frame3| k.primitive(&Primitive::Box { dx: d[0], dy: d[1], dz: d[2] }, &f).unwrap().body;
+    let block = bx(&mut k, [20.0, 14.0, 8.0], Frame3::WORLD);
+    let slot = bx(&mut k, [4.0, 30.0, 30.0], at(8.0, -5.0, -5.0));
+    // with a cavity in the one piece as well, which stays a cavity
+    let hollow = k.primitive(&Primitive::Sphere { r: 2.0 }, &at(16.0, 7.0, 4.0)).unwrap().body;
+    let two = k.boolean(block, slot, BoolOp::Subtract).unwrap().body;
+    let with = k.boolean(two, hollow, BoolOp::Subtract).unwrap().body;
+    let ball = 32.0 * std::f64::consts::PI / 3.0;
+    let lean = 0.1f64;
+    for (b, off) in [(two, 0.0), (with, ball)] {
+        let end = k.faces(b).unwrap().into_iter().find(|f| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.x < -0.9 && i.point.x < 1.0)).unwrap();
+        let made = [
+            ("Draft", k.draft(b, &[end], &Frame3::WORLD, DVec3::Z, lean).unwrap().body, 1792.0 - 14.0 * 32.0 * lean.tan() - off),
+            ("Press Pull", k.offset_faces(b, &[end], 1.0).unwrap().body, 1904.0 - off),
+            ("Move Faces", k.move_faces(b, &[end], &DMat4::from_translation(DVec3::X)).unwrap().body, 1680.0 - off),
+            ("Offset Body", k.offset_body(b, 0.5, false).unwrap().body, 2430.0 - off * 1.5f64.powi(3) / 8.0),
+        ];
+        for (what, b, right) in made {
+            assert_eq!(k.solids(b).unwrap().len(), 2, "{what}");
+            for m in [DMat4::IDENTITY, DMat4::from_translation(DVec3::Y), DMat4::from_axis_angle(DVec3::new(1.0, 2.0, 3.0).normalize(), 0.7), DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0))] {
+                let c = k.transform(b, &m).unwrap().body;
+                let v = k.mass(c).unwrap().volume;
+                assert!((v - right).abs() < 1e-6 && k.check(c).unwrap().is_empty(), "{what}: {v} for {right}");
+            }
+        }
+    }
+}

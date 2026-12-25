@@ -344,9 +344,9 @@ fn remove_faces_own(
 }
 
 /// Construct: whether a face round an axis has no end one way: its rims go
-/// once round it in all, where those of a band go round and back. Asked of
-/// the walls that nothing closes by itself, a cylinder, a cone and an
-/// extrusion; `false` where an edge has no pcurve to read.
+/// once round it in all, where those of a band go round and back. A ball
+/// that ends at its pole and a cone that ends at its tip have an edge there
+/// that goes back. `false` where an edge has no pcurve to read.
 fn runs_out(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<bool> {
     use ogeom_geom::Curve2d as _;
     let Some(id) = model
@@ -359,15 +359,11 @@ fn runs_out(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<bool> {
     let Some(surface) = model.geometry().surface(id) else {
         ogeom_bail!(Dangling, "a surface is not in this model");
     };
-    if !matches!(
-        surface,
-        SurfaceGeometry::Cylinder(_) | SurfaceGeometry::Cone(_) | SurfaceGeometry::Extrusion(_)
-    ) || !surface.is_periodic_u()
-    {
+    if !surface.is_periodic_u() && !surface.is_periodic_v() {
         return Ok(false);
     }
-    let ((from, to), _) = surface.domain();
-    let mut round = 0.0;
+    let (us, vs) = surface.domain();
+    let mut round = ogeom_math::Vector2::new(0.0, 0.0);
     for wire in model.ordered_children_of(face)? {
         for edge in model.ordered_children_of(&wire)? {
             let Some(EdgeRepr::PCurve { curve, range, .. } | EdgeRepr::Seam { forward: curve, range, .. }) = model
@@ -380,21 +376,23 @@ fn runs_out(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<bool> {
             let Some(image) = model.geometry().pcurve(*curve) else {
                 ogeom_bail!(Dangling, "a pcurve is not in this model");
             };
-            let along = image.point_at(range.1, tol)?.x - image.point_at(range.0, tol)?.x;
-            round += if edge.orientation() == ogeom_topo::Orientation::Reversed {
-                -along
+            let along = image.point_at(range.1, tol)? - image.point_at(range.0, tol)?;
+            round = if edge.orientation() == ogeom_topo::Orientation::Reversed {
+                round - along
             } else {
-                along
+                round + along
             };
         }
     }
-    Ok(round.abs() > (to - from) / 2.0)
+    Ok(surface.is_periodic_u() && round.x.abs() > (us.1 - us.0) / 2.0
+        || surface.is_periodic_v() && round.y.abs() > (vs.1 - vs.0) / 2.0)
 }
 
-/// Construct: the narrow end of a cone taken away: the cone runs on to its
-/// tip. Closed by the piece that is missing, joined where the material lies
-/// inside the cone and cut where it lies outside, and the two pieces of the
-/// cone made one face again. `None` where `face` is no such end.
+/// Construct: the narrow end of a cone or the flat end of a ball taken away:
+/// the cone runs on to its tip, the ball round to where it closes. Closed by
+/// the piece that is missing, joined where the material lies inside and cut
+/// where it lies outside, and the two pieces of the wall made one face
+/// again. `None` where `face` is no such end.
 fn run_to_tip(
     model: &mut Model,
     solid: &Shape,
@@ -421,10 +419,14 @@ fn run_to_tip(
     let Some(beside) = beside else {
         return Ok(None);
     };
-    let SurfaceGeometry::Cone(c) = placed_surface(model, &beside, tol)? else {
-        return Ok(None);
-    };
     let (at, out) = ogeom_algo::face_normal(model, face, tol)?;
+    let c = match placed_surface(model, &beside, tol)? {
+        SurfaceGeometry::Cone(c) => c,
+        SurfaceGeometry::Sphere(ball) => {
+            return ball_closed(model, solid, face, &beside, ball.sphere(), (at, out), tol);
+        }
+        _ => return Ok(None),
+    };
     let (tip, axis) = (c.cone().apex(), c.cone().frame().z().vector());
     let (on, side) = ogeom_algo::face_normal(model, &beside, tol)?;
     let off = (on - tip) - axis * (on - tip).dot(axis);
@@ -452,10 +454,28 @@ fn run_to_tip(
         tol,
     )?;
     let piece = ogeom_algo::make_cone(model, frame, 0.0, radius, height, tol)?;
+    let on_rim = |p: Point| {
+        (p.distance(foot) - radius).abs() <= tol.confusion() * 10.0
+            && (p - foot).dot(on_out).abs() <= tol.confusion() * 10.0
+    };
+    with_piece(model, solid, face, &piece.shape, within, &on_rim, tol).map(Some)
+}
+
+/// The solid with the piece missing at `face` joined or cut, its wall one
+/// face again.
+fn with_piece(
+    model: &mut Model,
+    solid: &Shape,
+    face: &Shape,
+    piece: &Shape,
+    within: bool,
+    on_rim: &dyn Fn(Point) -> bool,
+    tol: Tolerances,
+) -> OgeomResult<Built> {
     let joined = if within {
-        crate::fuse(model, solid, &piece.shape, tol)?
+        crate::fuse(model, solid, piece, tol)?
     } else {
-        crate::cut(model, solid, &piece.shape, tol)?
+        crate::cut(model, solid, piece, tol)?
     };
     let (whole, _) = ogeom_algo::unify_same_domain(model, &joined.shape, tol)?;
     let mut history = joined.history.then(&whole.history);
@@ -465,17 +485,63 @@ fn run_to_tip(
         let Some(data) = model.node(&vertex).and_then(|n| n.data().as_vertex()) else {
             continue;
         };
-        let p = vertex.transform(model.datums())?.apply(data.point);
-        if (p.distance(foot) - radius).abs() <= tol.confusion() * 10.0
-            && (p - foot).dot(on_out).abs() <= tol.confusion() * 10.0
-        {
+        if on_rim(vertex.transform(model.datums())?.apply(data.point)) {
             rejoined.insert(vertex.node());
         }
     }
     let (one, _) = ogeom_algo::merge_seams_at(model, &whole.shape, &rejoined, tol)?;
     history = history.then(&one.history);
     history.delete(face);
-    Ok(Some(Built::new(one.shape, history)))
+    Ok(Built::new(one.shape, history))
+}
+
+/// The flat end `face` of a ball's wall `beside` taken away, as
+/// [`run_to_tip`] does a cone's: `at` and `out` a point of the end and its
+/// normal. Refused where the volume does not change by the cap that was
+/// missing, as where something else stands in its way.
+fn ball_closed(
+    model: &mut Model,
+    solid: &Shape,
+    face: &Shape,
+    beside: &Shape,
+    ball: ogeom_math::Sphere,
+    (at, out): (Point, ogeom_math::Vector),
+    tol: Tolerances,
+) -> OgeomResult<Option<Built>> {
+    let (centre, r) = (ball.frame().origin(), ball.radius());
+    let (on, side) = ogeom_algo::face_normal(model, beside, tol)?;
+    let within = side.dot(on - centre) > 0.0;
+    let on_out = if within { out } else { -out };
+    // how high the missing cap is
+    let height = r - (at - centre).dot(on_out);
+    if height <= tol.confusion() || height >= 2.0 * r - tol.confusion() {
+        return Ok(None);
+    }
+    let foot = centre + on_out * (r - height);
+    let frame = ogeom_math::Frame::about(foot, ogeom_math::Direction::new(on_out, tol)?);
+    // (on the chart the wall has, so that the two are one ball again)
+    let whole = ogeom_algo::make_sphere(model, ball.frame(), r, tol)?;
+    let beyond = ogeom_algo::make_cylinder(model, frame, 2.0 * r, 3.0 * r, tol)?;
+    let cap = crate::common(model, &whole.shape, &beyond.shape, tol)?;
+    let radius = (height * (2.0 * r - height)).sqrt();
+    let on_rim = |p: Point| {
+        (p.distance(foot) - radius).abs() <= tol.confusion() * 10.0
+            && (p - foot).dot(on_out).abs() <= tol.confusion() * 10.0
+    };
+    let built = with_piece(model, solid, face, &cap.shape, within, &on_rim, tol)?;
+    let volume = |model: &Model, s: &Shape| -> OgeomResult<f64> {
+        Ok(ogeom_algo::volume_properties(model, s, ogeom_mesh::Deflection::default(), tol)?.mass)
+    };
+    let missing = core::f64::consts::PI * height * height * (r - height / 3.0);
+    let grown = volume(model, &built.shape)? - volume(model, solid)?;
+    let right = if within { missing } else { -missing };
+    if (grown - right).abs() > 1e-6 * missing.max(1.0) {
+        ogeom_bail!(
+            Construction,
+            "the ball cannot be closed where this end was: something else is in its way"
+        );
+    }
+    Ok(Some(built))
 }
 
 /// A face's surface, carried into space by the face's own placement.

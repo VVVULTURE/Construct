@@ -2677,30 +2677,50 @@ fn rebuilt_in(
     // closed. The faces carried their use-orientations through; a shell
     // has one too, and one used reversed reads inside out if its rebuilt
     // shell forgets it.
-    let mut shells = Vec::new();
+    //
+    // Construct: a body in several pieces is a compound of solids, and stays
+    // one. All their shells in one solid read right as long as nobody made
+    // the solid again; moved or mirrored, every piece but the first was
+    // taken for a void and turned inside out.
+    let pieces = match model.kind_of(solid)? {
+        ShapeType::Compound => explore(model, solid, Filter::OfType(ShapeType::Solid))?,
+        _ => vec![solid.clone()],
+    };
+    let mut made = Vec::with_capacity(pieces.len());
     let mut taken = 0;
-    for old in model.children_of(solid)? {
-        let count = explore(model, &old, Filter::OfType(ShapeType::Face))?.len();
-        let Some(own) = rebuilt_faces.get(taken..taken + count) else {
-            ogeom_bail!(Construction, "the offset solid did not close");
-        };
-        taken += count;
-        let sewn = sew(model, own, tol)?;
-        if sewn.shells.len() != 1 || !ogeom_algo::is_shell_closed(model, &sewn.shells[0])? {
+    for piece in &pieces {
+        let mut shells = Vec::new();
+        for old in model.children_of(piece)? {
+            let count = explore(model, &old, Filter::OfType(ShapeType::Face))?.len();
+            let Some(own) = rebuilt_faces.get(taken..taken + count) else {
+                ogeom_bail!(Construction, "the offset solid did not close");
+            };
+            taken += count;
+            let sewn = sew(model, own, tol)?;
+            if sewn.shells.len() != 1 || !ogeom_algo::is_shell_closed(model, &sewn.shells[0])? {
+                ogeom_bail!(Construction, "the offset solid did not close");
+            }
+            shells.push(if old.orientation() == Orientation::Reversed {
+                sewn.shells[0].reversed()
+            } else {
+                sewn.shells[0].clone()
+            });
+        }
+        if shells.is_empty() {
             ogeom_bail!(Construction, "the offset solid did not close");
         }
-        shells.push(if old.orientation() == Orientation::Reversed {
-            sewn.shells[0].reversed()
-        } else {
-            sewn.shells[0].clone()
-        });
+        // Put together raw: `make_solid` would turn an inside-out shell to
+        // face out, and the guard below reads it.
+        made.push(model.add_solid(&shells)?);
     }
-    if shells.is_empty() || taken != rebuilt_faces.len() {
+    if made.is_empty() || taken != rebuilt_faces.len() {
         ogeom_bail!(Construction, "the offset solid did not close");
     }
-    // Put together raw: `make_solid` would turn an inside-out shell to
-    // face out, and the guard below reads it.
-    let offset = model.add_solid(&shells)?;
+    let offset = if made.len() == 1 {
+        made.remove(0)
+    } else {
+        model.add_compound(&made)?
+    };
 
     // The one global guard the local checks cannot give: an offset that
     // moved faces past each other builds a shell that is closed and inside

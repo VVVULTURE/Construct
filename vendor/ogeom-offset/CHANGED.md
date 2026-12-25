@@ -58,3 +58,8 @@ Circles of a mirrored body keep running the way they ran (`same_hand` in `shape.
 `thick.rs`). `Frame::new` makes right-handed frames only, so the arcs of a mirrored body, whose frames are left-handed,
 were rebuilt as the rest of their circles: offsets had wrong volumes that no check noticed, and hollowing was refused.
 The test is `a_mirrored_body_is_offset_hollowed_and_thickened_as_it_was` in `construct-kernel-ogeom/tests/offsets.rs`.
+
+A body in several pieces stays a compound of solids (`src/shape.rs`, where the shells are put together). Offsetting,
+drafting and moving faces put the shells of all pieces into one solid; moved or mirrored after that, every piece but the
+first was taken for a cavity and turned inside out. The test is `a_body_in_two_pieces_can_be_moved_after_every_step` in
+`construct-kernel-ogeom/tests/moved.rs`.

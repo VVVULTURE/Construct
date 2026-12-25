@@ -327,3 +327,41 @@ fn rims_are_rounded_on_a_mirrored_body() {
         }
     }
 }
+
+/// The rim of a ball in a block is in several arcs: a click on any of them takes the whole rim, for
+/// rounds and for bevels, on the body and on its mirror image.
+#[test]
+fn one_arc_of_a_rim_stands_for_all_of_it() {
+    let mut k = OgeomSession::new();
+    let block = k.primitive(&Primitive::Box { dx: 24.0, dy: 20.0, dz: 6.2 }, &Frame3::WORLD).unwrap().body;
+    for (z, r, op) in [(-0.2, 3.4, BoolOp::Subtract), (5.0, 4.0, BoolOp::Union)] {
+        let ball = k.primitive(&Primitive::Sphere { r }, &Frame3 { origin: DVec3::new(12.0, 8.4, z), ..Frame3::WORLD }).unwrap().body;
+        let b = k.boolean(block, ball, op).unwrap().body;
+        let image = k.transform(b, &glam::DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0))).unwrap().body;
+        let plane = if z < 0.0 { 0.0 } else { 6.2 };
+        let mut took: Vec<Vec<f64>> = vec![vec![]; 4];
+        for body in [b, image] {
+            let whole = k.mass(body).unwrap().volume;
+            // (the ball's edge at its pole has no points)
+            let on = |e: &EdgeInfo| e.circle.is_some_and(|c| (c.0.z - plane).abs() < 1e-6) && (e.start.z - plane).abs() < 1e-6 && (e.mid.z - plane).abs() < 1e-6;
+            let rim: Vec<EdgeH> = k.edges(body).unwrap().into_iter().filter(|e| k.edge_info(*e).is_ok_and(|e| on(&e))).collect();
+            assert!(rim.len() > 1);
+            for picked in rim.iter().take(1).map(|e| vec![*e]).chain([rim.clone()]) {
+                let made = [
+                    k.fillet(body, &picked, 0.3).unwrap(),
+                    k.chamfer(body, &picked, 0.3).unwrap(),
+                    k.round_edges(body, &[RoundSet { edges: picked.clone(), how: EdgeRound::Ball(0.3), flip: false }], false).unwrap(),
+                    k.round_edges(body, &[RoundSet { edges: picked.clone(), how: EdgeRound::Chord(0.3), flip: false }], false).unwrap(),
+                ];
+                for (n, o) in made.into_iter().enumerate() {
+                    assert!(k.check(o.body).unwrap().is_empty());
+                    took[n].push(whole - k.mass(o.body).unwrap().volume);
+                }
+            }
+        }
+        for t in &took {
+            // (on the body the engine fits its round to the arcs, on the image it turns one round)
+            assert!(t.iter().all(|v| (v - t[0]).abs() < 1e-3 * t[0].abs()), "{z}: {took:?}");
+        }
+    }
+}

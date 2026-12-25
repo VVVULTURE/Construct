@@ -7058,3 +7058,26 @@ fn two_rounds_in_one_ring_have_one_name() {
     }
     assert_eq!(seen[..3], seen[3..]);
 }
+
+/// Delete Face asks as Draft does: a tilted wall of a notch taken away where a ball stands in the way
+/// of its neighbours made it an unsound body.
+#[test]
+fn a_wall_whose_neighbours_run_into_others_stays() {
+    use glam::DVec3;
+    let (mut doc, mut h, mut e) = (Document::default(), History::new(), engine());
+    let b = add(&mut doc, &mut h, bx("38.3", "17.3", "12.7", ["0", "0", "0"]));
+    let body = BodyId(b, 0);
+    let zero = || ["0".to_string(), "0".to_string(), "0".to_string()];
+    let turned = |x: f64, y: f64, z: f64, a: f64| PlaneRef::Fixed(construct_geom::Frame3 { origin: DVec3::new(x, y, z), x: DVec3::new(a.cos(), a.sin(), 0.0), y: DVec3::new(-a.sin(), a.cos(), 0.0) });
+    add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Sphere { radius: "5.1".into() }, plane: turned(3.2, 2.4, 6.8, 0.4), origin: zero(), op: BodyOp::Join, targets: vec![body] });
+    let notch = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "8.6".into(), y: "8.4".into(), z: "11.2".into() }, plane: turned(4.2, 5.1, 1.0, 0.8), origin: zero(), op: BodyOp::Cut, targets: vec![body] });
+    let wall = || vec![FaceRef { body, name: format!("{notch}:-x"), hint: None }];
+    add(&mut doc, &mut h, FeatureKind::Draft { faces: wall(), plane: turned(0.0, 0.0, 6.9, 0.0), angle: "7".into(), flip: false });
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let whole = volume(&s, body);
+    let gone = add(&mut doc, &mut h, FeatureKind::DeleteFace { faces: wall() });
+    let s = e.recompute(&doc);
+    assert!(s.body(body).unwrap().problems.is_empty(), "{:?}", s.body(body).unwrap().problems);
+    assert!(s.status[&gone].errors.first().is_some_and(|t| t.contains("close the gap")) && volume(&s, body) == whole, "{:?}", s.status[&gone].errors);
+}

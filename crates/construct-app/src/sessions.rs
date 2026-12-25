@@ -574,6 +574,52 @@ fn rounds_hold(doc: &Document) -> Result<usize, String> {
     Ok(good)
 }
 
+/// Each face of each sound solid has the area it is drawn with, and each solid the volume: a size the
+/// kernel works out exactly may be wrong with nothing else to show for it. How many solids, and how
+/// long it took in thousandths of a second.
+fn sizes_hold(doc: &Document) -> Result<[usize; 2], String> {
+    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    construct_io::wire_engine(&mut e);
+    let s = e.recompute(doc);
+    let at = Instant::now();
+    let mut good = 0;
+    for b in &s.bodies {
+        let (SceneBodyKind::Solid { mass: Some(m), .. }, true, Some(h)) = (&b.kind, b.problems.is_empty(), e.body_handle(b.id)) else { continue };
+        // (a drawing has its places in single precision: far from the origin it is that coarse)
+        let coarse = m.bbox_min.abs().max(m.bbox_max.abs()).max_element() * 1e-6;
+        let mut wrong = None;
+        // (the drawing or the size? where they differ, a drawing ten times as fine tells)
+        for (chord, angle, share) in [(0.01, 0.15, 0.006), (0.001, 0.04, 0.0015)] {
+            let k = e.kernel();
+            let mesh = k.tessellate(h, construct_geom::Quality { chord, angle }).map_err(|e| format!("{} cannot be drawn finely: {e}", b.name))?;
+            let v = |i: u32| DVec3::from(mesh.positions[i as usize].map(f64::from));
+            let mut areas = vec![0.0; mesh.faces.len()];
+            let mut volume = 0.0;
+            for (t, f) in mesh.indices.chunks_exact(3).zip(&mesh.tri_face) {
+                let [a, b, c] = [v(t[0]), v(t[1]), v(t[2])];
+                areas[*f as usize] += (b - a).cross(c - a).length() / 2.0;
+                volume += a.dot(b.cross(c)) / 6.0;
+            }
+            wrong = mesh
+                .faces
+                .iter()
+                .zip(areas)
+                .filter_map(|(f, d)| k.face_info(*f).ok().map(|i| (i, d)))
+                .find(|(i, d)| (i.area - d).abs() > share * i.area + 0.02 + coarse * (1.0 + i.area.sqrt()))
+                .map(|(i, d)| format!("a {:?} at {:.3} of {} has an area of {:.4}, drawn {d:.4}", i.kind, i.point, b.name, i.area))
+                .or_else(|| ((m.volume - volume).abs() > (2.0 * chord + coarse) * m.area + 0.05).then(|| format!("{} has a volume of {:.4}, drawn {volume:.4}", b.name, m.volume)));
+            if wrong.is_none() {
+                break;
+            }
+        }
+        if let Some(w) = wrong {
+            return Err(w);
+        }
+        good += 1;
+    }
+    Ok([good, at.elapsed().as_millis() as usize])
+}
+
 /// Milling setups made at random or by hand, worked out, written, and the design changed under them.
 fn milling_round(d: &mut Dice) -> Vec<Step> {
     let mut v = vec![Step::File(d.below(9))];
@@ -1560,6 +1606,13 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
         })?;
         *seen.made.entry("Rounds that hold".into()).or_default() += good;
     }
+    let [good, took] = sizes_hold(&last).inspect_err(|_| {
+        if std::env::var_os("CONSTRUCT_TELL").is_some() {
+            println!("{}", json(&last));
+        }
+    })?;
+    *seen.made.entry("Solids as large as drawn".into()).or_default() += good;
+    *seen.made.entry("Milliseconds for that".into()).or_default() += took;
     baking_holds(&last, seed, seen)?;
     if (MILLING..SKINS).contains(&seed) {
         // every setup, from the file, with an engine that knows nothing yet

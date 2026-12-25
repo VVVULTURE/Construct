@@ -1146,11 +1146,17 @@ impl OgeomSession {
                     ask = ask.round(e, r);
                 }
                 EdgeRound::Chord(c) => {
+                    // (the arcs of one rim get one radius, to the last digit: the engine takes them for
+                    // different rounds otherwise)
+                    let mut had: Vec<f64> = Vec::new();
                     for e in &set.edges {
                         // a ball between two planes whose normals are `turn` apart touches them
                         // 2 r sin(turn / 2) from each other
                         let turn = self.edge_turn(body, *e)?;
-                        ask = ask.round([self.shape(*e)?.clone()], c / (2.0 * (turn / 2.0).sin()));
+                        let r = c / (2.0 * (turn / 2.0).sin());
+                        let r = had.iter().copied().find(|h| (h - r).abs() < 1e-9).unwrap_or(r);
+                        had.push(r);
+                        ask = ask.round([self.shape(*e)?.clone()], r);
                     }
                 }
                 EdgeRound::Sides { near, far, rho } => {
@@ -1191,6 +1197,47 @@ impl OgeomSession {
         let out = self.finish(built, &fs, &es)?;
         let edges: Vec<EdgeH> = sets.iter().flat_map(|s| s.edges.iter().copied()).collect();
         self.without_rings(body, &edges, out)
+    }
+
+    /// The edges, and with an arc the rest of its circle between the same faces: a rim that is in
+    /// several arcs is one to whoever clicks it. None of those in `but`.
+    fn whole_rims(&mut self, body: BodyH, edges: &[EdgeH], but: &[EdgeH]) -> KResult<Vec<EdgeH>> {
+        const NEAR: f64 = 1e-7;
+        let arc = |k: &Self, e: EdgeH| k.edge_info(e).ok().and_then(|i| i.circle.map(|c| (i.start, i.end, c))).filter(|a| a.0.distance(a.1) > NEAR);
+        let mut out = edges.to_vec();
+        let picked: Vec<EdgeH> = edges.iter().copied().filter(|e| arc(self, *e).is_some()).collect();
+        if picked.is_empty() {
+            return Ok(out);
+        }
+        let others: Vec<EdgeH> = self.edges(body)?.into_iter().filter(|e| arc(self, *e).is_some()).collect();
+        for first in picked {
+            let Some((_, _, (c, axis, r))) = arc(self, first) else { continue };
+            let between = |k: &mut Self, e: EdgeH| -> KResult<Vec<FaceH>> {
+                let mut f = k.edge_faces(body, e)?;
+                f.sort();
+                Ok(f)
+            };
+            let faces = between(self, first)?;
+            let mut run = vec![first];
+            let mut at = 0;
+            while at < run.len() {
+                let Some((a, b, _)) = arc(self, run[at]) else { break };
+                for e in &others {
+                    let Some((p, q, (c2, axis2, r2))) = arc(self, *e) else { continue };
+                    let same = c.distance(c2) < NEAR && (r - r2).abs() < NEAR && axis.cross(axis2).length() < NEAR;
+                    if same && !run.contains(e) && [a, b].iter().any(|x| x.distance(p) < NEAR || x.distance(q) < NEAR) && between(self, *e)? == faces {
+                        run.push(*e);
+                    }
+                }
+                at += 1;
+            }
+            for e in run {
+                if !out.contains(&e) && !but.contains(&e) {
+                    out.push(e);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// What was refused for all edges at once, for those that hang together one after the other. The
@@ -2122,6 +2169,7 @@ impl KernelSession for OgeomSession {
     }
 
     fn fillet(&mut self, body: BodyH, edges: &[EdgeH], radius: f64) -> KResult<OpOut> {
+        let edges = &self.whole_rims(body, edges, &[])?;
         match self.fillet_once(body, edges, radius) {
             Err(refused) => self.in_turn(body, edges, refused, |k, b, run, less| k.fillet_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), radius - less)),
             made => made,
@@ -2129,6 +2177,7 @@ impl KernelSession for OgeomSession {
     }
 
     fn chamfer(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut> {
+        let edges = &self.whole_rims(body, edges, &[])?;
         match self.chamfer_once(body, edges, distance) {
             Err(refused) => self.in_turn(body, edges, refused, |k, b, run, less| k.chamfer_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), distance - less)),
             made => made,
@@ -2139,6 +2188,7 @@ impl KernelSession for OgeomSession {
         if !(d1 > 0.0) {
             return Err(KernelError::Invalid("chamfer distance must be positive".into()));
         }
+        let edges = &self.whole_rims(body, edges, &[])?;
         match second {
             ChamferSecond::Distance(d) if !(d > 0.0) => {
                 return Err(KernelError::Invalid("the second chamfer distance must be positive".into()));
@@ -2164,6 +2214,14 @@ impl KernelSession for OgeomSession {
     }
 
     fn round_edges(&mut self, body: BodyH, sets: &[RoundSet], rolling: bool) -> KResult<OpOut> {
+        // (an arc that another set asks for stays there)
+        let mut taken: Vec<EdgeH> = sets.iter().flat_map(|s| s.edges.iter().copied()).collect();
+        let mut sets = sets.to_vec();
+        for s in &mut sets {
+            s.edges = self.whole_rims(body, &s.edges, &taken)?;
+            taken.extend(s.edges.iter().copied());
+        }
+        let sets = &sets[..];
         let edges: Vec<EdgeH> = sets.iter().flat_map(|s| s.edges.iter().copied()).collect();
         match self.round_edges_once(body, sets, rolling) {
             // (which side of two is which goes by all edges together)
