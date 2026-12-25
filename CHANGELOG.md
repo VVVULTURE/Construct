@@ -331,6 +331,11 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed, important: the check of laser and water jet programs looked at the two ends of each cut only, not at the way between them.
 * Fixed, important: cutting a part out of a sheet with Walls, without clearing first, went round the clamps too and milled them free.
 * Fixed, important: Lightest for a 3D print could say "it holds" of a shape whose held or loaded faces were partly missing, because they hang in the air: the loads were put on what was left. Such a shape does not hold now, and it says how much is missing. Prints made with Lightest from version 0.1.0.202 on have to be looked at for missing faces.
+* Lightest for a 3D print keeps **all** of your held and loaded faces now, and puts material beneath them where there is room. (0.1.0.238 to 0.1.0.242 only said no to shapes that lacked them.) Beside whether it holds, it says whether the print needs supports, how much of your own faces hangs, where, and which way up would do without. Prints made with Lightest from version 0.1.0.202 on should be made again.
+* Prints made by Lightest and by joining keep the lowest angle as **solids** too, and are lighter: only the places with too much stress get more material, and arches close in a ridge. Strips up to 2 mm wide count as bridged.
+* Joining bodies by a print: **"Print the places too"** makes the part hold them up in the printer. Without it, it says how much of them would hang.
+* Fixed: the weight told of smooth parts and solids was up to 5 % of the new part too much; joining for a print searched with places that were partly missing.
+* These searches for prints take about 1.3 to 2.8 times as long as before.
 * Delete Face, and rounds beside free-form faces, no longer go on for minutes where a curve cannot be fitted any closer.
 * Draft on bodies with round or free-form faces is many times as fast: single steps on small bodies could take over a minute.
 * Fixed: in Simulation and Generative a text box lost the cursor after the first digit.

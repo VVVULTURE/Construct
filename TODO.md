@@ -77,8 +77,9 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] **How it is made has to be chosen in every generative study**: CNC 2D, 3 axis or 4/5 axis (with the tool's
       diameter), 3D print (with the lowest overhang angle, so that it needs no supports), other machines, or
       unrestricted. The finished part is checked against it.
-- [ ] A generated print that needs **no supports as an editable solid** either: the mesh keeps the angle, the solid's
-      undersides are rounded and get too low in places (told in the window)
+- [x] A generated print that needs **no supports as an editable solid** either: the solid keeps the angle but for narrow
+      strips, and where your own faces hang it is told
+- [ ] The searches for prints take 1.3 to 2.8 times as long since then; and with small loads they end heavier than needed
 - [ ] Joining picked faces and bodies without giving loads (DI-03)
 - [x] Own slicer taken out; parts open in slicing programs that are chosen once and remembered
 - [x] Out of the plan: electronics, multi-axis toolpaths, probing, machine connection, moulding and cooling
