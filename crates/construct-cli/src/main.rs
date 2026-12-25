@@ -41,7 +41,8 @@ USAGE:
   construct mill <file.construct> <out.nc> --setup NAME [--post generic|grbl|linuxcnc|fanuc | --post-file MINE.json]
                   [--sheet OUT.html] [--force]   a milling setup kept in the design, all its steps;
                   for grbl, which changes no cutters, a file for each: out-1.nc, out-2.nc
-  construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--force]
+  construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--tabs N --tab-width MM] [--force]
+                  (--tabs: so many bridges on each outline stay uncut and hold the part in the sheet; the same for nest)
   construct interference <file.construct> [--clearance MM]
   construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
   construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
@@ -80,7 +81,7 @@ USAGE:
                   [--far MM] [--laid OUT.stl [--overwrite]]   how far a scanned part is off its model
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
-  construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --force]
+  construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --tabs N --tab-width MM --force]
                   (lays each part flat and nests the copies on a sheet for laser/router cutting; --sheets N
                   goes on over up to N sheets, writing out.nc, out-2.nc, ...)
   construct features <file.construct> [--body N] [-o OUT] [--force]   (finds holes, chamfers and rounded edges in bodies, and makes features of them)
@@ -103,8 +104,10 @@ USAGE:
                   (drives a parameter through a range and checks for collisions at each step)
   construct motion <file.construct> --study NAME [--every N] [--clearance MM]
                   (the same along a motion study of the design, at every N-th step; 5 without --every)
-  construct turn <file.construct> <out.nc> [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--nose RADIUS]
+  construct turn <file.construct> <out.nc> [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--nose RADIUS] [--max-rpm N]
                   (lathe roughing and finishing of the part's turned profile)
+                  (a part that is not round is refused, with how far it is from round; --round-anyway turns it as wide as it is at
+                  its widest. --max-rpm: what chuck and stock bear at most, by their makers)
   construct finish <file.construct> <out.nc> [--cutter ball|flat] [--tool D] [--stepover MM] [--along-y] [--margin MM]
                   (3D parallel finishing by drop-cutter)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
@@ -150,10 +153,10 @@ fn opt(args: &[String], name: &str) -> Option<String> {
 /// The options of the commands that write programs for a machine: those with a value, and those without.
 const MACHINE: [(&str, &[&str], &[&str]); 6] = [
     ("mill", &["--tool", "--flute", "--stepover", "--stepdown", "--allowance", "--drill", "--rpm", "--feed", "--tool-name", "--material", "--max-rpm", "--post", "--post-file", "--sheet", "--setup"], &["--no-finish", "--no-sim", "--force"]),
-    ("cut", &["--kerf", "--feed", "--power", "--z"], &["--force"]),
+    ("cut", &["--kerf", "--feed", "--power", "--z", "--tabs", "--tab-width"], &["--force"]),
     ("compare", &["--body", "--lay", "--tolerance", "--far", "--laid"], &["--overwrite"]),
-    ("nest", &["--sheet", "--spacing", "--kerf", "--feed", "--qty", "--svg", "--sheets"], &["--no-rotate", "--force"]),
-    ("turn", &["--axis", "--stock", "--doc", "--allowance", "--plunge", "--nose", "--rpm"], &["--force"]),
+    ("nest", &["--sheet", "--spacing", "--kerf", "--feed", "--qty", "--svg", "--sheets", "--tabs", "--tab-width"], &["--no-rotate", "--force"]),
+    ("turn", &["--axis", "--stock", "--doc", "--allowance", "--plunge", "--nose", "--rpm", "--max-rpm"], &["--force", "--round-anyway"]),
     ("finish", &["--cutter", "--tool", "--stepover", "--step", "--margin", "--floor", "--tolerance", "--rpm", "--feed"], &["--along-y", "--force"]),
 ];
 
@@ -1505,6 +1508,7 @@ fn main() -> ExitCode {
             if let Some(v) = num("--feed")? { c.feed = v; }
             if let Some(v) = num("--power")? { c.power = v; }
             c.z = num("--z")?;
+            c.tabs = tabs_of(&args)?;
             let doc = load(p)?;
             let mut e = engine();
             let scene = e.recompute(&doc);
@@ -1516,6 +1520,13 @@ fn main() -> ExitCode {
             construct_slice::check::cut(&mesh, &c, &g).map_err(|e| format!("not written: {e}"))?;
             std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
             println!("wrote {out}: {} contours, cut length {len:.0} mm, about {:.1} min", loops.len(), len / c.feed);
+            if c.tabs.count > 0 {
+                let got = construct_slice::cam::cut_tabs(&mesh, &c, &loops)?;
+                println!("{} tabs hold it in the sheet: break or file them off afterwards", got.iter().map(Vec::len).sum::<usize>());
+                if let Some(n) = got.iter().map(Vec::len).filter(|n| *n > 0 && *n < c.tabs.count as usize).min() {
+                    eprintln!("warning: there is place for {n} of {} tabs only on an outline", c.tabs.count);
+                }
+            }
             for (at, size) in construct_slice::cam::cut_left_out(&mesh, &c, &loops) {
                 eprintln!("warning: not cut: {size:.2} mm large at x {:.2}, y {:.2}, too small for this cut", at.x, at.y);
             }
@@ -1545,6 +1556,7 @@ fn main() -> ExitCode {
             let mut c = construct_slice::cam::CutSettings::default();
             if let Some(v) = num("--kerf")? { c.kerf = v; }
             if let Some(v) = num("--feed")? { c.feed = v; }
+            c.tabs = tabs_of(&args)?;
             let mult = num("--qty")?.unwrap_or(1.0).max(0.0) as usize;
             let doc = load(p)?;
             let mut e = engine();
@@ -1632,6 +1644,9 @@ fn main() -> ExitCode {
             if let Some(v) = num("--plunge")? { t.max_plunge_angle = v; }
             if let Some(v) = num("--rpm")? { t.spindle_rpm = v; }
             if let Some(v) = num("--nose")? { t.nose_radius = v; }
+            if let Some(most) = num("--max-rpm")?.filter(|m| !(t.spindle_rpm <= *m)) {
+                return Err(format!("not written: it would turn at {:.0} rpm, and --max-rpm says that chuck and stock bear {most:.0}", t.spindle_rpm));
+            }
             let doc = load(p)?;
             let mut e = engine();
             let scene = e.recompute(&doc);
@@ -1655,8 +1670,18 @@ fn main() -> ExitCode {
                 v[0] -= c[0];
                 v[1] -= c[1];
             }
+            // (the mesh of a round part is itself that far from round)
+            let off = construct_slice::turn::off_round(&mesh, 0.01, e.quality.chord + 0.005);
+            if let Some((off, z)) = off.filter(|_| !args.iter().any(|a| a == "--round-anyway")) {
+                return Err(format!("not written: the part is not round about {axis}: {off:.2} mm from it at {axis} = {z:.2}. A lathe makes it as wide as it is at its widest, all round; --round-anyway writes that"));
+            }
             let path = construct_slice::turn::plan(&mesh, &t)?;
-            let g = construct_slice::turn::gcode(&path);
+            let mut g = construct_slice::turn::gcode(&path);
+            if let Some((off, z)) = off {
+                let head = g.find('\n').map_or(g.len(), |k| k + 1);
+                g.insert_str(head, &format!("(the part is not round, by {off:.2} mm at Z{z:.2}: it comes out as wide all round as it is at its widest)\n"));
+                eprintln!("warning: the part is not round: {off:.2} mm from it at {axis} = {z:.2}. It comes out as wide all round as it is at its widest");
+            }
             construct_slice::check::turned(&path, &g).map_err(|e| format!("not written: {e}"))?;
             std::fs::write(out, g).map_err(|e| e.to_string())?;
             let filled = path.unreached();
@@ -2126,6 +2151,19 @@ fn main() -> ExitCode {
         Ok(c) => c,
         Err(e) => fail(e),
     }
+}
+
+/// Holding tabs for a beam: how many on each outline, and how wide.
+fn tabs_of(args: &[String]) -> Result<construct_slice::tabs::Tabs, String> {
+    let mut t = construct_slice::tabs::Tabs::default();
+    if let Some(n) = opt(args, "--tabs") {
+        t.count = n.parse().map_err(|_| format!("--tabs: how many on each outline, not {n}"))?;
+        let w = opt(args, "--tab-width").ok_or("--tabs needs --tab-width, how wide each is in mm")?;
+        t.width = w.parse().map_err(|_| format!("--tab-width: not a number: {w}"))?;
+    } else if args.iter().any(|a| a == "--tab-width") {
+        return Err("--tab-width goes with --tabs, how many on each outline".into());
+    }
+    Ok(t)
 }
 
 /// The machine a milling program is for: a family, or a post of one's own from a file.

@@ -5,6 +5,7 @@ use super::*;
 use cam::CutSettings;
 use cam3d::{Cutter, Dropper, Path3d};
 use nest::{Nest, NestPart, NestSettings};
+use tabs::Tab;
 
 /// One move of a program.
 struct Step<'a> {
@@ -151,41 +152,44 @@ pub fn finished(mesh: &TriMesh, p: &Path3d, code: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a place lies within a closed line.
-fn holds(line: &[DVec2], p: DVec2) -> bool {
-    let next = line.iter().cycle().skip(1);
-    line.iter().zip(next).filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)).count() % 2 == 1
-}
-
 /// Follows a beam over material with this outline: half the cut's width off it all the way, and
 /// off when it goes from one cut to the next. Nothing is cut in a piece that has been cut out already: it lies loose, or
-/// stands up into the way. `sheet` is what it may not leave.
-fn beam(code: &str, segs: &[(DVec2, DVec2)], kerf: f64, sheet: Option<[f64; 2]>) -> Result<(), String> {
+/// stands up into the way. `sheet` is what it may not leave, and `tabs` have to stand.
+fn beam(code: &str, segs: &[(DVec2, DVec2)], kerf: f64, tabs: &[Tab], sheet: Option<[f64; 2]>) -> Result<(), String> {
     let level = kerf / 2.0;
     let part = Outline::new(segs, level + 0.1);
     let mut free: Vec<Vec<DVec2>> = Vec::new();
     let mut round: Vec<DVec2> = Vec::new();
-    for m in steps(code, &[4.0, 17.0, 21.0, 90.0, 94.0])? {
+    for mut m in steps(code, &[4.0, 17.0, 21.0, 90.0, 94.0])? {
+        // a height is never said, and without one a way has no length
+        (m.from.z, m.to.z) = (0.0, 0.0);
         if m.rapid && m.on {
             return Err(m.says("is a rapid move with the beam on".into()));
         }
         if !m.on {
-            if round.len() > 2 {
+            // (one that is broken off at tabs does not come back to where it began)
+            if round.len() > 2 && (round[0] - round[round.len() - 1]).length() < 0.002 {
                 free.push(std::mem::take(&mut round));
             }
             round.clear();
             continue;
         }
         let from = m.from.truncate();
-        if round.is_empty() && free.iter().any(|l| holds(l, from)) {
+        if round.is_empty() && free.iter().any(|l| tabs::within(l, from)) {
             return Err(m.says("cuts in a piece that is cut out already and lies loose".into()));
         }
-        round.push(from);
+        if round.is_empty() {
+            round.push(from);
+        }
+        round.push(m.to.truncate());
         for q in m.places(0.1).map(|q| q.truncate()) {
             let near = part.nearest(q).map_or(f64::INFINITY, |o| (o - q).length());
             let deep = if part.holds(q) { level + near.min(1e3) } else { level - near };
             if deep > 0.015 {
                 return Err(m.says(format!("cuts {deep:.3} mm into a part")));
+            }
+            if let Some(t) = tabs.iter().find(|t| (q - t.at).dot(t.out).abs() < t.width.min(2.0 * kerf + 0.1) && (q - t.at).dot(t.along).abs() < t.half() - 0.015) {
+                return Err(m.says(format!("cuts into the tab at X{:.1} Y{:.1}", t.at.x, t.at.y)));
             }
             if let Some([w, h]) = sheet
                 && (q.min_element() < level - 0.015 || q.x > w - level + 0.015 || q.y > h - level + 0.015)
@@ -199,7 +203,8 @@ fn beam(code: &str, segs: &[(DVec2, DVec2)], kerf: f64, sheet: Option<[f64; 2]>)
 
 /// Follows a program from [`cam::profile_cut`]. An error says why it must not be run.
 pub fn cut(mesh: &TriMesh, s: &CutSettings, code: &str) -> Result<(), String> {
-    beam(code, &cam::cut_section(mesh, s), s.kerf, None)
+    let tabs = if s.tabs.count > 0 { cam::cut_tabs(mesh, s, &cam::profile_cut(mesh, s)?.0)?.concat() } else { vec![] };
+    beam(code, &cam::cut_section(mesh, s), s.kerf, &tabs, None)
 }
 
 /// Follows a program from [`nest::nest_gcode`]: no cut goes into any part on the sheet, nor over
@@ -207,5 +212,13 @@ pub fn cut(mesh: &TriMesh, s: &CutSettings, code: &str) -> Result<(), String> {
 pub fn nested(parts: &[NestPart], n: &Nest, s: &NestSettings, c: &CutSettings, code: &str) -> Result<(), String> {
     let of: Vec<Vec<(DVec2, DVec2)>> = parts.iter().map(|p| if p.qty > 0 && !p.mesh.indices.is_empty() { cam::cut_section(&p.mesh, c) } else { vec![] }).collect();
     let segs: Vec<(DVec2, DVec2)> = n.placements.iter().flat_map(|pl| of[pl.part].iter().map(|(a, b)| (pl.apply(*a), pl.apply(*b)))).collect();
-    beam(code, &segs, c.kerf, Some(s.sheet))
+    let mut tabs = Vec::new();
+    if c.tabs.count > 0 {
+        let of = parts.iter().map(|p| if p.qty > 0 { Ok(cam::cut_tabs(&p.mesh, c, &cam::profile_cut(&p.mesh, c)?.0)?.concat()) } else { Ok(vec![]) }).collect::<Result<Vec<_>, String>>()?;
+        for pl in &n.placements {
+            let turned = |d: DVec2| pl.apply(d) - pl.apply(DVec2::ZERO);
+            tabs.extend(of[pl.part].iter().map(|t| Tab { at: pl.apply(t.at), along: turned(t.along), out: turned(t.out), ..*t }));
+        }
+    }
+    beam(code, &segs, c.kerf, &tabs, Some(s.sheet))
 }

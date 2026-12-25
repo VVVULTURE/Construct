@@ -9,6 +9,7 @@ use cam::{CLEAR, Crash, Field, Machine, MillSettings, MoveKind, OpStats, Room, S
 use cam3d::Finish3d;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use tabs::{Tab, Tabs};
 use tools::{CutterKind, LibTool, Post};
 
 /// What work that was stopped says.
@@ -47,7 +48,8 @@ pub enum Kind {
     /// `stepover` is a share of the cutter's diameter. With `even` the cutter is never in material
     /// over a larger angle than such a stepover has along a straight wall, but for the helix down.
     Clear { even: bool, stepover: f64, stepdown: f64, leave: f64, bottom: Option<f64> },
-    Walls { stepdown: f64, leave: f64, bottom: Option<f64> },
+    /// With `tabs` the part stays on the stock round it.
+    Walls { stepdown: f64, leave: f64, bottom: Option<f64>, tabs: Option<Tabs> },
     /// Round holes that go through, up to `largest`; none: as wide as the drill.
     Drill { largest: Option<f64>, peck: f64 },
     /// In lines, or in level rounds on what is steeper than `steep` (rad).
@@ -63,6 +65,8 @@ pub struct Done {
     pub lines: Vec<Vec<DVec3>>,
     pub stats: OpStats,
     pub holes: usize,
+    /// Where it leaves tabs, over which it goes at `Tab::top`.
+    pub tabs: Vec<Tab>,
     /// With an even load: over what angle the cutter was in material at most (rad), measured
     /// from the program.
     pub contact: Option<f64>,
@@ -265,8 +269,8 @@ fn inner(code: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Plans one operation: its lines, what they look like, and what they take.
-/// With `there`, the material as it is by then, loops that would only cut air are left out.
-fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], there: Option<&Field>, stop: &AtomicBool) -> Result<(String, Done, Vec<(DVec2, f64)>), String> {
+/// `whole`: nothing was cleared before it. With `there`, the material as it is by then, loops that would only cut air are left out.
+fn plan_one(held: &Held, o: &Operation, whole: bool, stock: [DVec3; 2], part: [DVec3; 2], there: Option<&Field>, stop: &AtomicBool) -> Result<(String, Done, Vec<(DVec2, f64)>), String> {
     let c = &o.cutter;
     let needs = match &o.kind {
         Kind::Clear { .. } | Kind::Walls { .. } => c.kind == CutterKind::FlatEnd,
@@ -278,7 +282,7 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
     }
     let base = MillSettings { tool: c.cam_tool(), spindle_rpm: o.rpm, feed: o.feed, plunge_feed: o.plunge, clearance: held.clearance, finish: false, drill_max_diameter: 0.0, ..Default::default() };
     let down_to = |bottom: Option<f64>| DVec3::new(stock[0].x, stock[0].y, bottom.unwrap_or(part[0].z).max(stock[0].z));
-    let room = |bottom: Option<f64>| Room { stock_min: down_to(bottom), stock_max: stock[1], fixtures: held.fixtures.as_ref(), rough: false, walls: None, drill: false, even: None, stop };
+    let room = |bottom: Option<f64>| Room { stock_min: down_to(bottom), stock_max: stock[1], fixtures: held.fixtures.as_ref(), rough: false, walls: None, alone: false, drill: false, even: None, stop };
     let (s, room) = match &o.kind {
         Kind::Clear { even, stepover, stepdown, leave, bottom } => {
             // over more there is no load to keep even: the cutter would only turn on the spot
@@ -298,7 +302,7 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
             let s = MillSettings { stepover: *stepover, stepdown: *stepdown, allowance: *leave, ..base };
             (s, Room { rough: true, even, ..room(*bottom) })
         }
-        Kind::Walls { stepdown, leave, bottom } => (MillSettings { stepdown: *stepdown, ..base }, Room { walls: Some(*leave), ..room(*bottom) }),
+        Kind::Walls { stepdown, leave, bottom, tabs } => (MillSettings { stepdown: *stepdown, ..base }, Room { walls: Some(*leave), alone: whole || tabs.is_some(), ..room(*bottom) }),
         Kind::Drill { largest, peck } => {
             // a hole of the drill's own size may measure a little less or more in the mesh
             let most = largest.unwrap_or(c.diameter * 1.02 + 0.1);
@@ -323,7 +327,7 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
             path.top = path.top.max(top_of(held, stock));
             let (code, length) = cam3d::finish_gcode(&path);
             let lowest = path.lines.iter().flatten().map(|p| p.z).fold(f64::INFINITY, f64::min);
-            let done = Done { op: 0, lines: path.lines, stats: OpStats { length, time_min: length / o.feed }, holes: 0, contact: None, notes: too_short(o, stock[1].z - lowest) };
+            let done = Done { op: 0, lines: path.lines, stats: OpStats { length, time_min: length / o.feed }, holes: 0, tabs: vec![], contact: None, notes: too_short(o, stock[1].z - lowest) };
             return Ok((code, done, vec![]));
         }
     };
@@ -334,6 +338,26 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
     let mut tp = tp;
     tp.passes.retain(|p| p.kind != MoveKind::Drill || holes.iter().any(|h| h.0 == p.pts[0]));
     let mut notes = Vec::new();
+    if let Kind::Walls { tabs: Some(t), bottom, .. } = &o.kind {
+        if !(t.count > 0 && t.width > 0.0 && t.height > 0.0 && t.width.is_finite() && t.height.is_finite()) {
+            return Err("tabs need a number, a width and a height over 0".into());
+        }
+        let foot = down_to(*bottom).z;
+        if foot > stock[0].z + 1e-6 {
+            notes.push(format!("leaves no tabs: under the cut {:.2} mm of the stock stay all over, and hold the part", foot - stock[0].z));
+        } else if foot + t.height > stock[1].z - 1e-6 {
+            return Err(format!("tabs {} mm high are as high as the stock", t.height));
+        } else {
+            let least = tp.hold(&held.part, t, foot)?;
+            if tp.tabs.is_empty() {
+                return Err("there is nothing to leave tabs at: it does not go all round the part down to the underside of the stock".into());
+            }
+            if let Some(n) = least {
+                notes.push(format!("found places for {n} of {} tabs only", t.count));
+            }
+            notes.push(format!("leaves {} tab{} {} mm wide and {} mm high: cut them by hand, and hold the part when the last one goes", tp.tabs.len(), if tp.tabs.len() == 1 { "" } else { "s" }, t.width, t.height));
+        }
+    }
     let even = matches!(o.kind, Kind::Clear { even: true, .. });
     if even {
         // it goes only where there is something
@@ -364,13 +388,13 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
         .map(|p| match p.kind {
             MoveKind::Drill => vec![p.pts[0].extend(stock[1].z), p.pts[0].extend(p.z)],
             _ if let Some((wide, _)) = p.helix => (0..=24).map(|k| (p.pts[0] + DVec2::from_angle(k as f64 * PI / 12.0) * wide).extend(p.z)).collect(),
-            _ => p.pts.iter().chain(p.closed.then(|| &p.pts[0])).map(|q| q.extend(p.z)).collect(),
+            _ => tp.way(p),
         })
         .collect();
     let lowest = tp.passes.iter().map(|p| p.z).fold(stock[1].z, f64::min);
     notes.extend(too_short(o, stock[1].z - lowest));
     let sum = stats.ops.iter().fold(OpStats::default(), |a, b| OpStats { length: a.length + b.length, time_min: a.time_min + b.time_min });
-    Ok((code, Done { op: 0, lines, stats: sum, holes: holes.len(), contact: None, notes }, holes))
+    Ok((code, Done { op: 0, lines, stats: sum, holes: holes.len(), tabs: tp.tabs, contact: None, notes }, holes))
 }
 
 /// The top of the stock and of what holds it.
@@ -431,7 +455,7 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
         if rest && there.is_none() {
             there = Some(grid(held, ops, stock).2);
         }
-        let (code, d, holes) = plan_one(held, o, stock, part, there.as_ref().filter(|_| rest), stop).map_err(|e| if e == STOPPED { e } else { format!("{}: {e}", o.name) })?;
+        let (code, d, holes) = plan_one(held, o, !ops[..i].iter().any(|b| matches!(b.kind, Kind::Clear { .. })), stock, part, there.as_ref().filter(|_| rest), stop).map_err(|e| if e == STOPPED { e } else { format!("{}: {e}", o.name) })?;
         if let Kind::Clear { leave, bottom: None, .. } = o.kind {
             cleared = Some(cleared.map_or(leave, |c| c.min(leave)));
         }
@@ -468,9 +492,11 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
             o += "%\nO0001 (CONSTRUCT)\n";
         }
         let _ = writeln!(o, "(generated by Construct {})", env!("CARGO_PKG_VERSION"));
+        // the second line says whose it is, which programs are told apart by
         for h in head {
             let _ = writeln!(o, "({})", plain(h));
         }
+        o += &post.head();
         if runs.len() > 1 {
             let _ = writeln!(o, "(program {} of {}: this machine has no cutter changer)", texts.len() + 1, runs.len());
         }
@@ -498,9 +524,13 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
         texts.push((if post == Post::Fanuc { o.to_ascii_uppercase() } else { o }, from));
     }
 
-    let (left, contacts) = follow(held, ops, &drilled, &texts, stock, stop)?;
+    let stands: Vec<Vec<Tab>> = done.iter().map(|d| d.tabs.clone()).collect();
+    let (left, contacts, loose) = follow(held, ops, &drilled, &stands, &texts, stock, stop)?;
     let left = Left { cleared, ..left };
     done.iter_mut().zip(contacts).for_each(|(d, c)| d.contact = c);
+    if let Some((op, note)) = loose {
+        done[op].notes.push(note);
+    }
     let programs = texts.into_iter().zip(runs).map(|((text, _), run)| Program { text, cutters: run.iter().map(|i| ops[*i].cutter.number).fold(vec![], |mut v, n| { if v.last() != Some(&n) { v.push(n); } v }), ops: run }).collect();
     Ok(Work { done, programs, left, stock, part })
 }
@@ -618,9 +648,66 @@ fn grid(held: &Held, ops: &[Operation], stock: [DVec3; 2]) -> ([usize; 2], Vec<f
     (dims, material, Field { lo, cell, nx: dims[0], ny: dims[1], z, top })
 }
 
+/// What a tab bridges, as it has to stand: from the wall over the cut and on into the stock beyond. A cell less at the sides.
+fn bridge(f: &Field, t: &Tab) -> Vec<usize> {
+    let far = t.half() + t.r + t.off + t.width;
+    let (lo, hi) = (((t.at - DVec2::splat(far) - f.lo) / f.cell).floor().max(DVec2::ZERO), ((t.at + DVec2::splat(far) - f.lo) / f.cell).ceil());
+    let mut out = Vec::new();
+    for j in lo.y as usize..(hi.y.max(0.0) as usize).min(f.ny) {
+        for i in lo.x as usize..(hi.x.max(0.0) as usize).min(f.nx) {
+            let p = f.lo + DVec2::new(i as f64 + 0.5, j as f64 + 0.5) * f.cell - t.at;
+            if p.dot(t.along).abs() < t.width / 2.0 - f.cell && p.dot(t.out) > f.cell - t.off && p.dot(t.out) < t.r + t.width / 2.0 {
+                out.push(j * f.nx + i);
+            }
+        }
+    }
+    out
+}
+
+/// How many pieces of the part no clamp holds any more: neither it nor anything it hangs on touches one. `z` is what stands,
+/// with what holds it (`grip`) in it.
+fn cut_off(f: &Field, part: &[f64], material: &[f64], grip: &[f64], floor: f64) -> usize {
+    let (nx, ny) = (f.nx, f.ny);
+    let stands: Vec<bool> = (0..nx * ny).map(|c| f.z[c] > floor + 0.01 && material[c] > floor).collect();
+    // a jaw stands beside the stock, a clamp on it; what only lies under it does not hold it
+    let holds: Vec<f64> = grip.iter().map(|g| if *g > floor + 0.01 { 1.0 } else { 0.0 }).collect();
+    let near = cam::spread(&holds, nx, ny, 2.0, false, 0.0);
+    let mut seen = vec![false; nx * ny];
+    let fill = |from: Vec<usize>, seen: &mut Vec<bool>| -> usize {
+        let (mut todo, mut on) = (from, 0);
+        while let Some(c) = todo.pop() {
+            if seen[c] || !stands[c] {
+                continue;
+            }
+            seen[c] = true;
+            on += (part[c] > f64::NEG_INFINITY) as usize;
+            let (i, j) = (c % nx, c / nx);
+            for b in j.saturating_sub(1)..=(j + 1).min(ny - 1) {
+                for a in i.saturating_sub(1)..=(i + 1).min(nx - 1) {
+                    todo.push(b * nx + a);
+                }
+            }
+        }
+        on
+    };
+    fill((0..nx * ny).filter(|c| near[*c] > 0.0).collect(), &mut seen);
+    // (a cell or two on an edge are no piece)
+    let least = (1.0 / (f.cell * f.cell)).ceil().min(100.0) as usize;
+    (0..nx * ny).filter(|c| part[*c] > f64::NEG_INFINITY && stands[*c] && !seen[*c]).collect::<Vec<_>>().into_iter().filter(|c| !seen[*c] && fill(vec![*c], &mut seen) >= least).count()
+}
+
+/// The lowest that stands of a tab.
+fn stands_of(f: &Field, t: &Tab, stock: &[f64]) -> f64 {
+    let cells = bridge(f, t);
+    cells.iter().map(|c| f.z[*c].min(stock[*c])).min_by(f64::total_cmp).unwrap_or(f64::NEG_INFINITY)
+}
+
+/// An operation's place in the list, and what is to be known of it.
+type Note = (usize, String);
+
 /// Follows the programs through the stock, one after the other. An error says what must not
 /// happen, and where.
-fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: &[(String, Vec<(usize, usize)>)], stock: [DVec3; 2], stop: &AtomicBool) -> Result<(Left, Vec<Option<f64>>), String> {
+fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], tabs: &[Vec<Tab>], texts: &[(String, Vec<(usize, usize)>)], stock: [DVec3; 2], stop: &AtomicBool) -> Result<(Left, Vec<Option<f64>>, Option<Note>), String> {
     let (dims, material, mut field) = grid(held, ops, stock);
     let ([nx, ny], lo, cell, floor) = (dims, field.lo, field.cell, stock[0].z);
     // a hair smaller, as a wall right on the edge of a cell is a matter of the last digit
@@ -650,6 +737,7 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
     let mut gripped = holds.as_ref().map(|h| cam::shrunk(h, nx, ny, side / cell));
     let mut gouge = 0.0f64;
     let mut contacts_of: Vec<Option<f64>> = vec![None; ops.len()];
+    let mut loose: Option<Note> = None;
     for (n, (text, from)) in texts.iter().enumerate() {
         let file = if texts.len() > 1 { format!("program {}, ", n + 1) } else { String::new() };
         let mut machine = Machine { at: DVec3::new(lo.x, lo.y, f64::INFINITY), rapid: true };
@@ -718,6 +806,25 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
                 }
             }
             gouge = (0..nx * ny).filter(|c| kept[*c] > f64::NEG_INFINITY).map(|c| kept[c] - field.z[c]).fold(gouge, f64::max);
+            // the tabs stand, those of the operations before as well
+            let now = op.unwrap_or(from[0].1);
+            for (of, t) in tabs[..=now].iter().enumerate().flat_map(|(of, l)| l.iter().map(move |t| (of, t))) {
+                let stands = stands_of(&field, t, &material);
+                if stands < t.top - 0.01 {
+                    let at = format!("the tab at X{:.1} Y{:.1}", t.at.x, t.at.y);
+                    return Err(if of == now {
+                        format!("{name}: {at} has nothing to hang on: {}. An operation before took the stock round the part away, or there was none", if stands > floor + 0.01 { format!("the stock is only {:.2} mm high there", stands - floor) } else { "there is no stock left beside the cut".into() })
+                    } else {
+                        format!("{name}: {file}it cuts {at} away, which {} left standing", ops[of].name)
+                    });
+                }
+            }
+            if let (Some(h), None) = (&holds, &loose) {
+                let pieces = cut_off(&field, &part, &material, h, floor);
+                if pieces > 0 {
+                    loose = Some((now, format!("cuts {} off from what is clamped: no clamp holds {} from then on. Tabs would, or hold it from below, with tape or vacuum", if pieces == 1 { "the part".to_string() } else { format!("{pieces} pieces of the part") }, if pieces == 1 { "it" } else { "them" })));
+                }
+            }
             // what this operation may take is not held against the next, which may take less
             for part in std::iter::once(&mut kept).chain(gripped.as_mut()) {
                 part.iter_mut().zip(&field.z).for_each(|(p, z)| *p = p.min(*z));
@@ -737,7 +844,15 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
             solid.iter_mut().zip(far).for_each(|(s, h)| *s = s.max(h + CLEAR));
         }
         let best = cam::reachable(&solid, nx, ny, thinnest / cell, side / cell, deepest);
-        let left = field.z.iter().zip(&best).zip(&material).filter(|(_, m)| **m > floor).map(|((z, b), _)| z - b).fold(0.0, f64::max);
+        // tabs stand on purpose, and what was beside one was not in reach of the cutter
+        let mut meant = vec![false; nx * ny];
+        for t in tabs.iter().flatten() {
+            for (c, m) in meant.iter_mut().enumerate() {
+                let p = lo + DVec2::new((c % nx) as f64 + 0.5, (c / nx) as f64 + 0.5) * cell - t.at;
+                *m |= p.dot(t.along).abs() < t.half() + cell && p.dot(t.out).abs() < t.off + t.r + t.width;
+            }
+        }
+        let left = field.z.iter().zip(&best).zip(&material).zip(&meant).filter(|((_, m), on)| **m > floor && !**on).map(|(((z, b), _), _)| z - b).fold(0.0, f64::max);
         uncut = Some(left);
     }
     if holds.is_some() {
@@ -745,7 +860,7 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
         field.z.iter_mut().zip(&material).for_each(|(z, m)| *z = z.min(m.max(floor)));
     }
     let rest = field.z.iter().zip(&part).filter(|(_, p)| **p > f64::NEG_INFINITY).map(|(z, p)| z - p).fold(0.0, f64::max);
-    Ok((Left { field, low: floor, gouge, rest, uncut, cleared: None }, contacts_of))
+    Ok((Left { field, low: floor, gouge, rest, uncut, cleared: None }, contacts_of, loose))
 }
 
 #[cfg(test)]
@@ -766,7 +881,7 @@ mod tests {
         op("Clear", cutter(CutterKind::FlatEnd, d, n), Kind::Clear { even: false, stepover: 0.4, stepdown: 2.0, leave: 0.3, bottom: None })
     }
     fn walls(d: f64, n: u32) -> Operation {
-        op("Walls", cutter(CutterKind::FlatEnd, d, n), Kind::Walls { stepdown: 3.0, leave: 0.0, bottom: None })
+        op("Walls", cutter(CutterKind::FlatEnd, d, n), Kind::Walls { stepdown: 3.0, leave: 0.0, bottom: None, tabs: None })
     }
     fn v(x: f64, y: f64, z: f64) -> DVec3 {
         DVec3::new(x, y, z)
@@ -1075,7 +1190,7 @@ mod tests {
             // straight across the pocket is not within it, however little it is spoiled
             let text = &w.programs[0].text;
             let from = vec![(text.lines().position(|l| l.starts_with("(Clear")).unwrap() + 1, 0)];
-            let tried = |t: String| follow(&h, &[even(true)], &[vec![]], &[(t, from.clone())], bounds(&stock), &AtomicBool::new(false)).map(|f| f.1[0].unwrap());
+            let tried = |t: String| follow(&h, &[even(true)], &[vec![]], &[vec![]], &[(t, from.clone())], bounds(&stock), &AtomicBool::new(false)).map(|f| f.1[0].unwrap());
             assert_eq!(tried(text.clone()), Ok(w.done[0].contact.unwrap()));
             let start = text.lines().position(|l| l.starts_with("(even load")).unwrap() + 1;
             let mut lines: Vec<&str> = text.lines().collect();
@@ -1195,7 +1310,7 @@ mod tests {
         let text = work(&h, &ops, 54, Post::Generic, &[]).unwrap().programs[0].text.clone();
         let second = text.lines().position(|l| l.starts_with("(Over")).unwrap() + 1;
         let first = text.lines().position(|l| l.starts_with("(Clear")).unwrap() + 1;
-        let tried = |t: String| follow(&h, &ops, &[vec![], vec![]], &[(t, vec![(first, 0), (second, 1)])], bounds(&stock), &AtomicBool::new(false)).map(|_| ());
+        let tried = |t: String| follow(&h, &ops, &[vec![], vec![]], &[vec![], vec![]], &[(t, vec![(first, 0), (second, 1)])], bounds(&stock), &AtomicBool::new(false)).map(|_| ());
         assert_eq!(tried(text.clone()), Ok(()));
         let put = |after: usize, line: &str| { let mut l: Vec<&str> = text.lines().collect(); l.insert(after, line); l.remove(after + 1); l.join("\n") };
         let plunge = text.lines().position(|l| l.starts_with("G1 Z")).unwrap();
@@ -1255,7 +1370,7 @@ mod tests {
         assert_ne!(first, text);
         let at = |what: &str| text.lines().position(|l| l.starts_with(what)).unwrap() + 1;
         let from = vec![(at("(Over"), 0), (at("(Walls"), 1)];
-        let gouge = follow(&h, &ops, &[vec![], vec![]], &[(text.clone(), from)], bounds(&h.stock), &AtomicBool::new(false)).unwrap().0.gouge;
+        let gouge = follow(&h, &ops, &[vec![], vec![]], &[vec![], vec![]], &[(text.clone(), from)], bounds(&h.stock), &AtomicBool::new(false)).unwrap().0.gouge;
         // (the tip of the ball passes a little beside the middle of a cell)
         assert!((0.008..0.0101).contains(&gouge), "{gouge}");
     }
@@ -1330,7 +1445,136 @@ mod tests {
         // the program for the clamp that is far enough, run with the near one
         let w = work(&on(6.0), &[drill.clone()], 54, Post::Generic, &[]).unwrap();
         let texts = vec![(w.programs[0].text.clone(), vec![(w.programs[0].text.lines().position(|l| l.starts_with("(Drill")).unwrap() + 1, 0)])];
-        let r = follow(&on(2.5), &[drill], &[vec![(hole, 8.0)]], &texts, bounds(&part), &AtomicBool::new(false));
+        let r = follow(&on(2.5), &[drill], &[vec![(hole, 8.0)]], &[vec![]], &texts, bounds(&part), &AtomicBool::new(false));
         assert!(r.as_ref().is_err_and(|e| e.contains("what holds it")), "{:?}", r.map(|_| ()));
+    }
+
+    fn cut_out(count: u32, width: f64, height: f64) -> Operation {
+        op("Out", cutter(CutterKind::FlatEnd, 6.0, 1), Kind::Walls { stepdown: 2.0, leave: 0.0, bottom: None, tabs: (count > 0).then_some(Tabs { count, width, height }) })
+    }
+    /// A plate of 60 x 40 x 6 in a sheet 15 larger all round.
+    fn sheet() -> Held {
+        held(block(v(0.0, 0.0, 0.0), v(60.0, 40.0, 6.0)), block(v(-15.0, -15.0, 0.0), v(75.0, 55.0, 6.0)))
+    }
+
+    /// A plate cut out of a sheet stays on it by tabs of the size asked for.
+    #[test]
+    fn tabs_hold_what_is_cut_out() {
+        let h = sheet();
+        let run = |n| work(&h, &[cut_out(n, 5.0, 2.0)], 54, Post::Generic, &[]).unwrap();
+        let (with, without) = (run(4), run(0));
+        assert!(without.done[0].tabs.is_empty() && without.done[0].notes.is_empty());
+        let tabs = &with.done[0].tabs;
+        assert_eq!(tabs.len(), 4);
+        for t in tabs {
+            // on a side, the cutter's middle 3 mm off, and no nearer to a corner than half its way over
+            let on = [(t.at.x, 60.0, t.at.y, 40.0), (t.at.y, 40.0, t.at.x, 60.0)].iter().any(|(a, long, b, wide)| *a > 5.4 && *a < long - 5.4 && ((b + 3.0).abs() < 0.03 || (b - wide - 3.0).abs() < 0.03));
+            assert!(on && t.top == 2.0 && t.half() == 5.5, "{t:?}");
+        }
+        // round the plate, about a quarter of the way from one to the next
+        let round = |p: DVec2| if p.y < 0.0 { p.x } else if p.x > 60.0 { 60.0 + p.y } else if p.y > 40.0 { 100.0 + 60.0 - p.x } else { 160.0 + 40.0 - p.y };
+        let mut at: Vec<f64> = tabs.iter().map(|t| round(t.at)).collect();
+        at.sort_by(f64::total_cmp);
+        assert!((0..4).all(|k| ((at[(k + 1) % 4] - at[k]).rem_euclid(200.0) - 50.0).abs() < 16.0), "{at:?}");
+        // what stands: over 5 + 6 mm of the cut's 6, less the half rounds of the cutter at both ends, 2 mm high
+        let theory = 4.0 * ((5.0 + 6.0) * 6.0 - PI * 9.0) * 2.0;
+        let more = with.left.volume() - without.left.volume();
+        assert!((more / theory - 1.0).abs() < 0.02, "{more} {theory}");
+        assert!(with.done[0].notes.iter().any(|n| n.contains("leaves 4 tabs 5 mm wide and 2 mm high")), "{:?}", with.done[0].notes);
+        // all other ways are as they were: down to the bottom, over the tabs at their height
+        let low = |w: &Work| w.done[0].lines.iter().flatten().map(|p| p.z).fold(f64::INFINITY, f64::min);
+        assert!(low(&with) == 0.0 && with.done[0].lines.iter().flatten().any(|p| p.z == 2.0));
+        // half as wide ones stand as well, and one alone
+        assert_eq!(work(&h, &[cut_out(1, 2.5, 1.0)], 54, Post::Grbl, &[]).unwrap().done[0].tabs.len(), 1);
+    }
+
+    /// Where tabs cannot be, or would not hold, no program comes out, or it is told.
+    #[test]
+    fn tabs_that_would_not_hold_are_refused() {
+        let h = sheet();
+        let e = |h: &Held, ops: &[Operation]| why(work(h, ops, 54, Post::Generic, &[]));
+        // cleared all round there is nothing to hang on
+        assert!(e(&h, &[clear(6.0, 1), cut_out(4, 5.0, 2.0)]).contains("has nothing to hang on: there is no stock left"));
+        // the same with a skin left that is too thin, but not with one as high as they are
+        let skin = |z: f64| op("Skin", cutter(CutterKind::FlatEnd, 6.0, 1), Kind::Clear { even: false, stepover: 0.4, stepdown: 2.0, leave: 0.0, bottom: Some(z) });
+        assert!(e(&h, &[skin(1.0), cut_out(4, 5.0, 2.0)]).contains("only 1.00 mm high"));
+        assert_eq!(work(&h, &[skin(2.0), cut_out(4, 5.0, 2.0)], 54, Post::Generic, &[]).unwrap().done[1].tabs.len(), 4);
+        // once more round the walls without them, and they are gone
+        let again = Operation { name: "Again".into(), ..cut_out(0, 0.0, 0.0) };
+        let gone = e(&h, &[cut_out(4, 5.0, 2.0), again]);
+        assert!(gone.starts_with("Again: it cuts the tab at") && gone.contains("which Out left standing"), "{gone}");
+        assert!(e(&h, &[cut_out(4, 60.0, 2.0)]).contains("no place for a tab"));
+        assert!(e(&h, &[cut_out(4, 5.0, 6.0)]).contains("as high as the stock"));
+        assert!(e(&h, &[cut_out(4, 0.0, 2.0)]).contains("over 0"));
+        // a sheet that ends right beside the cut gives no hold
+        assert!(e(&held(h.part.clone(), block(v(-7.0, -7.0, 0.0), v(67.0, 47.0, 6.0))), &[cut_out(4, 5.0, 2.0)]).contains("no place for a tab"));
+        // on a thicker sheet none are needed
+        let thick = work(&held(h.part.clone(), block(v(-15.0, -15.0, -2.0), v(75.0, 55.0, 6.0))), &[cut_out(4, 5.0, 2.0)], 54, Post::Generic, &[]).unwrap();
+        assert!(thick.done[0].tabs.is_empty() && thick.done[0].notes[0].contains("2.00 mm of the stock stay"), "{:?}", thick.done[0].notes);
+        // a program that forgets to go up over them is found out
+        let w = work(&h, &[cut_out(4, 5.0, 2.0)], 54, Post::Generic, &[]).unwrap();
+        let text = w.programs[0].text.replace("G1 Z2.000 F800\n", "");
+        assert!(text != w.programs[0].text);
+        let from = vec![(1 + text.lines().position(|l| l.starts_with("(Out")).unwrap(), 0)];
+        let bad = follow(&h, &[cut_out(4, 5.0, 2.0)], &[vec![]], &[w.done[0].tabs.clone()], &[(text, from)], bounds(&h.stock), &AtomicBool::new(false)).map(|_| ()).unwrap_err();
+        assert!(bad.contains("has nothing to hang on"), "{bad}");
+    }
+
+    /// Neither on a thin arm nor in a corner, on a gentle curve but not on a small round.
+    #[test]
+    fn tabs_go_where_the_part_can_bear_them() {
+        let sheet = |lo: DVec3, hi: DVec3| block(lo - v(15.0, 15.0, 0.0), hi + v(15.0, 15.0, 0.0));
+        // an arm 3 mm wide and 50 long on a block of 30 x 30
+        let arm = all(&[block(v(0.0, 0.0, 0.0), v(30.0, 30.0, 6.0)), block(v(29.0, 13.0, 0.0), v(80.0, 16.0, 6.0))]);
+        let w = work(&held(arm, sheet(DVec3::ZERO, v(80.0, 30.0, 6.0))), &[cut_out(3, 4.0, 2.0)], 54, Post::Generic, &[]).unwrap();
+        assert!(w.done[0].tabs.len() == 3 && w.done[0].tabs.iter().all(|t| t.at.x < 33.1), "{:?}", w.done[0].tabs);
+        // round ones: the way 3 mm off bends by (4 + 6)^2 / 8 r along a tab of 4, and may by 0.4
+        let disc = |r: f64| work(&held(bar(DVec3::ZERO, 2.0 * r, 6.0), sheet(v(-r, -r, 0.0), v(r, r, 6.0))), &[cut_out(3, 4.0, 2.0)], 54, Post::Generic, &[]);
+        let w = disc(50.0).unwrap();
+        let turn: Vec<f64> = w.done[0].tabs.iter().map(|t| t.at.to_angle().to_degrees().rem_euclid(120.0)).collect();
+        assert!(turn.len() == 3 && turn.iter().all(|a| { let d = (a - turn[0]).abs(); d.min(120.0 - d) < 3.0 }), "{turn:?}");
+        assert!(why(disc(20.0)).contains("no place for a tab"));
+    }
+
+    /// Cut out with clamps on the sheet only, the part is loose: that is told, and not if tabs hold it.
+    #[test]
+    fn a_part_cut_off_from_its_clamps_is_told() {
+        let clamps = all(&[block(v(-25.0, 10.0, 0.0), v(-9.0, 25.0, 12.0)), block(v(69.0, 10.0, 0.0), v(85.0, 25.0, 12.0))]);
+        let h = Held { fixtures: Some(clamps), ..sheet() };
+        let told = |h: &Held, n| work(h, &[cut_out(n, 5.0, 2.0)], 54, Post::Generic, &[]).unwrap().done[0].notes.iter().any(|n| n.contains("cuts the part off from what is clamped"));
+        assert!(told(&h, 0) && !told(&h, 4));
+        // with the cut a little above the underside it hangs on by that
+        let up = work(&h, &[op("Out", cutter(CutterKind::FlatEnd, 6.0, 1), Kind::Walls { stepdown: 2.0, leave: 0.0, bottom: Some(0.3), tabs: None })], 54, Post::Generic, &[]).unwrap();
+        assert!(up.done[0].notes.is_empty(), "{:?}", up.done[0].notes);
+        // a clamp on the part itself holds it, a board under it does not
+        let on = Held { fixtures: Some(block(v(20.0, 15.0, 6.0), v(40.0, 25.0, 12.0))), ..sheet() };
+        assert!(!told(&on, 0));
+        let board = Held { fixtures: Some(block(v(-20.0, -20.0, -10.0), v(80.0, 60.0, 0.0))), ..sheet() };
+        assert!(told(&board, 0));
+        // nobody said what holds it: nothing is known of it
+        assert!(!told(&sheet(), 0));
+    }
+
+    /// Programs are told apart by their second line: it says which design and setup they are of, for every machine.
+    #[test]
+    fn the_second_line_says_whose_it_is() {
+        for post in Post::ALL {
+            let w = work(&sheet(), &[cut_out(0, 0.0, 0.0)], 54, post, &["Plate: Top".to_string(), "zero, G54: there".to_string()]).unwrap();
+            let own: Vec<&str> = w.programs[0].text.lines().filter(|l| l.starts_with('(')).collect();
+            assert!(own[1].eq_ignore_ascii_case("(Plate: Top)"), "{post:?}: {own:?}");
+            assert_eq!(own.iter().any(|l| l.contains("Generic: for LinuxCNC")), post == Post::Generic);
+        }
+    }
+
+    /// Cutting out goes along the part, not along the clamps and the edge of the sheet: a clamp milled round holds nothing.
+    #[test]
+    fn cutting_out_leaves_the_stock_under_the_clamps() {
+        let clamps = all(&[block(v(-25.0, 10.0, 0.0), v(-9.0, 25.0, 12.0)), block(v(69.0, 10.0, 0.0), v(85.0, 25.0, 12.0))]);
+        let h = Held { fixtures: Some(clamps), ..sheet() };
+        let w = work(&h, &[cut_out(0, 0.0, 0.0)], 54, Post::Generic, &[]).unwrap();
+        let out = w.done[0].lines.iter().flatten().filter(|p| p.x < -3.1 || p.x > 63.1 || p.y < -3.1 || p.y > 43.1).count();
+        let round = 2.0 * (60.0 + 40.0) + 2.0 * PI * 3.0;
+        println!("{out} places off the part, {:.0} mm for {:.0}", w.done[0].stats.length, 3.0 * round);
+        assert!(out == 0 && w.done[0].stats.length < 3.0 * round + 40.0);
     }
 }

@@ -758,6 +758,21 @@ impl App {
                 field(ui, "mill-stepdown", "stepdown", &mut k.stepdown, scene, mm);
                 field(ui, "mill-leave", "leaves on walls", &mut k.leave, scene, mm);
                 field(ui, "mill-bottom", "not below Z (empty: the part's bottom)", &mut k.bottom, scene, mm);
+                let mut hold = k.tabs > 0;
+                let r = ui.checkbox(&mut hold, "leave holding tabs").on_hover_text("Short bridges to the stock round the part, so that it stays where it is when it is cut out all round. They go on straight stretches, off corners and thin walls. Cut them by hand afterwards.");
+                mark(ui, "mill-tabs", &r);
+                if r.changed() {
+                    k.tabs = if hold { 4 } else { 0 };
+                }
+                if hold {
+                    ui.horizontal(|ui| {
+                        ui.label("how many");
+                        let r = ui.add(egui::DragValue::new(&mut k.tabs).range(1..=50).speed(0.05));
+                        mark(ui, "mill-tab-count", &r);
+                    });
+                    field(ui, "mill-tab-width", "how wide", &mut k.tab_width, scene, mm);
+                    field(ui, "mill-tab-height", "how high", &mut k.tab_height, scene, mm);
+                }
             }
             MillKind::Drill(k) => {
                 field(ui, "mill-largest", "holes up to Ø (empty: the drill's own)", &mut k.largest, scene, mm);
@@ -1162,6 +1177,35 @@ mod tests {
         assert!(r.a.mills.found.as_ref().unwrap().is.as_ref().is_err_and(|e| e.contains("between 10 and 80 degrees")));
         click(&mut r, "mill-steep");
         assert_eq!((steep(&r).as_str(), rounds(&mut r)), ("", 0));
+    }
+
+    /// Tabs by a tick: the sizes are asked for, and the part hangs in its stock.
+    #[test]
+    fn tabs_are_left_when_it_is_ticked() {
+        let (mut r, ..) = plate();
+        click(&mut r, "mill-add");
+        let mut all = r.a.doc.mill_setups.clone();
+        all[0].stock = Stock::Around { side: "20 mm".into(), above: String::new(), below: String::new() };
+        all[0].fixtures = vec![];
+        all[0].operations = vec![MillOperation { id: 1, name: "Out".into(), kind: MillKind::Walls(Walls::default()), ..Default::default() }];
+        r.a.mills_take(all);
+        r.a.mills.op = Some(1);
+        still(&mut r);
+        click(&mut r, "mill-tabs");
+        let walls = |r: &Run| match &setup(r).operations[0].kind { MillKind::Walls(w) => w.clone(), k => panic!("{k:?}") };
+        assert_eq!(walls(&r).tabs, 4);
+        click(&mut r, "mill-run");
+        // without their sizes there is nothing to work out
+        assert!(r.a.mills.found.is_none());
+        typed(&mut r, "mill-tab-width", "4 mm");
+        typed(&mut r, "mill-tab-height", "2 mm");
+        r.click_at(egui::pos2(3390.0, 2190.0));
+        still(&mut r);
+        click(&mut r, "mill-run");
+        let m = r.a.mills.found.as_ref().unwrap().is.as_ref().unwrap();
+        assert!(m.work.done[0].tabs.len() >= 4 && m.work.done[0].notes.iter().any(|n| n.contains("4 mm wide and 2 mm high")), "{:?}", m.work.done[0].notes);
+        click(&mut r, "mill-tabs");
+        assert_eq!(walls(&r).tabs, 0);
     }
 
     #[test]

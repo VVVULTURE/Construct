@@ -116,6 +116,10 @@ impl App {
         if let Some(i) = wrong {
             self.posts.edit = self.posts.own.get(i).map(|p| (p.clone(), Some(i)));
         }
+        let says = self.camlib.post.says();
+        if self.posts.picked.is_none() && !says.is_empty() {
+            ui.label(RichText::new(format!("{}: {says}", self.camlib.post.label())).weak().small());
+        }
         if let Some(e) = &self.posts.locked {
             ui.add(egui::Label::new(RichText::new(format!("Your own machines are not here: {e}. The file is left as it is.")).color(Color32::from_rgb(255, 180, 80))).wrap());
         }

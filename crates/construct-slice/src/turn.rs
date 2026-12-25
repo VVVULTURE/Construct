@@ -97,6 +97,101 @@ fn radius_at(tris: &[[DVec3; 3]], z: f64) -> f64 {
     best
 }
 
+/// How far a part is from round about the z axis: the most by which its outline's distance from the axis differs at one height
+/// (mm), and that height. Holes within the outline do not count, nor what is thinner than `step` along the axis.
+///
+/// A mesh of a round body has flats of its own, as deep as the mesh is exact: up to `within`, square to what a lathe would
+/// make of the part, nothing is told. (On a flat slope they make more of a difference at one height.)
+pub fn off_round(mesh: &TriMesh, step: f64, within: f64) -> Option<(f64, f64)> {
+    let mut tris: Vec<[DVec3; 3]> = mesh.indices.chunks_exact(3).map(|t| [0, 1, 2].map(|k| DVec3::from(mesh.positions[t[k] as usize].map(f64::from)))).collect();
+    let low = |t: &[DVec3; 3]| t[0].z.min(t[1].z).min(t[2].z);
+    tris.sort_by(|a, b| low(a).total_cmp(&low(b)));
+    // between the heights of the corners the outline changes evenly: just beside each of them, and in the middle, is enough
+    let mut at: Vec<f64> = tris.iter().flatten().map(|p| p.z).collect();
+    at.sort_by(f64::total_cmp);
+    let top = at.last().copied();
+    at.dedup_by(|a, b| *a - *b < step);
+    at.extend(top.filter(|t| at.last().is_some_and(|l| l < t)));
+    let heights: Vec<f64> = at.windows(2).flat_map(|w| { let d = w[1] - w[0]; [w[0] + 1e-3 * d, w[0] + 0.5 * d, w[1] - 1e-3 * d] }).collect();
+    // the least and the most of it at each height; the most is what a lathe makes
+    let all = par_map(heights.len(), |k| out_of_round(&tris[..tris.partition_point(|t| low(t) <= heights[k])], heights[k]));
+    let turned: Vec<DVec2> = heights.iter().zip(&all).map(|(z, r)| DVec2::new(*z, r.1)).collect();
+    let square = |k: usize| {
+        let p = DVec2::new(heights[k], all[k].0);
+        let mut near = all[k].1 - all[k].0;
+        let mut look = |a: DVec2, b: DVec2| {
+            let d = b - a;
+            near = near.min((a + d * ((p - a).dot(d) / d.length_squared().max(1e-24)).clamp(0.0, 1.0) - p).length());
+            (b.x - p.x).abs() < near
+        };
+        (k + 1..turned.len()).all(|i| look(turned[i - 1], turned[i]));
+        (0..k).rev().all(|i| look(turned[i + 1], turned[i]));
+        near
+    };
+    (0..heights.len()).filter(|k| all[*k].1 - all[*k].0 > within && square(*k) > within).map(|k| (all[k].1 - all[k].0, heights[k])).reduce(|a, b| if b.0 > a.0 { b } else { a })
+}
+
+/// The smallest and the largest distance of the outline from the axis at one height, over all angles.
+fn out_of_round(tris: &[[DVec3; 3]], z: f64) -> (f64, f64) {
+    // the section, as pieces from one angle on to another
+    let mut cut: Vec<(DVec2, DVec2)> = Vec::new();
+    for t in tris.iter().filter(|t| t[0].z.max(t[1].z).max(t[2].z) > z) {
+        let ends: Vec<DVec2> = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].into_iter().filter(|(a, b)| (a.z > z) != (b.z > z)).map(|(a, b)| a.lerp(b, (z - a.z) / (b.z - a.z)).truncate()).collect();
+        if let [a, b] = ends[..] {
+            let turned = a.perp_dot(b);
+            // (one that points at the axis is seen from there as a corner of its neighbours)
+            if turned.abs() > 1e-12 {
+                cut.push(if turned > 0.0 { (a, b) } else { (b, a) });
+            }
+        }
+    }
+    if cut.is_empty() {
+        return (0.0, 0.0);
+    }
+    let angle = |p: DVec2| p.to_angle().rem_euclid(2.0 * PI);
+    let mut ends: Vec<f64> = Vec::with_capacity(3 * cut.len());
+    for (a, b) in &cut {
+        ends.extend([angle(*a), angle(*b)]);
+        // where it is nearest to the axis
+        let d = *b - *a;
+        let t = -a.dot(d) / d.length_squared();
+        if t > 0.0 && t < 1.0 {
+            ends.push(angle(*a + d * t));
+        }
+    }
+    ends.sort_by(f64::total_cmp);
+    // corners that meet are not at the same angle to the last digit
+    const SAME: f64 = 1e-5;
+    ends.dedup_by(|a, b| *a - *b < SAME);
+    if ends.len() > 1 && ends[0] + 2.0 * PI - ends[ends.len() - 1] < SAME {
+        ends.pop();
+    }
+    // the outermost piece just after each of these angles and just before the next
+    let hair = 2.0 * SAME;
+    let n = ends.len();
+    let mut far = vec![[0.0f64; 2]; n];
+    for (a, b) in &cut {
+        let (from, over) = (angle(*a), a.angle_to(*b));
+        let first = ends.partition_point(|e| *e < from - SAME);
+        for k in 0..n {
+            let i = (first + k) % n;
+            let (e, next) = (ends[i], ends[(i + 1) % n]);
+            let gone = (e - from + SAME).rem_euclid(2.0 * PI) - SAME;
+            if gone >= over - SAME {
+                break;
+            }
+            let gap = (next - e).rem_euclid(2.0 * PI);
+            for (s, dir) in [e + hair.min(gap / 2.0), next - hair.min(gap / 2.0)].into_iter().enumerate() {
+                // where the ray meets the line through both ends
+                let u = DVec2::from_angle(dir);
+                let r = a.perp_dot(*b) / u.perp_dot(*b - *a);
+                far[i][s] = far[i][s].max(r);
+            }
+        }
+    }
+    far.iter().flatten().fold((f64::INFINITY, 0.0), |(l, h): (f64, f64), r| (l.min(*r), h.max(*r)))
+}
+
 /// Where the corner of a tool with a round nose has to be so that the nose just touches the
 /// profile: (z, radius) points over the whole length, by z.
 fn beside_nose(zs: &[f64], reach: &[f64], nose: f64) -> Vec<DVec2> {

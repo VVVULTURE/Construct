@@ -450,6 +450,10 @@ instead. *Fineness* says how far the triangles may stand off round faces.
    With **even load**, Clear never has the cutter in more material than its stepover has along a straight wall,
    also in corners and slots; that stepover is at most half the cutter. It goes in curves, and down into a closed pocket in a helix. The last of tight
    inner corners stays for Walls or for a second Clear with a smaller cutter, which takes only what is left.
+   To cut a part out of a sheet, use Walls alone and tick **leave holding tabs**: short bridges, as many, as wide and as
+   high as you say, keep the part in the sheet. They go where the wall is straight and thick enough, off the corners; there is no
+   program if one would not hold. Cut them by hand afterwards. If nothing holds the part any more once it is cut out, the
+   programs say so.
 4. **Work out the programs** follows every line of them through the stock. If one would cut into the part or a
    clamp, or move fast into material, there is no program, and you read which line it is.
 5. **Save programs** and **Setup sheet**, the page to take to the machine: how it is clamped, where zero is, the cutters
@@ -468,7 +472,7 @@ When the design or a setup has changed since its programs were written, the list
 The programs are checked by reading them, not on a machine: watch the first run, and run it above the stock first.
 
 The command line program `construct` can do more: `construct nest` lays flat parts out on sheets for a
-laser or router and lists what does not fit, and `construct help` shows the rest.
+laser or router and lists what does not fit (`--tabs 4 --tab-width 1` leaves bridges, so that nothing tips up), and `construct help` shows the rest.
 
 ## When something goes wrong
 

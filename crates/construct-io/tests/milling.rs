@@ -173,3 +173,50 @@ fn what_cannot_be_milled_is_said() {
 fn clamp_of(s: &mut MillSetup) -> BodyId {
     s.fixtures.remove(0)
 }
+
+/// Tabs from the design to the program: their sizes may name parameters, and a design without them is kept as before.
+#[test]
+fn tabs_come_from_the_design() {
+    let (mut doc, mut h, _, clamp) = plate();
+    let cut = |w: Walls| {
+        let mut s = top(clamp);
+        (s.fixtures, s.bodies) = (vec![], vec![plate().2]);
+        s.stock = Stock::Around { side: "20 mm".into(), above: String::new(), below: String::new() };
+        s.operations = vec![MillOperation { id: 1, name: "Out".into(), cutter: cutter(1, 6.0), kind: MillKind::Walls(w), ..Default::default() }];
+        s
+    };
+    let four = Walls { tabs: 4, tab_width: "2 * spare".into(), tab_height: "2 mm".into(), ..Default::default() };
+    let w = mill(&mut doc, &mut h, vec![cut(four.clone())], "Top", Post::Generic).unwrap().work;
+    assert!(w.done[0].tabs.len() >= 4 && w.done[0].tabs.iter().all(|t| (t.width - 6.0).abs() < 1e-9), "{:?}", w.done[0].tabs);
+    let mut e = |w: Walls| mill(&mut doc, &mut h, vec![cut(w)], "Top", Post::Generic).unwrap_err();
+    assert!(e(Walls { tab_width: String::new(), ..four.clone() }).contains("Out: the width of the tabs is not given"));
+    assert!(e(Walls { tab_height: "0 mm".into(), ..four.clone() }).contains("the height of the tabs has to be more than 0"));
+    let text = |w: &Walls| serde_json::to_string(w).unwrap();
+    assert!(!text(&Walls::default()).contains("tab") && serde_json::from_str::<Walls>(&text(&four)).unwrap() == four);
+}
+
+/// What the kernel makes round is round for a lathe, of any size: it is off by no more than its mesh may be.
+#[test]
+fn round_parts_are_round() {
+    let mesh = |kinds: Vec<PrimitiveKind>| {
+        let (mut doc, mut h) = (Document::new("Round"), History::new());
+        for kind in kinds {
+            let kind = FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+            h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap();
+        }
+        let mut e = engine();
+        let scene = e.recompute(&doc);
+        assert_eq!(scene.errors(), 0);
+        (construct_io::print_mesh(&scene), e.quality.chord)
+    };
+    let mm = |v: f64| format!("{v} mm");
+    for r in [1.5, 20.0, 300.0] {
+        for kind in [PrimitiveKind::Cylinder { radius: mm(r), height: mm(2.0 * r) }, PrimitiveKind::Sphere { radius: mm(r) }, PrimitiveKind::Cone { r1: mm(r), r2: mm(r / 3.0), height: mm(r) }] {
+            let (m, chord) = mesh(vec![kind.clone()]);
+            let off = construct_slice::turn::off_round(&m, 0.01, chord + 0.005);
+            assert!(off.is_none(), "{kind:?}: {off:?}");
+        }
+    }
+    let (m, _) = mesh(vec![PrimitiveKind::Cylinder { radius: mm(20.0), height: mm(10.0) }, PrimitiveKind::Box { x: mm(60.0), y: mm(5.0), z: mm(5.0) }]);
+    assert!(construct_slice::turn::off_round(&m, 0.05, 0.055).unwrap().0 > 20.0);
+}

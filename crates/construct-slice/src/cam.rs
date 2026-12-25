@@ -8,6 +8,7 @@
 //! plus a margin. Coordinates are the model's (mm); Z zero is the model's origin.
 
 use super::*;
+use tabs::{Tab, Tabs};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
@@ -98,6 +99,8 @@ pub struct Toolpath {
     pub narrow: usize,
     /// The top of all there is, clamps and the like too: rapid moves go over it.
     pub over: f64,
+    /// Where passes along the walls go up over what holds the part.
+    pub tabs: Vec<Tab>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -306,6 +309,8 @@ pub(crate) struct Room<'a> {
     pub rough: bool,
     /// What the walls keep of the stock.
     pub walls: Option<f64>,
+    /// Along the walls of the part alone, not round what holds it and the edge of the stock: what is there stays.
+    pub alone: bool,
     pub drill: bool,
     /// Roughing keeps the angle of contact below this (rad), in `there`: the material as it is.
     pub even: Option<(f64, &'a Field)>,
@@ -356,6 +361,7 @@ pub fn plan(mesh: &TriMesh, s: &MillSettings) -> Result<Toolpath, String> {
         fixtures: None,
         rough: true,
         walls: s.finish.then_some(0.0),
+        alone: false,
         drill: s.drill_max_diameter > 0.0,
         even: None,
         stop: &std::sync::atomic::AtomicBool::new(false),
@@ -481,7 +487,16 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
             // one finishing loop at the tool radius, at each level, after roughing
             let off = r + leave;
             let val: Vec<f64> = d.iter().zip(limit).map(|(x, q)| (x - off).min(*q)).collect();
-            walls = contours(&g, &val).into_iter().map(pass(MoveKind::Finish)).collect();
+            let mut ways = contours(&g, &val);
+            if room.alone {
+                let mut clamps = vec![0u64; avoid.len()];
+                hold(z, &mut clamps);
+                let clamped = clamps.iter().any(|w| *w != 0).then(|| distance_inside(&g, &clamps, false));
+                let at = |v: &[f64], p: DVec2| { let c = ((p - g.o) / g.cell - DVec2::splat(0.5)).round().max(DVec2::ZERO); v[g.idx((c.x as usize).min(g.nx - 1), (c.y as usize).min(g.ny - 1))] };
+                let near = off + 3.0 * g.cell;
+                ways.retain(|w| w.iter().any(|p| at(d, *p) < near && clamped.as_ref().is_none_or(|c| at(c, *p) > near)));
+            }
+            walls = ways.into_iter().map(pass(MoveKind::Finish)).collect();
             link(&g, d, &mut walls, off - g.cell, 2.0 * t.diameter);
         }
         link(&g, d, &mut rough, first - g.cell, 2.0 * t.diameter);
@@ -570,7 +585,7 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
         }
     }
     let over = room.fixtures.iter().flat_map(|f| &f.positions).map(|p| p[2] as f64).fold(top, f64::max);
-    Ok(Toolpath { passes, settings: s.clone(), stock_min, stock_max, holes, narrow, over })
+    Ok(Toolpath { passes, settings: s.clone(), stock_min, stock_max, holes, narrow, over, tabs: vec![] })
 }
 
 /// Where the tool's centre has been, and how deep: at such a place nothing is left in its way.
@@ -608,6 +623,63 @@ impl Been {
 }
 
 impl Toolpath {
+    /// Leaves tabs where the passes along the walls go all round `mesh`, on what is at `foot` below. Gives how many of the
+    /// ways round got fewer than asked for, and how many the least.
+    pub(crate) fn hold(&mut self, mesh: &TriMesh, ask: &Tabs, foot: f64) -> Result<Option<u32>, String> {
+        let r = self.settings.tool.diameter / 2.0;
+        let top = foot + ask.height;
+        let faced = construct_mesh::facing(mesh);
+        let pos: Vec<DVec3> = faced.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+        let outline = section(&pos, &faced.indices, foot + 1e-3);
+        let (lo, hi) = (self.stock_min.truncate(), self.stock_max.truncate());
+        let mut least = None;
+        for p in self.passes.iter().filter(|p| p.kind == MoveKind::Finish && p.closed && p.z <= foot + 1e-6) {
+            let wall = Outline::new(&outline, 4.0 * r + 1.0);
+            let Some(off) = p.pts.iter().filter_map(|q| wall.nearest(*q).map(|w| (w - *q).length())).min_by(f64::total_cmp) else { continue };
+            let Some(got) = tabs::places(&p.pts, &outline, off, r, ask, top, &|q| q.cmpge(lo).all() && q.cmple(hi).all()) else { continue };
+            if got.is_empty() {
+                return Err(format!("there is no place for a tab {} mm wide: the wall has to be straight for {:.1} mm there, with as much as the tab is wide both of the part behind it and of the stock beyond the cut", ask.width, ask.width + 2.0 * r));
+            }
+            if got.len() < ask.count as usize {
+                least = Some(least.unwrap_or(ask.count).min(got.len() as u32));
+            }
+            self.tabs.extend(got);
+        }
+        // none of the lower passes begins on a tab, nor goes from one way round straight to the next across one
+        for p in self.passes.iter_mut().filter(|p| p.kind == MoveKind::Finish && p.closed && p.z < top - 1e-9) {
+            p.from = None;
+            if let Some(k) = p.pts.iter().position(|q| !self.tabs.iter().any(|t| t.over(*q))) {
+                p.pts.rotate_left(k);
+            }
+        }
+        Ok(least)
+    }
+
+    /// The way of the cutter's middle along a pass from its first place on, over the tabs that stand in it.
+    pub(crate) fn way(&self, p: &Pass) -> Vec<DVec3> {
+        let Some(&first) = p.pts.first() else { return vec![] };
+        let mut out = vec![first.extend(p.z)];
+        let mut at = first;
+        let mut z = p.z;
+        for q in p.pts[1..].iter().chain(p.closed.then_some(&first)) {
+            if self.tabs.is_empty() || p.kind != MoveKind::Finish {
+                out.push(q.extend(p.z));
+                continue;
+            }
+            for (end, over) in Tab::pieces(&self.tabs, at, *q, p.z) {
+                let now = over.unwrap_or(p.z);
+                if now != z {
+                    let here = out[out.len() - 1].truncate();
+                    out.push(here.extend(now));
+                    z = now;
+                }
+                out.push(at.lerp(*q, end).extend(z));
+            }
+            at = *q;
+        }
+        out
+    }
+
     /// What to tell of a job that mills down to the underside of the stock: the part is loose in the end, and nothing in
     /// the job holds it. (A setup knows its clamps, and says itself where its stock ends.)
     pub fn comes_loose(&self) -> Option<String> {
@@ -691,12 +763,19 @@ pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
             st.cut(p.kind, down - p.z, (down - p.z) / s.plunge_feed);
         }
         at = start;
-        let mut pts: Vec<DVec2> = p.pts[1..].to_vec();
-        if p.closed {
-            pts.push(first);
-        }
         let mut f_set = false;
-        for q in pts {
+        for to in tp.way(p).into_iter().skip(1) {
+            let q = to.truncate();
+            if to.z != at.z {
+                // up beside a tab and over it, and down again behind it
+                let up = to.z > at.z;
+                let speed = if up { s.feed } else { s.plunge_feed };
+                let _ = writeln!(o, "G1 Z{:.3} F{speed:.0}", to.z);
+                f_set = up;
+                st.cut(p.kind, (to.z - at.z).abs(), (to.z - at.z).abs() / speed);
+                at.z = to.z;
+                continue;
+            }
             let len = (q - at.truncate()).length();
             if len < 1e-6 {
                 continue;
@@ -708,8 +787,8 @@ pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
                 f_set = true;
             }
             st.cut(p.kind, len, len / s.feed);
-            been.went(at.truncate(), q, p.z);
-            at = DVec3::new(q.x, q.y, p.z);
+            been.went(at.truncate(), q, at.z);
+            at = to;
         }
     }
     let _ = writeln!(o, "G0 Z{safe:.3}\nM5\nM30");
@@ -729,11 +808,14 @@ pub struct CutSettings {
     /// Lead-in pierce dwell (s).
     pub pierce: f64,
     pub cell: f64,
+    /// Bridges of uncut material in the outlines, so that parts do not fall or tip up into the way.
+    #[serde(default)]
+    pub tabs: Tabs,
 }
 
 impl Default for CutSettings {
     fn default() -> Self {
-        CutSettings { kerf: 0.2, feed: 1200.0, z: None, power: 1000.0, pierce: 0.2, cell: 0.02 }
+        CutSettings { kerf: 0.2, feed: 1200.0, z: None, power: 1000.0, pierce: 0.2, cell: 0.02, tabs: Tabs::default() }
     }
 }
 
@@ -780,22 +862,83 @@ pub fn profile_cut(mesh: &TriMesh, s: &CutSettings) -> Result<(Vec<Vec<DVec2>>, 
     loops.sort_by(|a, b| area(a).partial_cmp(&area(b)).unwrap());
     let mut o = String::new();
     let _ = writeln!(o, "(generated by Construct {}: profile cut, kerf {} mm)", env!("CARGO_PKG_VERSION"), s.kerf);
+    o += tools::SECONDS;
     o += "G21 G90 G17 G94\n";
     let mut len = 0.0;
-    for l in &loops {
-        let _ = writeln!(o, "G0 X{:.3} Y{:.3}\nM3 S{:.0}\nG4 P{:.2}", l[0].x, l[0].y, s.power, s.pierce);
-        for (i, q) in l.iter().chain(std::iter::once(&l[0])).enumerate().skip(1) {
-            len += (*q - l[i - 1]).length();
-            if i == 1 {
-                let _ = writeln!(o, "G1 X{:.3} Y{:.3} F{:.0}", q.x, q.y, s.feed);
-            } else {
-                let _ = writeln!(o, "G1 X{:.3} Y{:.3}", q.x, q.y);
-            }
-        }
-        o += "M5\n";
+    for l in cut_ways(&loops, &cut_tabs(mesh, s, &loops)?) {
+        len += cut_along(&mut o, &l, s);
     }
     let _ = writeln!(o, "M30\n(cut length {:.0} mm, about {:.1} min)", len, len / s.feed);
     Ok((loops, o, len))
+}
+
+/// Where the outlines among the `loops` of [`profile_cut`] are left uncut. Holes are cut out whole.
+pub fn cut_tabs(mesh: &TriMesh, s: &CutSettings, loops: &[Vec<DVec2>]) -> Result<Vec<Vec<Tab>>, String> {
+    let t = &s.tabs;
+    if t.count == 0 {
+        return Ok(vec![vec![]; loops.len()]);
+    }
+    if !(t.width > 0.0 && t.width.is_finite()) {
+        return Err("tabs need a width over 0".into());
+    }
+    let outline = cut_section(mesh, s);
+    loops
+        .iter()
+        .map(|l| match tabs::places(l, &outline, s.kerf / 2.0, s.kerf / 2.0, t, 1.0, &|_| true) {
+            Some(got) if got.is_empty() => Err(format!("there is no place for a tab {} mm wide on one of the outlines: it has to be straight for {:.1} mm there, and the part behind it as wide as the tab", t.width, t.width + s.kerf + 2.0)),
+            got => Ok(got.unwrap_or_default()),
+        })
+        .collect()
+}
+
+/// The ways the beam goes along `loops`, broken off at their tabs. One that is whole ends where it begins.
+pub(crate) fn cut_ways(loops: &[Vec<DVec2>], tabs: &[Vec<Tab>]) -> Vec<Vec<DVec2>> {
+    let mut out = Vec::new();
+    for (l, tabs) in loops.iter().zip(tabs) {
+        if tabs.is_empty() {
+            out.push(l.iter().chain(&l[..1]).copied().collect());
+            continue;
+        }
+        let mut pieces: Vec<Vec<DVec2>> = vec![];
+        let mut cutting = false;
+        for (a, b) in (0..l.len()).map(|k| (l[k], l[(k + 1) % l.len()])) {
+            let mut from = a;
+            for (end, over) in Tab::pieces(tabs, a, b, 0.0) {
+                let to = a.lerp(b, end);
+                if over.is_none() {
+                    if !cutting {
+                        pieces.push(vec![from]);
+                    }
+                    pieces.last_mut().expect("begun").push(to);
+                }
+                cutting = over.is_none();
+                from = to;
+            }
+        }
+        // the last goes on into the first, unless a tab lies on the place where the way begins
+        if pieces.len() > 1 && cutting && pieces[0][0] == l[0] {
+            let first = pieces.remove(0);
+            pieces.last_mut().expect("one more").extend(&first[1..]);
+        }
+        out.extend(pieces);
+    }
+    out
+}
+
+/// Cuts along a way; gives how long it is.
+pub(crate) fn cut_along(o: &mut String, l: &[DVec2], s: &CutSettings) -> f64 {
+    let _ = writeln!(o, "G0 X{:.3} Y{:.3}\nM3 S{:.0}\nG4 P{:.2}", l[0].x, l[0].y, s.power, s.pierce);
+    let mut len = 0.0;
+    for (i, q) in l.iter().enumerate().skip(1) {
+        len += (*q - l[i - 1]).length();
+        if i == 1 {
+            let _ = writeln!(o, "G1 X{:.3} Y{:.3} F{:.0}", q.x, q.y, s.feed);
+        } else {
+            let _ = writeln!(o, "G1 X{:.3} Y{:.3}", q.x, q.y);
+        }
+    }
+    *o += "M5\n";
+    len
 }
 
 /// The holes and pieces of the part that `loops` from [`profile_cut`] leave out, being narrower

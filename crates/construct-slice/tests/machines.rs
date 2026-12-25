@@ -463,3 +463,114 @@ fn what_lies_in_a_hole_is_cut_before_the_hole() {
     assert_eq!(names.len(), 9);
     assert!(names[7..].iter().all(|n| n.starts_with("(frame")), "{names:?}");
 }
+
+/// The walls of what stands on an outline, and those of a hole in it.
+fn upright(outlines: &[Vec<[f64; 2]>], z0: f64, z1: f64) -> TriMesh {
+    let mut m = TriMesh { positions: vec![], indices: vec![] };
+    for o in outlines {
+        let (first, n) = (m.positions.len() as u32, o.len() as u32);
+        for z in [z0, z1] {
+            m.positions.extend(o.iter().map(|p| [p[0] as f32, p[1] as f32, z as f32]));
+        }
+        for k in 0..n {
+            let (a, b) = (first + k, first + (k + 1) % n);
+            m.indices.extend([a, b, b + n, a, b + n, a + n]);
+        }
+    }
+    m
+}
+
+/// How far a part is from round, by theory. A lathe made a round one of whatever it was given, and said nothing.
+#[test]
+fn a_part_that_is_not_round_is_told_by_how_much() {
+    let ring = |r: f64, at: [f64; 2], n: usize| -> Vec<[f64; 2]> { (0..n).map(|k| std::f64::consts::TAU * k as f64 / n as f64).map(|a| [at[0] + r * a.cos(), at[1] + r * a.sin()]).collect() };
+    let off = |o: &[Vec<[f64; 2]>]| turn::off_round(&upright(o, 0.0, 30.0), 0.05, 0.0).unwrap().0;
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-3, "{a} {b}");
+    // a round one is off by the flats of its mesh alone, bores and holes in it or not
+    let flat = 20.0 * (1.0 - (std::f64::consts::PI / 96.0).cos());
+    near(off(&[ring(20.0, [0.0; 2], 96)]), flat);
+    near(off(&[ring(20.0, [0.0; 2], 96), ring(5.0, [0.0; 2], 48), ring(2.0, [12.0, 0.0], 24)]), flat);
+    // beside the axis, by e: from r - e to r + e
+    near(off(&[ring(20.0, [0.3, 0.0], 720)]), 0.6);
+    // a square: half its diagonal less half its side
+    near(off(&[vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]]), 10.0 * 2f64.sqrt() - 10.0);
+    // a flat 15 from the axis on a shaft of 20, and a groove 1 wide with its floor at 14
+    let shaft = ring(20.0, [0.0; 2], 7200);
+    let cut: Vec<[f64; 2]> = shaft.iter().map(|p| [p[0].min(15.0), p[1]]).collect();
+    near(off(&[cut]), 5.0);
+    let mut groove: Vec<[f64; 2]> = shaft.iter().filter(|p| !(p[0] > 0.0 && p[1].abs() < 0.5)).copied().collect();
+    let x = (400.0f64 - 0.25).sqrt();
+    groove.extend([[x, -0.5], [14.0, -0.5], [14.0, 0.5], [x, 0.5]]);
+    near(off(&[groove]), 6.0);
+    // only up to z 10 is it square: there it is told, and where
+    let mut both = upright(&[ring(20.0, [0.0; 2], 96)], 10.0, 30.0);
+    let foot = upright(&[vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]], 0.0, 10.0);
+    let first = both.positions.len() as u32;
+    both.positions.extend(foot.positions);
+    both.indices.extend(foot.indices.iter().map(|i| i + first));
+    let (d, z) = turn::off_round(&both, 0.05, 0.1).unwrap();
+    assert!((d - (10.0 * 2f64.sqrt() - 10.0)).abs() < 1e-3 && (0.0..10.0).contains(&z), "{d} {z}");
+    // a square flange of 1 mm on a shaft of 5 is told in full, though it is only half of one from its sides
+    let mut flange = upright(&[ring(5.0, [0.0; 2], 96)], 0.0, 30.0);
+    let plate = upright(&[vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]], 10.0, 11.0);
+    let first = flange.positions.len() as u32;
+    flange.positions.extend(plate.positions);
+    flange.indices.extend(plate.indices.iter().map(|i| i + first));
+    near(turn::off_round(&flange, 0.05, 0.1).unwrap().0, 10.0 * 2f64.sqrt() - 10.0);
+    // the flats of the mesh alone are none
+    assert!(turn::off_round(&upright(&[ring(20.0, [0.0; 2], 96)], 0.0, 30.0), 0.05, 0.05).is_none());
+    // where nothing is round the axis
+    near(off(&[ring(2.0, [12.0, 0.0], 720)]), 14.0);
+}
+
+/// Cut with a beam, a part stays in the sheet by bridges as wide as asked; its holes are cut out whole.
+#[test]
+fn a_cut_leaves_tabs() {
+    use construct_slice::{check, tabs::Tabs};
+    let refused = |r: Result<(), String>, a: &str, b: &str| { let e = r.unwrap_err(); assert!(e.contains(a) && e.contains(b), "{e}") };
+    let frame = blocks(&[0.0, 20.0, 80.0, 100.0], &[0.0, 20.0, 40.0, 60.0], &[0.0, 3.0], |i, j, _| i != 1 || j != 1);
+    let c = CutSettings { kerf: 0.2, tabs: Tabs { count: 4, width: 1.5, height: 0.0 }, ..Default::default() };
+    let (loops, code, len) = profile_cut(&frame, &c).unwrap();
+    check::cut(&frame, &c, &code).unwrap();
+    // a hole of 60 x 20 and an outline of 100 x 60, half the kerf off both, less four times the bridge and a kerf
+    let theory = (160.0 - 0.8) + (320.0 + std::f64::consts::TAU * 0.1) - 4.0 * 1.7;
+    assert!(loops.len() == 2 && (len - theory).abs() < 0.1, "{len} {theory}");
+    // the ways as they are written: one whole, and four with 1.5 mm of material between the end of one and the next
+    let mut ways: Vec<Vec<[f64; 2]>> = vec![];
+    let mut r = Reader::new();
+    for l in code.lines() {
+        let Some((_, b, rapid)) = r.next(l) else { continue };
+        if rapid { ways.push(vec![]) }
+        ways.last_mut().unwrap().push([b[0], b[1]]);
+    }
+    let gap = |a: &[f64; 2], b: &[f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let open: Vec<&Vec<[f64; 2]>> = ways.iter().filter(|w| gap(&w[0], &w[w.len() - 1]) > 0.01).collect();
+    assert!(ways.len() == 5 && open.len() == 4, "{} {}", ways.len(), open.len());
+    for w in &open {
+        let next = open.iter().map(|o| gap(&w[w.len() - 1], &o[0])).fold(f64::INFINITY, f64::min);
+        assert!((next - 0.2 - 1.5).abs() < 0.01, "{next}");
+    }
+    // a program that cuts one through is found out, and so are settings that cannot be
+    let whole = profile_cut(&frame, &CutSettings { tabs: Tabs::default(), ..c.clone() }).unwrap().1;
+    refused(check::cut(&frame, &c, &whole), "line ", "cuts into the tab");
+    let e = |t: Tabs| profile_cut(&frame, &CutSettings { tabs: t, ..c.clone() }).unwrap_err();
+    assert!(e(Tabs { count: 2, width: 0.0, height: 0.0 }).contains("width over 0") && e(Tabs { count: 2, width: 30.0, height: 0.0 }).contains("no place for a tab"));
+    // on a sheet as well, turned or not
+    let parts = vec![NestPart { name: "frame".into(), mesh: frame.clone(), qty: 3 }];
+    let s = NestSettings { sheet: [140.0, 220.0], spacing: 4.0, cell: 0.5, ..Default::default() };
+    let n = nest(&parts, &s).unwrap();
+    let (g, len) = nest_gcode(&parts, &n, &c).unwrap();
+    check::nested(&parts, &n, &s, &c, &g).unwrap();
+    assert!(n.placements.len() == 3 && (len - 3.0 * theory).abs() < 0.3, "{len}");
+    let whole = nest_gcode(&parts, &n, &CutSettings { tabs: Tabs::default(), ..c.clone() }).unwrap().0;
+    refused(check::nested(&parts, &n, &s, &c, &whole), "line ", "cuts into the tab");
+}
+
+/// The whole of a cut is looked at, not its ends alone: such a program says no height, and its ways had no length for that.
+#[test]
+fn a_cut_right_across_a_part_is_found() {
+    let plate = blocks(&[0.0, 100.0], &[0.0, 60.0], &[0.0, 3.0], |_, _, _| true);
+    let across = "G21 G90 G17 G94\nG0 X-10 Y30\nM3 S1000\nG4 P0.2\nG1 X110 Y30 F1200\nM5\nM30\n";
+    let e = construct_slice::check::cut(&plate, &CutSettings::default(), across).unwrap_err();
+    assert!(e.contains("line 5") && e.contains("into a part"), "{e}");
+}

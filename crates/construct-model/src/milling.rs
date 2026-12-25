@@ -181,6 +181,18 @@ pub struct Walls {
     pub stepdown: String,
     pub leave: String,
     pub bottom: String,
+    /// Bridges that hold the part in the stock round it: how many on each way round, none for 0.
+    #[serde(skip_serializing_if = "none")]
+    pub tabs: u32,
+    /// How wide at the narrowest, and how high from the bottom of the cut.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tab_width: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tab_height: String,
+}
+
+fn none(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Drills the round holes that stand upright.
@@ -263,7 +275,7 @@ impl Default for Clear {
 }
 impl Default for Walls {
     fn default() -> Self {
-        Walls { stepdown: "2 mm".into(), leave: String::new(), bottom: String::new() }
+        Walls { stepdown: "2 mm".into(), leave: String::new(), bottom: String::new(), tabs: 0, tab_width: String::new(), tab_height: String::new() }
     }
 }
 impl Default for Drill {
@@ -313,7 +325,7 @@ impl MillSetup {
         for o in &mut self.operations {
             match &mut o.kind {
                 MillKind::Clear(c) => t.extend([&mut c.stepdown, &mut c.leave, &mut c.bottom]),
-                MillKind::Walls(w) => t.extend([&mut w.stepdown, &mut w.leave, &mut w.bottom]),
+                MillKind::Walls(w) => t.extend([&mut w.stepdown, &mut w.leave, &mut w.bottom, &mut w.tab_width, &mut w.tab_height]),
                 MillKind::Drill(d) => t.extend([&mut d.largest, &mut d.peck]),
                 MillKind::Finish(f) => t.extend([&mut f.stepover, &mut f.tolerance, &mut f.steep]),
             }

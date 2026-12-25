@@ -335,6 +335,7 @@ pub struct App {
     /// The last stock simulation, with the settings and the model (`scene_rev`) it was run for.
     simulated: Option<(construct_slice::cam::MillSettings, u64, Option<construct_slice::cam::Simulation>)>,
     cut_kerf: f64,
+    cut_tabs: construct_slice::tabs::Tabs,
     /// While sketching: clicks project body faces and edges into the sketch.
     project_mode: bool,
     sim: sim::SimUi,
@@ -664,6 +665,7 @@ impl App {
             sim_rx: None,
             simulated: None,
             cut_kerf: 0.2,
+            cut_tabs: Default::default(),
             project_mode: false,
             sim: Default::default(),
             cube_hold: None,
@@ -1048,7 +1050,7 @@ impl App {
             addins: old.addins, scripts: old.scripts, script: old.script.without_run(), camlib: old.camlib, posts: old.posts, slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
             cube_hold: old.cube_hold, show_grid: old.show_grid, show_sketches: old.show_sketches,
             mill_settings: old.mill_settings,
-            cut_kerf: old.cut_kerf, clearance: old.clearance,
+            cut_kerf: old.cut_kerf, cut_tabs: old.cut_tabs, clearance: old.clearance,
             export_chord: old.export_chord, stress_view: old.stress_view, thermal_view: old.thermal_view, script_events: old.script_events,
             script_last: old.script_last, script_held: old.script_held, script_resume: old.script_resume, script_solving: old.script_solving,
             ..App::blank()
@@ -8596,8 +8598,13 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.add(egui::DragValue::new(&mut self.cut_kerf).range(0.0..=5.0).speed(0.01).prefix("kerf ").suffix(" mm"));
+            let t = &mut self.cut_tabs;
+            ui.add(egui::DragValue::new(&mut t.count).range(0..=50).speed(0.05).prefix("tabs ")).on_hover_text("bridges left uncut on each outline, so that the part stays in the sheet; 0 for none");
+            if t.count > 0 {
+                ui.add(egui::DragValue::new(&mut t.width).range(0.0..=50.0).speed(0.05).prefix("each ").suffix(" mm"));
+            }
             if ui.button("Profile cut G-code (laser/waterjet)…").clicked() {
-                let c = construct_slice::cam::CutSettings { kerf: self.cut_kerf, ..Default::default() };
+                let c = construct_slice::cam::CutSettings { kerf: self.cut_kerf, tabs: self.cut_tabs, ..Default::default() };
                 let mesh = construct_io::print_mesh(s);
                 let job = construct_slice::cam::profile_cut(&mesh, &c).and_then(|j| construct_slice::check::cut(&mesh, &c, &j.1).map(|_| j).map_err(|e| format!("not written: {e}")));
                 match job {

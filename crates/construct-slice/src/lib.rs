@@ -12,6 +12,7 @@ pub mod nest;
 pub mod ownpost;
 pub mod report;
 pub mod sheet;
+pub mod tabs;
 pub mod cam3d;
 pub mod even;
 pub mod mill;
