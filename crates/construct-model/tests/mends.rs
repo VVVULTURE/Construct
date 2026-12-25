@@ -55,6 +55,22 @@ fn names(d: &Document) -> Vec<String> {
 }
 
 #[test]
+fn a_hollow_body_that_was_inside_out_says_that_it_is_right_now() {
+    for (twist, touched) in [("-109.9 deg", true), ("0 deg", false)] {
+        let mut d = Document::new("x");
+        let body = swept(&mut d, twist);
+        add(&mut d, FeatureKind::Shell { body, open_faces: vec![], thickness: "0.6".into() });
+        let faces = names(&d).into_iter().map(|name| FaceRef { body, name, hint: None }).collect();
+        add(&mut d, FeatureKind::SplitFace { faces, sketch: None, curves: vec![], way: CurveWay::Normal, by: Some(FaceCutter::Plane(PlaneRef::Origin(OriginPlane::YZ))) });
+        if touched {
+            says_once(&d, "inside out");
+        } else {
+            assert!(read(&saved_before(&d)).0.is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_cut_through_corners_says_that_it_is_right_now() {
     let mut d = Document::new("x");
     let body = swept(&mut d, "-23.9 deg");

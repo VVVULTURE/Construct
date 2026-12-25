@@ -86,6 +86,9 @@ pub struct OgeomSession {
 /// What Split Face did wrong at corners up to 0.1.0.246.
 const CORNERS: &str = "Older versions of Construct cut faces wrongly here: where the cut runs through a corner of a face, that face was left whole or its pieces lay over each other. It is cut right now; look at the steps after this one";
 
+/// What cutting the faces of a hollow body did up to 0.1.0.246.
+const OUTSIDE: &str = "Older versions of Construct turned the body inside out here, which spoiled what was added to it or cut from it afterwards. It is right now; look at the steps after this one";
+
 /// How many steps a ruled strip is read in along its edge.
 const STEPS: usize = 96;
 
@@ -496,12 +499,18 @@ impl OgeomSession {
                 if !sewn.free_edges.is_empty() {
                     return Err(KernelError::Failed("the divided faces do not close up again".into()));
                 }
-                // the outer shell first: the one that reaches furthest
+                // the outer shell first: the one that reaches furthest. (Truly: the loose box round a freeform skin holds
+                // its control points too, and that of a hollow can be larger than the one round the body.)
                 let mut shells = Vec::new();
                 for s in &sewn.shells {
-                    shells.push((ogeom::algo::shape_bounds(&self.model, s, T).map_err(err)?.diagonal(), s.clone()));
+                    let loose = ogeom::algo::shape_bounds(&self.model, s, T).map_err(err)?.diagonal();
+                    let true_size = if sewn.shells.len() < 2 { loose } else { ogeom::algo::tight_bounds(&self.model, s, T).map_or(loose, |b| b.diagonal()) };
+                    shells.push((true_size, s.clone(), loose));
                 }
                 shells.sort_by(|a, b| b.0.total_cmp(&a.0));
+                if shells.iter().any(|s| s.2 > shells[0].2) {
+                    self.now_right(OUTSIDE);
+                }
                 let shells: Vec<Shape> = shells.into_iter().map(|s| s.1).collect();
                 now = vec![ogeom::algo::make_solid(&mut self.model, &shells).map_err(err)?.shape];
             }

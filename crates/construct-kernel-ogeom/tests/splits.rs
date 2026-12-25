@@ -23,6 +23,30 @@ fn faces(k: &mut OgeomSession, b: BodyH) -> Vec<(DVec3, f64, f64)> {
     m.faces.iter().zip(drawn).map(|(f, d)| { let i = k.face_info(*f).unwrap(); (i.normal, i.area, d) }).collect()
 }
 
+/// A hollow body whose skins are free-form, cut by a plane: the box round the control points of the hollow is larger than
+/// that round the body, the hollow was taken for the outside, and the whole body looked inwards.
+#[test]
+fn a_hollow_body_still_looks_outwards() {
+    let mut noted = 0;
+    for (x, y, long, twist, wall) in [(3.2, 3.2, 10.8, -109.9, 1.3), (3.0, 2.5, 27.158, 80.5, 1.7), (3.0, 3.0, 12.0, 0.0, 1.0)] {
+        let mut k = OgeomSession::new();
+        let up = (Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z }, vec![line([0.0, 0.0], [0.0, long], 1)]);
+        let b = k.sweep(&Frame3::WORLD, &[slab(x, y)], &up, &SweepHow { twist: f64::to_radians(twist), ..Default::default() }).unwrap().body;
+        let b = k.shell(b, &[], wall).unwrap().body;
+        let was = k.mass(b).unwrap().volume;
+        let all = k.faces(b).unwrap();
+        let o = k.split_faces_by(b, &all, &FaceCut::Plane(Frame3 { origin: DVec3::new(-0.51, 0.0, 0.0), x: DVec3::Y, y: DVec3::Z })).unwrap().body;
+        noted += k.mended().len();
+        assert_eq!(k.check(o).unwrap(), Vec::<String>::new());
+        let m = k.tessellate(o, Quality { chord: 0.002, angle: 0.05 }).unwrap();
+        let v = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+        let drawn = m.indices.chunks(3).map(|t| v(t[0]).dot(v(t[1]).cross(v(t[2])))).sum::<f64>() / 6.0;
+        assert!((drawn - was).abs() < 2e-3 * was, "{drawn} for {was}");
+    }
+    // (the last one, straight, was right before)
+    assert_eq!(noted, 2);
+}
+
 /// A circle that crosses both ends of a turned bar on both sides, and two of its walls. The walls are cut first, and at the
 /// ends it then runs through the corners they got: one end was left whole and the other had two pieces that lay over each
 /// other, in the place of three.
