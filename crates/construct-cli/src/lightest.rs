@@ -25,6 +25,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
         true
     })?;
     eprintln!();
+    r.only_all_there();
     // with --cells the shape keeps the steps of its cells
     let smooth = if args.iter().any(|a| a == "--cells") { None } else { construct_io::generative::smooth_part_if(&p, &l, &r, &Default::default())? };
     let cells = r.mass;
@@ -102,6 +103,9 @@ pub fn tell(r: &construct_generative::Lightest, l: &Light, measured: &[construct
     }
     if r.unreached > 0 {
         println!("  {} cells of the regions that stay empty are out of the tool's reach from these sides", r.unreached);
+    }
+    if let Some(m) = r.missing_words() {
+        println!("  {m}");
     }
     if r.cramped {
         println!("  the room is hardly thicker than a member in places, which makes it heavier: allow thinner members, or use --made sheet or cnc2d if it can have one outline");

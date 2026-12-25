@@ -98,6 +98,8 @@ pub struct Lightest {
     pub may: f64,
     /// Whether every case keeps the safety asked for, no place moves too far and it is one piece.
     pub holds: bool,
+    /// The share of a held or loaded place that is not there, at the one that lacks most, once [`Lightest::only_all_there`] has looked.
+    pub missing: f64,
 }
 
 impl Lightest {
@@ -105,7 +107,46 @@ impl Lightest {
     pub fn safety(&self) -> f64 {
         self.checked.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min)
     }
+
+    /// How much of a held or loaded place is not there, at the place that lacks most: a print loses what hangs in the
+    /// air. The loads are then on what is left of it.
+    fn lost(&self) -> f64 {
+        let o = &self.outcome;
+        let (place, count) = pieces(&o.kept_cells, o.dims);
+        let mut all = vec![(0u32, 0u32); count];
+        for e in (0..o.solid.len()).filter(|e| o.kept_cells[*e]) {
+            let a = &mut all[place[e] as usize];
+            (a.0, a.1) = (a.0 + 1, a.1 + u32::from(!o.solid[e]));
+        }
+        all.iter().map(|(n, gone)| f64::from(*gone) / f64::from(*n)).fold(0.0, f64::max)
+    }
+
+    /// For a part that material was taken from: with much of a held or loaded place gone it does not hold, whatever
+    /// its figures say.
+    pub fn only_all_there(&mut self) {
+        self.missing = self.lost();
+        self.holds &= self.missing <= MISSING;
+    }
+
+    /// Whether so much of a held or loaded place is gone that the figures are not to be used.
+    pub fn too_much_missing(&self) -> bool {
+        self.missing > MISSING
+    }
+
+    /// What to say of what is missing.
+    pub fn missing_words(&self) -> Option<String> {
+        let share = (self.missing * 100.0).max(1.0);
+        match self.missing {
+            0.0 => None,
+            _ if self.too_much_missing() => Some(format!("{share:.0} % of a held or loaded place hangs in the air and is missing from this shape: its figures are NOT those of your part. Print it another way up, allow a lower angle, or choose another process")),
+            _ => Some(format!("{share:.0} % of a held or loaded place hangs in the air and is missing from this shape: the load is on the rest of it")),
+        }
+    }
 }
+
+/// How much of a held or loaded place may be missing before the answer is no. A choice, not a rule from anywhere: rims
+/// that cannot be printed are a few per cent.
+const MISSING: f64 = 0.1;
 
 /// How many times the whole part's compliance the thinned design's may be. A small load is content
 /// with next to nothing spread everywhere, which leaves no member when the design gets sharp.
@@ -813,7 +854,7 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
     let may = l.weighs.map_or(f64::INFINITY, |w| w.grams(full));
     let rest = !apart && too_thick == 0 && unreached == 0 && checked.iter().all(|c| c.stress.is_finite() && c.still.iter().zip(still).all(|(a, s)| *a <= s.most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)));
     let holds = rest && mass <= may * (1.0 + 1e-9) && checked.iter().all(|c| c.safety >= l.asks());
-    Ok(Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, apart, rest, may, holds })
+    Ok(Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, apart, rest, may, holds, missing: 0.0 })
 }
 
 #[cfg(test)]

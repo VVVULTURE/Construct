@@ -347,7 +347,13 @@ pub fn smooth_part_if(p: &construct_generative::Problem, l: &Light, r: &Lightest
     match construct_generative::smooth_part(p, l, &r.outcome, stop) {
         Err(e) if e == construct_fea::STOPPED => Err(e),
         Err(_) => Ok(None),
-        Ok(s) => Ok(as_cells_say(s, r)),
+        Ok(mut s) => {
+            // (what is missing in the cells is missing in the smooth part as well)
+            if r.too_much_missing() {
+                (s.holds, s.finer_holds) = (false, s.finer_holds.map(|_| false));
+            }
+            Ok(as_cells_say(s, r))
+        }
     }
 }
 

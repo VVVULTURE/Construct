@@ -715,6 +715,7 @@ fn advice(r: &Lightest, asked: &Light) -> Vec<String> {
         }
         out.push("Give it more room, a stronger material or milder limits, or let it run longer.".into());
     }
+    out.extend(r.missing_words().map(|m| m + "."));
     if r.cramped {
         out.push("The room is hardly thicker than the smallest thickness in places, which makes the shape heavier. Allow thinner, or choose \"Cut from a plate\" if it is one.".into());
     }
@@ -829,6 +830,7 @@ impl App {
                 let asked = w.light.clone();
                 let of = p.clone();
                 Ok((p, w.light, Box::new(move |r: &mut Lightest, stop: &AtomicBool| {
+                    r.only_all_there();
                     let Some(s) = construct_io::generative::smooth_part_if(&of, &asked, r, stop)? else {
                         return Ok(Finished { shape: r.outcome.shape(), said: format!("{STEPS} Made smooth it would not keep the limits here."), unsure: None, measured: construct_generative::measure_cells(&r.outcome, &asked) });
                     };

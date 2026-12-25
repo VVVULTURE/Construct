@@ -325,6 +325,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: the shown volume of a body with a turned ball could be off by a little after rounding an edge elsewhere, though the body was right.
 * Fixed: Shell on a body whose hole would leave its wall made a wrong body; it is refused now.
 * Press Pull, Move Faces and Draft on one piece of a joined body's flat or round side move all of that side; they were refused. A face divided with Split Face stays divided.
+* Fixed, important: Lightest for a 3D print could say "it holds" of a shape whose held or loaded faces were partly missing, because they hang in the air: the loads were put on what was left. Such a shape does not hold now, and it says how much is missing. Prints made with Lightest from version 0.1.0.202 on have to be looked at for missing faces.
 * Fixed: Shell on a body with a small ball-shaped bump, no larger than the wall is thick, lost the bump.
 * Fixed: Shell on a body joined from pieces, with a strip of a wall narrower than the shell, added the hollow to the body in place of taking it out.
 * Fixed: Shell outwards with an open side made of several faces left the rim too high by the wall's thickness.

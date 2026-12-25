@@ -64,3 +64,57 @@ fn studies_and_bodies_make_an_optimisation() {
     assert_eq!(warm.cases.iter().map(|c| c.heat.as_ref().map(|h| h.rise.clone())).collect::<Vec<_>>(), [None, Some(construct_fea::TemperatureField::Uniform(50.0))]);
     assert!(no(&doc.studies, &[BodyId(FeatureId(99), 0)]).contains("not in the model"));
 }
+
+/// A T, held at its foot and pushed down on all of its top: printed foot down its arms hang in the air. Without them the
+/// load would be on what is left over the post, and seem to be carried many times over. That is no part that holds.
+#[test]
+fn a_print_that_lacks_its_loaded_face_does_not_hold() {
+    let mut doc = Document::new("tee");
+    let mut h = History::new();
+    for (size, at, op) in [(["12", "20", "30"], ["24", "0", "0"], BodyOp::NewBody), (["60", "20", "8"], ["0", "0", "30"], BodyOp::Join)] {
+        let [x, y, z] = size.map(String::from);
+        let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x, y, z }, plane: PlaneRef::Origin(OriginPlane::XY), origin: at.map(String::from), op, targets: vec![] };
+        h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap();
+    }
+    let body = BodyId(FeatureId(1), 0);
+    let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    construct_io::wire_engine(&mut e);
+    let scene = e.recompute(&doc);
+    // the faces by where they are: the foot, and all pieces of the top
+    let b = scene.body(body).unwrap();
+    let at = |z: f32| -> Vec<FaceRef> {
+        let mut on: Vec<usize> = b.mesh.indices.chunks(3).zip(&b.mesh.tri_face).filter(|(t, _)| t.iter().all(|i| (b.mesh.positions[*i as usize][2] - z).abs() < 1e-4)).map(|(_, f)| *f as usize).collect();
+        on.dedup();
+        on.iter().map(|f| FaceRef { body, name: b.face_names[*f].clone(), hint: None }).collect()
+    };
+    let study = StressStudy {
+        name: "press".into(),
+        body,
+        cell: "2 mm".into(),
+        material: "Steel".into(),
+        fixed: at(0.0),
+        sliding: vec![],
+        loads: vec![StudyLoad::Force { faces: at(38.0), force: ["0", "0", "-2000"].map(String::from) }],
+        delta_t: String::new(),
+        thermal: None,
+        elements: Default::default(),
+        beyond: Default::default(), event: None,
+    };
+    let p = construct_io::optimisation(&scene, &doc, &[study], &[], &[]).unwrap();
+    let found = |print: Option<construct_generative::Build>| {
+        let making = construct_generative::Making { print, ..Default::default() };
+        let l = construct_generative::Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 40, threads: 4 };
+        let mut r = construct_generative::lightest(&p, &l, &Default::default(), &mut |_| true).unwrap();
+        r.only_all_there();
+        let s = construct_io::generative::smooth_part_if(&p, &l, &r, &Default::default()).unwrap();
+        println!("{print:?}: missing {:.3}, safety {:.2}, holds {}, smooth {:?}", r.missing, r.safety(), r.holds, s.as_ref().map(|s| s.holds));
+        (r, s)
+    };
+    let (r, s) = found(Some(construct_generative::Build { axis: 2, down: false, overhang: 45.0 }));
+    // the figures alone would say yes
+    assert!(r.safety() > 2.0 && r.missing > 0.3 && !r.holds, "{}", r.missing);
+    assert!(s.is_none_or(|s| !s.holds && s.finer_holds != Some(true)));
+    assert!(r.missing_words().unwrap().contains("NOT those of your part"));
+    let (r, _) = found(None);
+    assert!(r.missing == 0.0 && r.holds && r.missing_words().is_none());
+}
