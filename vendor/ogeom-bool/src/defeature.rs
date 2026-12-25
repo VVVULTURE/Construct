@@ -1375,6 +1375,11 @@ fn close_by_extension(
             };
             for earlier in &interrupted[..i] {
                 let other = placed_surface(model, earlier, tol)?;
+                // Construct: surfaces of two kinds are not one, and marching
+                // along where they meet to find that out takes long.
+                if core::mem::discriminant(&surface) != core::mem::discriminant(&other) {
+                    continue;
+                }
                 let same = matches!(
                     intersect_surfaces(
                         &surface,
@@ -1402,6 +1407,15 @@ fn close_by_extension(
         }
         rep.insert(face.node(), found);
     }
+    // Construct: with no two faces to close as one this would all be done as it
+    // was without `merge`, and fail as it did.
+    if merge && interrupted.iter().all(|f| rep[&f.node()].node() == f.node()) {
+        ogeom_bail!(Construction, "no two of the interrupted faces are one face");
+    }
+    // Construct: where two of the surfaces only touch, the walk along them
+    // creeps and gets nowhere. A circle of 100 mm radius takes 2200 points.
+    let mut options = IntersectOptions::for_tolerances(tol);
+    options.marching.max_points = options.marching.max_points.min(4000);
     let rep_of = |id: TShapeId| rep.get(&id).map_or(id, Shape::node);
     let leaders: Vec<Shape> = interrupted
         .iter()
@@ -1461,7 +1475,7 @@ fn close_by_extension(
         for second in &leaders[i + 1..] {
             let sb = placed_surface(model, second, tol)?;
             let Ok(SurfaceIntersection::Along(sections)) =
-                intersect_surfaces(&sa, &sb, IntersectOptions::for_tolerances(tol), tol)
+                intersect_surfaces(&sa, &sb, options, tol)
             else {
                 continue;
             };

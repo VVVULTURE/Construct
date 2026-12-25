@@ -71,6 +71,9 @@ pub struct OgeomSession {
     notes: (StepNotes, Vec<String>),
     /// What bodies are known to weigh already.
     known: HashMap<u32, MassProps>,
+    /// The areas of faces that have no exact sum, and what bodies with such a face weigh: it takes long to measure them.
+    measured: Measured,
+    weighed: std::sync::Mutex<HashMap<BodyH, MassProps>>,
     /// Solids put together from patches side by side, every edge between two that run along it
     /// opposite ways, and more than nothing inside.
     joined: std::collections::HashSet<BodyH>,
@@ -255,6 +258,8 @@ impl OgeomSession {
             left_out: Vec::new(),
             notes: Default::default(),
             known: HashMap::new(),
+            measured: Measured::default(),
+            weighed: Default::default(),
             joined: Default::default(),
             put_back: HashMap::new(),
         }
@@ -449,7 +454,7 @@ impl OgeomSession {
     fn rejoin(&mut self, parts: Vec<Shape>, side: impl Fn(&FaceInfo) -> bool) -> KResult<Vec<Shape>> {
         let mut sides = [Vec::new(), Vec::new()];
         for q in parts {
-            let i = side(&face_info_of(&self.model, &q)?) as usize;
+            let i = side(&face_info_of(&self.model, Some(&self.measured), &q)?) as usize;
             sides[i].push(q);
         }
         let mut out = Vec::new();
@@ -948,7 +953,7 @@ impl OgeomSession {
             if !self.edges_of(f)?.iter().any(|e| ring.iter().any(|r| r.is_partner(e))) {
                 continue;
             }
-            let i = face_info_of(&self.model, f)?;
+            let i = face_info_of(&self.model, Some(&self.measured), f)?;
             if i.kind == SurfaceKind::Plane && i.normal.dot(area.normalize_or_zero()) > 1.0 - 1e-6 {
                 return Ok(true);
             }
@@ -1940,7 +1945,7 @@ impl OgeomSession {
         let new = self.faces_of(&made)?.into_iter().next().ok_or_else(|| bad("the face could not be made whole"))?;
         // out or in, as the old one faces
         let out = |me: &Self, q: &Shape| -> KResult<bool> {
-            let i = face_info_of(&me.model, q)?;
+            let i = face_info_of(&me.model, Some(&me.measured), q)?;
             let d = i.point - at.origin;
             Ok(i.normal.dot(d - at.z() * d.dot(at.z())) > 0.0)
         };
@@ -2388,7 +2393,7 @@ impl KernelSession for OgeomSession {
         let y = z.cross(x);
         let mut lin = Lineage::default();
         for f in self.faces_of(&built.shape)? {
-            let info = face_info_of(&self.model, &f)?;
+            let info = face_info_of(&self.model, Some(&self.measured), &f)?;
             let n = info.normal;
             let role: &'static str = match prim {
                 Primitive::Box { .. } => {
@@ -2794,7 +2799,7 @@ impl KernelSession for OgeomSession {
     }
 
     fn face_info(&self, face: FaceH) -> KResult<FaceInfo> {
-        face_info_of(&self.model, self.shape(face)?)
+        face_info_of(&self.model, Some(&self.measured), self.shape(face)?)
     }
 
     fn covers(&self, face: FaceH, q: DVec3, off: f64) -> KResult<bool> {
@@ -2831,21 +2836,21 @@ impl KernelSession for OgeomSession {
         if let Some(m) = self.known.get(&body) {
             return Ok(m.clone());
         }
+        if let Some(m) = self.weighed.lock().ok().and_then(|w| w.get(&body).cloned()) {
+            return Ok(m);
+        }
         let s = self.shape(body)?;
         if self.is_sheet(body) {
-            let (area, centre, about) = area_of(&self.model, s)?;
+            let (area, centre, about) = area_of(&self.model, Some(&self.measured), s)?;
             let (mn, mx) = self.bounds(body)?;
             return Ok(MassProps { volume: 0.0, area, centroid: centre, bbox_min: mn, bbox_max: mx, inertia: [[0.0; 3]; 3], about });
         }
         if let Some(m) = self.flat_mass(s)? {
             return Ok(m);
         }
-        let mut vp = ogeom::algo::volume_properties(&self.model, s, Deflection::default(), T)
-            .map_err(err)?;
-        if vp.deflection > 0.0 {
-            vp = ogeom::algo::volume_properties(&self.model, s, fine(), T).map_err(err)?;
-        }
-        let (area, _, about) = area_of(&self.model, s)?;
+        // (exactly where that can be done: the fineness is for the rest)
+        let vp = ogeom::algo::volume_properties(&self.model, s, fine(), T).map_err(err)?;
+        let (area, _, about) = area_of(&self.model, Some(&self.measured), s)?;
         let about = about || vp.deflection > 0.0;
         let bb = ogeom::algo::tight_bounds(&self.model, s, T).or_else(|_| ogeom::algo::shape_bounds(&self.model, s, T)).map_err(err)?;
         let corners = bb.corners();
@@ -2854,7 +2859,7 @@ impl KernelSession for OgeomSession {
             mn = mn.min(g(c));
             mx = mx.max(g(c));
         }
-        Ok(MassProps {
+        let all = MassProps {
             volume: vp.mass,
             area,
             about,
@@ -2862,7 +2867,11 @@ impl KernelSession for OgeomSession {
             bbox_min: mn,
             bbox_max: mx,
             inertia: vp.inertia.rows,
-        })
+        };
+        if about && let Ok(mut w) = self.weighed.lock() {
+            w.insert(body, all.clone());
+        }
+        Ok(all)
     }
 
     fn face_curvature(&self, face: FaceH, density: usize) -> KResult<Vec<(DVec3, f64, f64)>> {
@@ -3978,7 +3987,7 @@ impl KernelSession for OgeomSession {
         for (k, (s, f)) in strips.iter().zip(&far).enumerate() {
             let new = self.strip_face(s, *f, distance)?;
             // it faces as its edge's face does
-            let i = face_info_of(&self.model, &new)?;
+            let i = face_info_of(&self.model, Some(&self.measured), &new)?;
             let near = (0..=STEPS).min_by(|a, b| {
                 let d = |k: usize| (s.at[k] + s.off[k] * (distance / 2.0) - i.point).length();
                 d(*a).total_cmp(&d(*b))
@@ -3998,7 +4007,7 @@ impl KernelSession for OgeomSession {
                 PSeg::Arc { c: DVec2::ZERO, r: distance, a0: 0.0, a1: turn, tag: 1 },
                 PSeg::Line { a: b, b: DVec2::ZERO, tag: 2 },
             ])?;
-            let i = face_info_of(&self.model, &new)?;
+            let i = face_info_of(&self.model, Some(&self.measured), &new)?;
             faces.push((if i.normal.dot(up) < 0.0 { new.reversed() } else { new }, format!("corner{}", k + 1)));
         }
         let shapes: Vec<Shape> = faces.iter().map(|f| f.0.clone()).collect();
@@ -4248,7 +4257,7 @@ impl KernelSession for OgeomSession {
             let [(f, h)] = sheet.as_slice() else {
                 return Err(KernelError::Unsupported("splitting by a surface that folds back on itself".into()));
             };
-            let info = face_info_of(&self.model, f)?;
+            let info = face_info_of(&self.model, Some(&self.measured), f)?;
             let all = ogeom::topo::explore(&self.model, f, ogeom::topo::Filter::OfType(ShapeType::Edge)).map_err(err)?.len();
             let closed = all > explore_unique(&self.model, f, ShapeType::Edge).map_err(err)?.len();
             let axis = match info.kind {
@@ -4745,7 +4754,7 @@ impl OgeomSession {
                 }
                 for (a, (b, h)) in own.iter().zip(&list) {
                     let same = if kind == ShapeType::Face {
-                        face_info_of(doc.model(), a).ok().zip(face_info_of(&self.model, b).ok()).is_some_and(|(a, b)| a.kind == b.kind && a.centroid.distance(b.centroid) < 1e-4)
+                        face_info_of(doc.model(), None, a).ok().zip(face_info_of(&self.model, Some(&self.measured), b).ok()).is_some_and(|(a, b)| a.kind == b.kind && a.centroid.distance(b.centroid) < 1e-4)
                     } else {
                         edge_info_of(doc.model(), a).ok().zip(edge_info_of(&self.model, b).ok()).is_some_and(|(a, b)| a.mid.distance(b.mid) < 1e-4)
                     };
@@ -4975,28 +4984,47 @@ fn fine() -> Deflection {
     Deflection { chord: 0.002, angular: 0.08, ..Deflection::default() }
 }
 
+/// The areas and centres of faces that were measured finely.
+type Measured = std::sync::Mutex<HashMap<SameKey, (f64, DVec3)>>;
+
 /// The area of a shape, its centre, and whether that is not exact: faces that have no exact sum are measured
-/// finely.
-fn area_of(model: &Model, s: &Shape) -> KResult<(f64, DVec3, bool)> {
-    let whole = ogeom::algo::surface_properties(model, s, Deflection::default(), T).map_err(err)?;
-    if whole.deflection == 0.0 {
-        return Ok((whole.mass, g(whole.centre), false));
+/// finely, each once.
+fn area_of(model: &Model, measured: Option<&Measured>, s: &Shape) -> KResult<(f64, DVec3, bool)> {
+    let faces = ogeom::topo::explore(model, s, ogeom::topo::Filter::OfType(ShapeType::Face)).map_err(err)?;
+    // (with one of those in it there is no exact sum)
+    let blurred = measured.and_then(|m| m.lock().ok()).is_some_and(|m| faces.iter().any(|f| m.contains_key(&SameKey(f.clone()))));
+    let mut middle = DVec3::ZERO;
+    if !blurred {
+        let whole = ogeom::algo::surface_properties(model, s, Deflection::default(), T).map_err(err)?;
+        if whole.deflection == 0.0 {
+            return Ok((whole.mass, g(whole.centre), false));
+        }
+        middle = g(whole.centre);
     }
     let (mut area, mut first) = (0.0, DVec3::ZERO);
-    for f in ogeom::topo::explore(model, s, ogeom::topo::Filter::OfType(ShapeType::Face)).map_err(err)? {
-        let mut one = ogeom::algo::surface_properties(model, &f, Deflection::default(), T).map_err(err)?;
-        if one.deflection > 0.0 {
-            one = ogeom::algo::surface_properties(model, &f, fine(), T).map_err(err)?;
-        }
-        area += one.mass;
-        first += one.mass * g(one.centre);
+    for f in faces {
+        let key = SameKey(f.clone());
+        let had = measured.and_then(|m| m.lock().ok()?.get(&key).copied());
+        let (size, centre) = match had {
+            Some(had) => had,
+            None => {
+                // (exactly where that can be done: the fineness is for the rest)
+                let one = ogeom::algo::surface_properties(model, &f, fine(), T).map_err(err)?;
+                if one.deflection > 0.0 && let Some(mut m) = measured.and_then(|m| m.lock().ok()) {
+                    m.insert(key, (one.mass, g(one.centre)));
+                }
+                (one.mass, g(one.centre))
+            }
+        };
+        area += size;
+        first += size * centre;
     }
-    Ok((area, if area > 0.0 { first / area } else { g(whole.centre) }, true))
+    Ok((area, if area > 0.0 { first / area } else { middle }, true))
 }
 
-fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
+fn face_info_of(model: &Model, measured: Option<&Measured>, f: &Shape) -> KResult<FaceInfo> {
     let (pt, n) = ogeom::algo::face_normal(model, f, T).map_err(err)?;
-    let (area, centroid, about) = area_of(model, f).unwrap_or((0.0, g(pt), true));
+    let (area, centroid, about) = area_of(model, measured, f).unwrap_or((0.0, g(pt), true));
     let data = model
         .node(f)
         .and_then(|n| n.data().as_face().cloned())
@@ -5080,6 +5108,39 @@ mod tests {
             let b = k.boolean(round, ball, BoolOp::Union).unwrap().body;
             assert_eq!(k.low_bumps(b, 1.2).unwrap().len(), usize::from(low), "{up}");
         }
+    }
+
+    /// What a face without an exact sum measured is taken wherever the face is asked for again, by itself and on a body;
+    /// and a body with something blurred in it is weighed once.
+    #[test]
+    fn what_was_measured_is_kept() {
+        let mut k = OgeomSession::new();
+        let post = k.primitive(&Primitive::Cylinder { r: 2.5, h: 14.0 }, &Frame3::WORLD).unwrap().body;
+        let side = face_where(&k, post, |i| i.kind == SurfaceKind::Cylinder);
+        let p = [DVec2::new(-3.75, 5.0), DVec2::new(3.75, 5.0), DVec2::new(0.0, 7.0)];
+        let region = PRegion { outer: (0..3).map(|i| PSeg::Line { a: p[i], b: p[(i + 1) % 3], tag: i as u32 + 1 }).collect(), holes: vec![] };
+        let plane = Frame3 { origin: DVec3::new(0.0, -10.0, 0.0), x: DVec3::X, y: DVec3::Z };
+        let pad = k.wrap(side, &plane, &region, DVec3::Y, [0.0, 0.7]).unwrap().body;
+        let body = k.boolean(post, pad, BoolOp::Union).unwrap().body;
+        let right = k.mass(body).unwrap();
+        let sum = PI * 2.5 * 2.5 * 14.0 + 7.5 * (3.2 * 3.2 - 2.5 * 2.5) / 5.0;
+        assert!(right.about && (right.volume - sum).abs() < 1e-3, "{} for {sum}", right.volume);
+        // whoever weighed again would not find this
+        k.weighed.lock().unwrap().get_mut(&body).unwrap().volume = 77.0;
+        assert_eq!(k.mass(body).unwrap().volume, 77.0);
+        // nor this, who measured again; what is exact is not kept
+        let block = k.primitive(&Primitive::Box { dx: 4.0, dy: 5.0, dz: 6.0 }, &Frame3::WORLD).unwrap().body;
+        let round = k.primitive(&Primitive::Cylinder { r: 1.0, h: 9.0 }, &Frame3::WORLD.translated(DVec3::new(2.0, 2.0, -1.0))).unwrap().body;
+        let block = k.boolean(block, round, BoolOp::Subtract).unwrap().body;
+        let top = face_where(&k, block, |i| i.normal.z > 0.9);
+        let (was, all) = (k.face_info(top).unwrap(), k.mass(block).unwrap());
+        assert!(!was.about && !all.about && !k.weighed.lock().unwrap().contains_key(&block));
+        let key = SameKey(k.shape(top).unwrap().clone());
+        assert!(k.measured.lock().unwrap().insert(key, (1000.0, DVec3::ZERO)).is_none());
+        let now = k.face_info(top).unwrap();
+        assert_eq!((now.area, now.about), (1000.0, true));
+        let now = k.mass(block).unwrap();
+        assert!(now.about && (now.area - (all.area - was.area + 1000.0)).abs() < 1e-9 && now.volume == all.volume, "{now:?} {all:?}");
     }
 
     /// The quick mass of flat solids agrees with the kernel's integration, on a tilted

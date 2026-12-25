@@ -43,3 +43,8 @@ the wrong size, half the time with nothing said: now the ball closes (`ball_clos
 `remove_faces_own` (`src/defeature.rs`) follows the faces of the second and later features through what the removals before
 them did: they are not always untouched, and "a face named for removal is not a face of this solid" was said of faces that
 were there. The test is `several_holes_go_as_often_as_one_likes` in `construct-io/tests/recognise.rs`.
+
+Taking faces off (`close_by_extension` in `src/defeature.rs`) does not try a second time to close faces as one where no
+two of them are one, which was the first time over again, and does not walk farther than 4000 points along a curve: where
+two surfaces only touch, the walk creeps and gets nowhere. A round that is refused after such a try took 159 s, and takes
+12 (seed 60556 of `one_step_after_another_holds` in `construct-kernel-ogeom/tests/chains.rs`).
