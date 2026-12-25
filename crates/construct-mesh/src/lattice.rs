@@ -425,6 +425,9 @@ fn surface(field: &[f32], o: DVec3, step: f64, n: [usize; 3], quit: Quit) -> Tri
     out
 }
 
+/// Into how many slabs a mesh is cut at most, to thin them all at once.
+const SLABS: f64 = 20.0;
+
 /// Merges corners where the surface hardly changes by it: no place moves more than a twentieth of
 /// the step, and what was closed stays closed. The mesh is shared out in slabs, one a thread;
 /// corners between slabs wait for the second turn, when the slabs lie elsewhere.
@@ -434,8 +437,8 @@ fn thin_out(m: TriMesh, step: f64, quit: Quit) -> TriMesh {
     // how far the surface by each corner has moved so far, at the most
     let mut moved = vec![0.0f64; at.len()];
     let (lo, hi) = at.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.z), b.max(p.z)));
-    let threads = std::thread::available_parallelism().map_or(4, |t| t.get());
-    let thick = ((hi - lo) / threads as f64).max(8.0 * step);
+    // (never as many as there are processors: where a slab ends decides which corners go, and each computer would get another mesh)
+    let thick = ((hi - lo) / SLABS).max(8.0 * step);
     for turn in 0..2 {
         let mut slabs: Vec<Vec<[u32; 3]>> = vec![];
         // the slab each corner is in; MAX - 1 for one that is in several
