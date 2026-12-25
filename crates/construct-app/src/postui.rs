@@ -18,6 +18,8 @@ struct Kept {
 pub(super) struct Posts {
     path: Option<PathBuf>,
     own: Vec<OwnPost>,
+    /// Why the file could not be read. It is not written over then: what is in it may be put right by hand.
+    locked: Option<String>,
     /// The one programs are written with; none: the family itself.
     picked: Option<usize>,
     /// The one being changed, and which it was.
@@ -27,15 +29,27 @@ pub(super) struct Posts {
 impl Posts {
     /// Those kept in a file, and the family programs are to be made for.
     pub fn load(path: Option<PathBuf>) -> (Posts, Post) {
-        let kept: Kept = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let own: Vec<OwnPost> = kept.posts.into_iter().filter(|p| p.check().is_ok()).collect();
-        let picked = own.iter().position(|p| p.name == kept.machine);
+        let read = path.as_deref().map_or(Ok(Kept::default()), |p| match std::fs::read_to_string(p) {
+            Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{} cannot be read: {e}", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
+            Err(e) => Err(format!("{} cannot be read: {e}", p.display())),
+        });
+        let (kept, locked) = match read {
+            Ok(k) => (k, None),
+            Err(e) => (Kept::default(), Some(e)),
+        };
+        // one that fails the check stays, to be put right, but is not chosen
+        let own = kept.posts;
+        let picked = own.iter().position(|p| p.name == kept.machine && p.check().is_ok());
         let base = picked.map(|i| own[i].base).or(Post::parse(&kept.machine)).unwrap_or(Post::Generic);
-        (Posts { path, own, picked, edit: None }, base)
+        (Posts { path, own, locked, picked, edit: None }, base)
     }
 
     fn save(&self, base: Post) -> Result<(), String> {
         let Some(p) = &self.path else { return Ok(()) };
+        if let Some(e) = &self.locked {
+            return Err(format!("{e}. It is left as it is: put it right or move it away, then start again"));
+        }
         let machine = self.picked().map_or(base.label().to_string(), |o| o.name.clone());
         let text = serde_json::to_string_pretty(&Kept { posts: self.own.clone(), machine }).map_err(|e| e.to_string())?;
         let new = p.with_extension("json.new");
@@ -65,6 +79,7 @@ impl App {
     pub(super) fn machine_ui(&mut self, ui: &mut egui::Ui) {
         let mut marks = vec![];
         let was = (self.posts.picked, self.camlib.post);
+        let mut wrong = None;
         ui.horizontal_wrapped(|ui| {
             ui.label("Machine");
             for p in Post::ALL {
@@ -75,6 +90,14 @@ impl App {
                 }
             }
             for (i, p) in self.posts.own.iter().enumerate() {
+                if let Err(e) = p.check() {
+                    let r = ui.button(RichText::new(format!("{} !", p.name)).color(Color32::from_rgb(255, 180, 80))).on_hover_text(format!("cannot be used as it is. {e}. Click to change it"));
+                    marks.push((format!("mill-own-{i}"), r.rect));
+                    if r.clicked() {
+                        wrong = Some(i);
+                    }
+                    continue;
+                }
                 let r = ui.selectable_label(self.posts.picked == Some(i), &p.name).on_hover_text(format!("your own, on {}", p.base.label()));
                 marks.push((format!("mill-own-{i}"), r.rect));
                 if r.clicked() {
@@ -90,6 +113,12 @@ impl App {
             }
         });
         self.mark_handles(marks);
+        if let Some(i) = wrong {
+            self.posts.edit = self.posts.own.get(i).map(|p| (p.clone(), Some(i)));
+        }
+        if let Some(e) = &self.posts.locked {
+            ui.add(egui::Label::new(RichText::new(format!("Your own machines are not here: {e}. The file is left as it is.")).color(Color32::from_rgb(255, 180, 80))).wrap());
+        }
         if was != (self.posts.picked, self.camlib.post) {
             self.keep_posts();
         }
@@ -118,8 +147,8 @@ impl App {
                 });
                 ui.end_row();
                 for (key, label, tip, text) in [
-                    ("start", "Start", "after the units and the zero are set", &mut p.start),
-                    ("change", "Cutter change", "in place of T1 M6 and the length", &mut p.change),
+                    ("start", "Start", "after the units and the zero are set, such as G91 G28 Z0 and in the next line G90", &mut p.start),
+                    ("change", "Cutter change", "in place of the program's own: T{number} M6, or M0 to do it by hand, then G43 H{number}. Not used on GRBL, whose programs have one cutter each", &mut p.change),
                     ("on", "Spindle on", "after the spindle starts: M8 for coolant, G4 P2 to wait", &mut p.spindle_on),
                     ("off", "Spindle off", "before it stops: M9", &mut p.spindle_off),
                     ("end", "End", "in place of M30", &mut p.end),
@@ -147,7 +176,7 @@ impl App {
             let wrong = p.check().err().or(twice.then(|| format!("there is one called {} already", p.name.trim())));
             match &wrong {
                 Some(e) => ui.colored_label(Color32::from_rgb(255, 180, 80), e),
-                None => ui.label(RichText::new("Try a new one without a cutter first: nothing here has run on your machine.").weak()),
+                None => ui.label(RichText::new("These lines are your own risk. Only what is known to leave the machine as the program needs it is let through, but nothing here has run on yours: try it without a cutter and with your hand on the stop first.").weak()),
             };
             ui.horizontal(|ui| {
                 let r = ui.add_enabled(wrong.is_none(), egui::Button::new("Save"));
@@ -222,6 +251,30 @@ mod tests {
         assert_eq!(again.write("G21 G90 G17 G94\nM3 S100\nM5\nM30\n", "d", &[]).unwrap(), "G21 G90 G17 G94\nM3 S100\nM8\nM5\nM30\n");
         click(&mut r, "mill-post-GRBL");
         assert!(matches!(Posts::load(Some(p.clone())), (Posts { picked: None, own, .. }, Post::Grbl) if own.len() == 1));
+        // one that an older version let through is kept and shown, but not chosen, and can be put right
+        let old = std::fs::read_to_string(&p).unwrap().replace("\"start\": \"\"", "\"start\": \"G28 Z0\"").replace("\"machine\": \"GRBL\"", "\"machine\": \"Router\"");
+        std::fs::write(&p, &old).unwrap();
+        r.a.posts = Posts::load(Some(p.clone())).0;
+        assert!(r.a.posts.own.len() == 1 && r.a.posts.picked.is_none() && old.contains("G28 Z0") && old.contains("Router\"\n"));
+        click(&mut r, "mill-own-0");
+        r.frame(vec![]);
+        assert!(r.a.posts.picked.is_none() && r.a.posts.edit.as_ref().is_some_and(|e| e.1 == Some(0)));
+        click(&mut r, "post-save");
+        assert!(r.a.posts.edit.is_some(), "it cannot be saved as it is");
+        r.a.posts.edit.as_mut().unwrap().0.start = "G91 G28 Z0\nG90".into();
+        click(&mut r, "post-save");
+        assert!(r.a.posts.picked == Some(0) && std::fs::read_to_string(&p).unwrap().contains("G91 G28 Z0"));
+        // a file that cannot be read is never written over
+        let whole = std::fs::read_to_string(&p).unwrap();
+        let torn = &whole[..whole.len() / 2];
+        std::fs::write(&p, torn).unwrap();
+        r.a.posts = Posts::load(Some(p.clone())).0;
+        assert!(r.a.posts.own.is_empty() && r.a.posts.locked.as_ref().is_some_and(|e| e.contains("cannot be read")));
+        click(&mut r, "mill-post-Fanuc");
+        assert!(r.a.posts.save(Post::Generic).unwrap_err().contains("left as it is"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), torn);
+        std::fs::write(&p, &whole).unwrap();
+        r.a.posts = Posts::load(Some(p.clone())).0;
         click(&mut r, "mill-own-0");
         click(&mut r, "post-edit");
         click(&mut r, "post-delete");
