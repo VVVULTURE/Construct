@@ -113,7 +113,11 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
     };
     let halt = || if stop.load(Relaxed) { Err(construct_fea::STOPPED.to_string()) } else { Ok(()) };
     let mut short: Option<f64> = None;
+    // what the part as it is keeps of what is asked, once that is known
+    let mut plain: Option<f64> = None;
+    let kept = |c: &[Checked]| c.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min) / l.asks();
     if l.weighs.is_none() {
+        let mut before = (0.0, usize::MAX);
         let mut thicker: Vec<Thicker> = vec![];
         let safety = |c: &[Checked]| c.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min);
         for _ in 0..TIMES {
@@ -122,9 +126,15 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
             let Ok(part) = make(0.0, &thicker) else { break };
             let mut hot = vec![];
             let checked = study_where(j, q, l, o, look(&part).0, 1, &mut hot)?;
+            let now = (kept(&checked), hot.len());
             if keeps(l, &checked) && whole(look(&part).0) {
                 return Ok(Strengthened { part, fuller: 0.0, thicker, checked, holds: true, short: None });
             }
+            let first = *plain.get_or_insert(now.0);
+            if first < lightest::FAR && before.1 != usize::MAX && lightest::creeps(before.0, before.1, now.0, now.1) {
+                break;
+            }
+            before = now;
             // it has to be the stress alone that is wrong, and in a part that is whole
             let other = Light { safety: 0.0, ..l.clone() };
             if keeps(&other, &checked) {
@@ -159,7 +169,14 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
     }
     let mut last: Option<Strengthened<T>> = None;
     let ways: &[f64] = if l.weighs.is_some() { &THINNER } else { &FULLER };
-    for by in ways {
+    // the plain one was looked at above. Where it is far off, and the fullest of all as well, none between the two holds
+    let mut ways: Vec<f64> = ways[usize::from(plain.is_some())..].to_vec();
+    if plain.is_some_and(|p| p < lightest::FAR) {
+        ways.rotate_right(1);
+    }
+    let mut tried = 0;
+    while let Some(by) = ways.get(tried).copied() {
+        tried += 1;
         halt()?;
         let part = make(by * o.cell, &[])?;
         let (mesh, volume) = look(&part);
@@ -169,6 +186,15 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
         }
         let checked = study(j, q, l, o, mesh, 1)?;
         let holds = keeps(l, &checked) && fits(volume) && there;
+        if tried == 1 && plain.is_some_and(|p| p < lightest::FAR) {
+            if kept(&checked) >= lightest::FAR {
+                // the least full that holds, in their order
+                ways.rotate_left(1);
+                (tried, plain) = (0, None);
+                continue;
+            }
+            ways.clear();
+        }
         last = Some(Strengthened { part, fuller: by * o.cell, thicker: vec![], checked, holds, short });
         if holds {
             break;

@@ -848,6 +848,18 @@ pub(crate) fn safety_of(r: &construct_fea::Results, yields: f64, by: &Making) ->
 const MENDED: usize = 10;
 /// So often only the cells that touch those are added first, which is lighter where it does.
 const GENTLE: usize = 6;
+/// Below this share of the safety asked for a design is far off. Near to it the figures go up and down from round to round, and
+/// some hold only after twelve. Of 252 that were mended 78 began far off, down to a sixth: the 48 that came to hold had no more than
+/// two thirds of the cells with too much stress left after the first round, and had made more than a quarter of the way. The 30 that
+/// did not come to hold had more such cells than before, every one.
+pub(crate) const FAR: f64 = 0.8;
+const STRIDE: f64 = 0.25;
+
+/// Whether a round of mending one that is far off did too little to go on: the share of what is asked and how many places have too
+/// much stress, before it and after.
+pub(crate) fn creeps(had: f64, places: usize, has: f64, left: usize) -> bool {
+    left > places || has - had < STRIDE * (1.0 - had)
+}
 const HEAVIER: f64 = 1.35;
 
 /// Makes finished cells so that they can be made, as the way of making asks: no loose crumbs, nothing a printer cannot hold,
@@ -968,12 +980,17 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
     }
     let mass = first.mass;
     let start = (solid.clone(), posts.clone(), hot.clone());
+    // how much of what is asked the one before kept
+    let kept = |c: &Lightest| c.safety() / l.asks();
+    let far = kept(&first) < FAR;
+    let mut had = kept(&first);
     let mut round = 0;
     while round < GENTLE + MENDED {
         let n = m.dims;
         // a little round them first; where that does not do in a few times, all round them, from the start
         if round == GENTLE {
             (solid, posts, hot) = start.clone();
+            had = kept(&first);
         }
         let near = |d: i64| round >= GENTLE || (d % 3 - 1).abs() + (d / 3 % 3 - 1).abs() + (d / 9 - 1).abs() < 2;
         let was = solid.clone();
@@ -1008,6 +1025,11 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
         if found.holds {
             return Ok(Lightest { before: Some(first.checked), ..found });
         }
+        // one that is far off is mended in a few long strides or not at all: where the stress only moves on to others the whole is too thin
+        if far && creeps(had, hot.len(), kept(&found), more.len()) {
+            break;
+        }
+        had = kept(&found);
         if !found.rest || found.mass > HEAVIER * mass || more.is_empty() {
             if round <= GENTLE {
                 round = GENTLE;
