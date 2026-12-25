@@ -346,6 +346,12 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: in Simulation and Generative a text box lost the cursor after the first digit. The same with a size on the model.
 * The same search gives the same part on every computer. Before, systems and processors rounded a last digit differently, and a search could end at another design, as strong but not the same. And the finished surface was thinned out in as many slabs as the computer has processors, so that each got a slightly different one.
 * A generated part that holds by its cubes says so when its thin members may be weaker: where a member is bent, the true stress is twice what is shown with two cubes across it, and half as much again with three.
+* Generating a part that cannot hold its loads says so much sooner.
+* Generated parts no longer have limbs that end in the air: faint streaks the search had left behind showed up as material when a part was made fuller.
+* Fixed: Split Face left a face whole, or made pieces that lay over each other, where the cut runs through a corner of the face. Nothing was said. Designs made with older versions come out right and say so once at that step.
+* Fixed: Split Face could turn a hollow body with free-form faces inside out.
+* Fixed: a Sweep that grows along a line and an arc was mostly refused, and once made with two faces missing.
+* Rounds where rods cross, and rounds on free-form faces, take a half to a third of the time.
 * Construct looks for a newer version on GitHub when it starts, and downloads it into your Downloads folder **if you say so**. Its checksum has to match. It can be switched off under Edit > Preferences, and asked for under Help.
 * Fixed: Lightest left pieces floating beside the part, above all for a CNC tool. Whatever no support, load or region that has to stay is on is left out.
 * "Checking the finished shape" took minutes on one core. Strength studies of cells are now solved with coarser and coarser grids on all cores, to the same accuracy, and where a tool reaches is worked out faster, with the same result.
