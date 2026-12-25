@@ -932,6 +932,54 @@ fn face_patch(b: &construct_model::engine::SceneBody, faces: &[construct_model::
     Ok(out)
 }
 
+/// The edges of a solid's mesh where two of its faces meet at more than 5 degrees by the faces themselves, whatever the
+/// angles between the triangles of one; nothing if the mesh does not tell its faces apart.
+pub fn real_edges(m: &construct_geom::BodyMesh) -> Option<Vec<[glam::DVec3; 2]>> {
+    use glam::DVec3;
+    if m.tri_face.len() != m.indices.len() / 3 {
+        return None;
+    }
+    // corners of different faces at one place
+    let at = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+    let slack = 2.0 * f64::from(TriMesh { positions: m.positions.clone(), indices: m.indices.clone() }.slack()) + 1e-9;
+    let cell = |p: DVec3| (p / (2.0 * slack)).floor().to_array().map(|v| v as i64);
+    let mut by: std::collections::HashMap<[i64; 3], Vec<u32>> = Default::default();
+    let mut place = vec![0u32; m.positions.len()];
+    for i in 0..m.positions.len() as u32 {
+        let (p, c) = (at(i), cell(at(i)));
+        let old = (0..27).filter_map(|k| by.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1])).flatten().copied().find(|j| at(*j).distance(p) <= slack);
+        place[i as usize] = old.unwrap_or(i);
+        if old.is_none() {
+            by.entry(c).or_default().push(i);
+        }
+    }
+    // which way each face looks at a corner: its triangles there by their angles, which evens out the facets of a round
+    // one (a corner's own normal is no use: it can stand for several faces)
+    let mut way: std::collections::HashMap<(u32, u32), DVec3> = Default::default();
+    for (t, i) in m.indices.chunks_exact(3).enumerate() {
+        let p = [0, 1, 2].map(|k| at(i[k]));
+        let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        for k in 0..3 {
+            let (a, b) = (p[(k + 1) % 3] - p[k], p[(k + 2) % 3] - p[k]);
+            *way.entry((place[i[k] as usize], m.tri_face[t])).or_default() += n * a.angle_between(b);
+        }
+    }
+    let way = |i: u32, f: u32| way.get(&(i, f)).map_or(DVec3::ZERO, |n| n.normalize_or_zero());
+    type Side = (u32, DVec3);
+    let mut sides: std::collections::BTreeMap<[u32; 2], Vec<Side>> = Default::default();
+    for (t, i) in m.indices.chunks_exact(3).enumerate() {
+        for k in 0..3 {
+            let (a, b) = (i[k], i[(k + 1) % 3]);
+            let (p, q) = (place[a as usize], place[b as usize]);
+            if p != q {
+                sides.entry([p.min(q), p.max(q)]).or_default().push((m.tri_face[t], (way(p, m.tri_face[t]) + way(q, m.tri_face[t])).normalize_or_zero()));
+            }
+        }
+    }
+    let real = |s: &[Side]| s.len() == 2 && s[0].0 != s[1].0 && s[0].1.dot(s[1].1) < 5f64.to_radians().cos();
+    Some(sides.into_iter().filter(|s| real(&s.1)).map(|([a, b], _)| [at(a), at(b)]).collect())
+}
+
 /// What a study of a body takes for its material: the one named, else the body's own, else steel.
 pub fn stress_material(doc: &Document, body: BodyId, name: &str) -> Result<construct_fea::Material, String> {
     fea_material(doc, body, name)
@@ -1159,6 +1207,9 @@ fn fea_setup_for(scene: &Scene, doc: &Document, study: &construct_model::StressS
         s.temperature = Some(construct_fea::TemperatureField::Uniform(num(&study.delta_t)?));
     }
     let tm = TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+    if matches!(b.kind, construct_model::engine::SceneBodyKind::Solid { .. }) {
+        s.edges = real_edges(&b.mesh);
+    }
     Ok((s, tm))
 }
 

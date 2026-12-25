@@ -135,6 +135,9 @@ pub struct Study {
     pub loads: Vec<Load>,
     /// Temperature change from the stress-free state, for thermal expansion.
     pub temperature: Option<TemperatureField>,
+    /// The edges where the part's faces really meet at an angle, piece by piece, if that is known. Without, they are
+    /// told by the angles between the mesh's triangles, which mistakes slight edges for round and coarse rounds for edges.
+    pub edges: Option<Vec<[DVec3; 2]>>,
     /// Stop when the residual falls below this fraction of the load.
     pub tolerance: f64,
     pub max_iterations: usize,
@@ -151,7 +154,7 @@ pub enum TemperatureField {
 
 impl Study {
     pub fn new(material: Material, cell: f64) -> Self {
-        Study { material, cell, fixed: vec![], sliding: vec![], loads: vec![], temperature: None, tolerance: 1e-8, max_iterations: 20_000 }
+        Study { material, cell, fixed: vec![], sliding: vec![], loads: vec![], temperature: None, edges: None, tolerance: 1e-8, max_iterations: 20_000 }
     }
 }
 

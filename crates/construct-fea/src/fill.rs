@@ -68,8 +68,9 @@ pub(crate) struct Sharp {
 impl Sharp {
     /// Lines that hang together count when they are longer than `least` in all: shorter ones are roughness
     /// between small triangles.
-    pub fn of(m: &TriMesh, least: f64) -> Sharp {
+    pub fn of(m: &TriMesh, least: f64, known: Option<&[[DVec3; 2]]>) -> Sharp {
         let m = m.welded(m.slack());
+        let slack = f64::from(m.slack());
         let at = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
         let mut beside: std::collections::BTreeMap<[u32; 2], Vec<(DVec3, DVec3)>> = Default::default();
         for t in m.indices.chunks_exact(3) {
@@ -80,10 +81,23 @@ impl Sharp {
         }
         // inwards where the one face rises over the other
         let inwards = |e: &[u32; 2]| beside.get(e).is_some_and(|n| (n[1].1 - at(e[0])).dot(n[0].0) > 0.0);
-        let sharp: Vec<[u32; 2]> = beside.iter().filter(|(_, n)| n.len() == 2 && n[0].0.dot(n[1].0) < 30f64.to_radians().cos()).map(|e| *e.0).collect();
+        let steep = |n: &[(DVec3, DVec3)]| n[0].0.dot(n[1].0) < 30f64.to_radians().cos();
+        // the known edges by the numbers of their ends here
+        let known: Option<std::collections::BTreeSet<[u32; 2]>> = known.map(|known| {
+            let cell = |p: DVec3| (p / (4.0 * slack).max(1e-9)).floor().to_array().map(|v| v as i64);
+            let mut by: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
+            (0..m.positions.len() as u32).for_each(|i| by.entry(cell(at(i))).or_default().push(i));
+            let find = |p: DVec3| {
+                let c = cell(p);
+                (0..27).filter_map(|k| by.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1])).flatten().copied().min_by(|a, b| at(*a).distance_squared(p).total_cmp(&at(*b).distance_squared(p))).filter(|i| at(*i).distance(p) <= 2.0 * slack + 1e-9)
+            };
+            known.iter().filter_map(|[a, b]| { let (a, b) = (find(*a)?, find(*b)?); (a != b).then_some([a.min(b), a.max(b)]) }).collect()
+        });
+        let real = |e: &[u32; 2], n: &[(DVec3, DVec3)]| known.as_ref().map_or_else(|| steep(n), |k| k.contains(e));
+        let sharp: Vec<[u32; 2]> = beside.iter().filter(|(e, n)| n.len() == 2 && real(e, n)).map(|e| *e.0).collect();
         let bends = beside
             .iter()
-            .filter(|(e, n)| n.len() == 2 && (30f64.to_radians().cos()..1f64.to_radians().cos()).contains(&n[0].0.dot(n[1].0)) && inwards(e))
+            .filter(|(e, n)| n.len() == 2 && !real(e, n) && n[0].0.dot(n[1].0) < 1f64.to_radians().cos() && inwards(e))
             .map(|([a, b], n)| { let (a, b) = (at(*a), at(*b)); let d = (b - a).normalize_or_zero(); ([a, b], n.iter().map(|n| (n.1 - a).cross(d).length()).fold(f64::INFINITY, f64::min)) })
             .collect();
         let mut to: HashMap<u32, u32> = HashMap::new();
@@ -109,7 +123,8 @@ impl Sharp {
             ways.entry(*b).or_default().push(-d);
         }
         let turns = |w: &Vec<DVec3>| w.len() != 2 || w[0].dot(w[1]) > -(30f64.to_radians().cos());
-        Sharp { bends, inner: sharp.iter().filter(|e| inwards(e)).map(|[a, b]| [at(*a), at(*b)]).collect(), lines: sharp.iter().map(|[a, b]| [at(*a), at(*b)]).collect(), corners: ways.iter().filter(|w| turns(w.1)).map(|w| at(*w.0)).collect() }
+        // (a slight one inwards raises the stress hardly at all)
+        Sharp { bends, inner: sharp.iter().filter(|e| inwards(e) && steep(&beside[*e])).map(|[a, b]| [at(*a), at(*b)]).collect(), lines: sharp.iter().map(|[a, b]| [at(*a), at(*b)]).collect(), corners: ways.iter().filter(|w| turns(w.1)).map(|w| at(*w.0)).collect() }
     }
 
     /// Whether a place is this near to a sharp edge that goes inwards.
@@ -253,7 +268,7 @@ pub fn tetrahedra(mesh: &TriMesh, size: f64) -> Result<TetMesh, String> {
 
 /// The same, with how many outer edges still cut across a sharp edge of the part.
 pub(crate) fn filled(mesh: &TriMesh, size: f64) -> Result<(TetMesh, usize), String> {
-    Filled::new(mesh, size).map(|f| (f.mesh, f.left))
+    Filled::new(mesh, size, None).map(|f| (f.mesh, f.left))
 }
 
 /// A part filled with elements, and what it takes to make some of them smaller.
@@ -268,8 +283,9 @@ pub(crate) struct Filled {
 }
 
 impl Filled {
-    pub fn new(mesh: &TriMesh, size: f64) -> Result<Filled, String> {
-        first(mesh, size)
+    /// `edges`: where faces really meet at an angle, if that is known.
+    pub fn new(mesh: &TriMesh, size: f64, edges: Option<&[[DVec3; 2]]>) -> Result<Filled, String> {
+        first(mesh, size, edges)
     }
 
     /// The same with these elements halved each way, and as many beside them as it takes to go over from small to
@@ -341,7 +357,7 @@ impl Filled {
     }
 }
 
-fn first(mesh: &TriMesh, size: f64) -> Result<Filled, String> {
+fn first(mesh: &TriMesh, size: f64, known: Option<&[[DVec3; 2]]>) -> Result<Filled, String> {
     if !(size.is_finite() && size > 0.0) {
         return Err("the element size must be positive".into());
     }
@@ -511,7 +527,8 @@ fn first(mesh: &TriMesh, size: f64) -> Result<Filled, String> {
             points[v] = from;
         }
     }
-    let sharp = Sharp::of(mesh, 3.0 * size);
+    // (known edges are no roughness, but one much shorter than the elements cannot be followed)
+    let sharp = Sharp::of(mesh, if known.is_some() { 0.5 } else { 3.0 } * size, known);
     let (there, left) = sharpen(&mut points, &tets, &round, &outer, &surface, &sharp, size);
     let (m, line) = bend(points, &tets, &there, &surface, &sharp);
     Ok(Filled { mesh: m, left, line, surface, sharp })
@@ -632,7 +649,7 @@ pub(crate) mod tests {
     #[test]
     fn halved_elements_fit_their_neighbours() {
         for (name, t, size) in [("block", block(DVec3::ZERO, DVec3::new(30.0, 20.0, 10.0)), 4.0), ("tube", turned(&[(10.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0)], 96), 3.0)] {
-            let mut f = Filled::new(&t, size).unwrap();
+            let mut f = Filled::new(&t, size, None).unwrap();
             let v = construct_mesh::analyse(&t, 45.0).volume;
             for round in 0..3 {
                 let many = f.mesh.tets.len();
@@ -771,7 +788,7 @@ pub(crate) mod tests {
     #[test]
     fn short_sharp_lines_do_not_count() {
         let b = block(DVec3::ZERO, DVec3::splat(10.0));
-        let many = |least: f64| { let s = Sharp::of(&b, least); (s.lines.len(), s.corners.len()) };
+        let many = |least: f64| { let s = Sharp::of(&b, least, None); (s.lines.len(), s.corners.len()) };
         // twelve edges of 10 mm that hang together
         assert_eq!((many(119.0), many(121.0)), ((12, 8), (0, 0)));
     }

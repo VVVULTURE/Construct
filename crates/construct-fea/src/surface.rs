@@ -83,7 +83,7 @@ fn ready_for(part: &TriMesh, study: &Study, made: Option<Filled>, rests: bool) -
         Some(f) => f,
         None => {
             doing(|| format!("dividing the part into elements of {size:.2} mm"));
-            Filled::new(part, size)?
+            Filled::new(part, size, study.edges.as_deref())?
         }
     };
     go_on()?;

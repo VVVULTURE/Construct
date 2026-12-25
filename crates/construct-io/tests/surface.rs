@@ -119,3 +119,45 @@ fn walls_beside_a_hole_are_there() {
         assert!(a.doubt.is_none() && !a.notes.iter().any(|n| n.contains("through it")), "{:?}", a.notes);
     }
 }
+
+/// A cylinder that goes over into a cone by a slight edge of 15 degrees: by the model it is an edge, though the mesh's
+/// triangles bend less there than an edge has to; and its round faces have none, however coarse. Elements that know
+/// have their nodes on it.
+#[test]
+fn edges_are_those_of_the_model() {
+    use construct_model::command::{Command, History};
+    let text = r#"[
+        {"cmd":"add_feature","kind":{"Primitive":{"kind":{"Cylinder":{"radius":"10","height":"10"}},"plane":{"Origin":"XY"},"origin":["0","0","0"],"op":"NewBody","targets":[]}}},
+        {"cmd":"add_feature","kind":{"Primitive":{"kind":{"Cone":{"r1":"10","r2":"7.3205","height":"10"}},"plane":{"Origin":"XY"},"origin":["0","0","10"],"op":"Join","targets":[[1,0]]}}}]"#;
+    let mut doc = construct_model::Document::new("edge");
+    let all: Vec<Command> = serde_json::from_str(text).unwrap();
+    History::new().apply_all(&mut doc, "edge", &all).unwrap();
+    let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    let sc = e.recompute(&doc);
+    assert_eq!(sc.errors(), 0);
+    let b = &sc.bodies[0].mesh;
+    let edges = construct_io::real_edges(b).unwrap();
+    // three rims, all of each and nothing else
+    let on = |r: f64, z: f64| edges.iter().filter(|e| e.iter().all(|p| (p.z - z).abs() < 1e-4 && (p.x.hypot(p.y) - r).abs() < 1e-3)).map(|e| e[0].distance(e[1])).sum::<f64>();
+    let whole = |r: f64| std::f64::consts::TAU * r;
+    println!("{} pieces: {:.2} {:.2} {:.2} of {:.2} {:.2} {:.2}", edges.len(), on(10.0, 0.0), on(10.0, 10.0), on(7.3205, 20.0), whole(10.0), whole(10.0), whole(7.3205));
+    for (r, z) in [(10.0, 0.0), (10.0, 10.0), (7.3205, 20.0)] {
+        assert!((on(r, z) / whole(r) - 1.0).abs() < 0.02);
+    }
+    assert!((edges.iter().map(|e| e[0].distance(e[1])).sum::<f64>() / (2.0 * whole(10.0) + whole(7.3205)) - 1.0).abs() < 0.02);
+    // and what that does to the elements: how far sides cut across the edge
+    let part = construct_mesh::TriMesh { positions: b.positions.clone(), indices: b.indices.clone() }.welded(1e-4);
+    let foot: Vec<[DVec3; 3]> = (0..part.triangle_count()).map(|t| part.tri(t)).filter(|t| t.iter().all(|p| p.z < 1e-3)).collect();
+    let mut s = Study::new(Material::STEEL, 2.5);
+    s.fixed = vec![foot];
+    s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -9810.0 }];
+    let across = |s: &Study| {
+        let m = solve_on_surface(&part, s).unwrap().mesh;
+        let nodes = m.nodes.iter().filter(|p| (p.z - 10.0).abs() < 1e-3 && (p.x.hypot(p.y) - 10.0).abs() < 0.06).count();
+        let cut = m.sides.iter().filter(|s| { let z = [0, 1, 2].map(|k| { let p = m.nodes[s[k] as usize]; if p.x.hypot(p.y) > 7.4 { p.z - 10.0 } else { 0.0 } }); z.iter().any(|z| *z > 0.05) && z.iter().any(|z| *z < -0.05) }).count();
+        (nodes, cut)
+    };
+    let (without, with) = (across(&s), across(&Study { edges: Some(edges), ..s.clone() }));
+    println!("nodes on it and sides across it: {without:?} without, {with:?} with the model's edges");
+    assert!(with.0 > 40 && with.1 * 3 < without.1, "{without:?} {with:?}");
+}
