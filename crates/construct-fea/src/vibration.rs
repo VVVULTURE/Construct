@@ -12,6 +12,8 @@ pub struct Swings {
     pub often: Vec<f64>,
     /// How each node moves in it, the furthest by 1.
     pub shapes: Vec<Vec<DVec3>>,
+    /// How heavy the part is in each (t): the sum of its mass by the square of how far that moves.
+    pub mass: Vec<f64>,
     pub rounds: usize,
     pub converged: bool,
 }
@@ -160,12 +162,70 @@ pub(crate) fn swings(m: &TetMesh, material: &Material, held: &[(u32, usize)], co
     }
     let mut often = vec![];
     let mut shapes = vec![];
+    let mut mass = vec![];
     for (j, s) in x.into_iter().enumerate().take(many).skip(loose) {
         let most = s.iter().map(|u| u.length()).fold(0.0, f64::max).max(1e-300);
         often.push((squares[j] - push).max(0.0).sqrt() / std::f64::consts::TAU);
         shapes.push(s.into_iter().map(|u| u / most).collect());
+        // (each comes with a mass of 1 for its own measure)
+        mass.push(1.0 / (most * most));
     }
-    Ok(Swings { often, shapes, rounds, converged })
+    Ok(Swings { often, shapes, mass, rounds, converged })
+}
+
+/// How a held part goes under a load that comes at once or changes, put together from the shapes it swings in: each
+/// follows the load by itself, exactly, however long it lasts. What the load does beyond these shapes is taken to
+/// follow it at once, as at rest (`rest`). With how much of the load's work at rest the shapes take up.
+pub(crate) fn by_shapes(m: &TetMesh, material: &Material, held: &[(u32, usize)], force: &[DVec3], rest: &[DVec3], what: &Event, count: usize) -> Result<(Course, f64), String> {
+    let s = swings(m, material, held, count)?;
+    if !s.converged {
+        return Err("the shapes it swings in did not settle".into());
+    }
+    let part = super::large::Part::new(m, material, false, None);
+    let rate: Vec<f64> = s.often.iter().map(|f| f * std::f64::consts::TAU).collect();
+    // how strongly the load drives each, and how far it holds it at rest
+    let drive: Vec<f64> = s.shapes.iter().zip(&s.mass).map(|(u, m)| dot(u, force) / m).collect();
+    let work = dot(rest, force);
+    let taken = drive.iter().zip(&rate).zip(&s.mass).map(|((d, w), m)| d * d * m / (w * w)).sum::<f64>() / work;
+    let keep = what.keep.max(1);
+    let times: Vec<f64> = (0..=keep).map(|k| what.lasts * k as f64 / keep as f64).collect();
+    // the load bends at its own times, so they are stops on the way
+    let mut stops: Vec<f64> = times.iter().copied().chain(what.load.iter().map(|l| l.0).filter(|t| *t > 0.0 && *t < what.lasts)).collect();
+    stops.sort_by(f64::total_cmp);
+    stops.dedup();
+    let share = |t: f64| super::dynamic::share(&what.load, t);
+    let mut now: Vec<(f64, f64)> = vec![(0.0, 0.0); rate.len()];
+    let mut moments = vec![];
+    let mut last = 0.0;
+    for t in &stops {
+        go_on()?;
+        let (from, to) = (share(last), share(*t));
+        let long = t - last;
+        if long > 0.0 {
+            let slope = (to - from) / long;
+            for (((q, v), w), d) in now.iter_mut().zip(&rate).zip(&drive) {
+                // q'' + w² q = d (from + slope t): a swing about a place that moves along with the load
+                let (at, goes) = (d * from / (w * w), d * slope / (w * w));
+                let (a, b) = (*q - at, (*v - goes) / w);
+                let (sin, cos) = (w * long).sin_cos();
+                (*q, *v) = (at + goes * long + a * cos + b * sin, goes + w * (b * cos - a * sin));
+            }
+        }
+        last = *t;
+        if !times.contains(t) {
+            continue;
+        }
+        doing(|| format!("moment {} of {}", moments.len() + 1, times.len()));
+        // the rest of the load at rest
+        let beyond: Vec<f64> = now.iter().zip(&rate).zip(&drive).map(|((q, w), d)| q.0 - d * to / (w * w)).collect();
+        let u: Vec<DVec3> = (0..m.nodes.len()).into_par_iter().map(|i| rest[i] * to + s.shapes.iter().zip(&beyond).map(|(s, b)| s[i] * *b).sum::<DVec3>()).collect();
+        let v: Vec<DVec3> = (0..m.nodes.len()).into_par_iter().map(|i| s.shapes.iter().zip(&now).map(|(s, q)| s[i] * q.1).sum::<DVec3>()).collect();
+        let kinetic: f64 = now.iter().zip(&s.mass).map(|(q, m)| 0.5 * m * q.1 * q.1).sum();
+        let strained: f64 = now.iter().zip(&rate).zip(&s.mass).map(|((q, w), m)| 0.5 * m * (q.0 * w).powi(2)).sum::<f64>() + 0.5 * to * to * work * (1.0 - taken);
+        let (stress, von_mises) = part.stresses(&u);
+        moments.push(Moment { time: *t, displacement: u, velocity: v, stress, von_mises, energy: [kinetic, strained, kinetic + strained, 0.0], floor: 0.0 });
+    }
+    Ok((Course { moments, step: 0.0, longest: 0.0, steps: 0, energy_off: 0.0, notes: vec![] }, taken))
 }
 
 /// In how many of the six ways a stiff body can move the held directions stop it.
@@ -231,8 +291,12 @@ mod tests {
         println!("{:.1?} of {:.1} twice Hz, {} rounds", r.often, beam(1.875_104), r.rounds);
         assert!(r.converged && r.often[..2].iter().all(|f| (f / beam(1.875_104) - 0.995).abs() < 0.01));
         let (r, _, _) = solve_swings(&part, &Study { fixed: vec![], ..s }, 2).unwrap();
-        println!("free {:.1?} of {:.1} twice Hz, {} rounds", r.often, beam(4.730_041), r.rounds);
-        assert!(r.converged && r.often.iter().all(|f| (f / beam(4.730_041) - 0.975).abs() < 0.015));
+        // struck and hanging free: ASTM E1876, here from NPL's code of practice for elastic moduli, equations A1 and A3
+        let (q, v) = (0.1f64, STEEL.poisson);
+        let t1 = 1.0 + 6.585 * (1.0 + 0.0752 * v + 0.8109 * v * v) * q * q - 0.868 * q.powi(4) - 8.340 * (1.0 + 0.2023 * v + 2.173 * v * v) * q.powi(4) / (1.0 + 6.338 * (1.0 + 0.1408 * v + 1.536 * v * v) * q * q);
+        let right = (STEEL.youngs * 10.0 * 1e3 / (0.9465 * STEEL.density * 1e-9 * 1e4 * 1e6 * t1)).sqrt();
+        println!("free {:.1?} of {right:.1} twice Hz, {} rounds", r.often, r.rounds);
+        assert!((right - 5013.1).abs() < 0.1 && r.converged && r.often.iter().all(|f| (f / right - 1.0).abs() < 0.002));
     }
 
     /// A cube that hangs free has many shapes at the same rate.

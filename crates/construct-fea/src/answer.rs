@@ -163,6 +163,12 @@ impl Moves {
     }
 }
 
+/// A whole number in groups of three.
+fn grouped(n: usize) -> String {
+    let s = n.to_string();
+    s.chars().enumerate().flat_map(|(i, c)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect()
+}
+
 fn cell(p: DVec3, size: f64) -> [i64; 3] {
     (p / size).floor().to_array().map(|v| v as i64)
 }
@@ -304,7 +310,12 @@ impl Answer {
         let peak = times.high[top];
         let counts = r.elsewhere.as_ref().filter(|_| later.is_none()).map_or(peak, |e| e.highest);
         let ms = |t: f64| format!("{:.4} ms", 1e3 * t);
-        let mut rows = vec![("Looked at", format!("{} in {} steps of {:.2e} s", ms(c.step * c.steps as f64), c.steps, c.step)), ("Highest stress at", ms(times.seconds[top]))];
+        let mut rows = vec![
+            ("Looked at", ms(times.seconds[times.seconds.len() - 1])),
+            ("Worked out by", match r.shapes {
+                Some((n, taken)) => format!("the {n} slowest shapes it swings in, which take up {:.1} % of what the load does", 100.0 * taken),
+                None => format!("{} small steps of {:.2e} s", grouped(c.steps), c.step),
+            }), ("Highest stress at", ms(times.seconds[top]))];
         let words = if let Some(v) = falls {
             let f = times.floor.iter().copied().fold(0.0, f64::max);
             rows.push(("Hits the floor at", format!("{:.2} m/s", v / 1e3)));
@@ -323,7 +334,9 @@ impl Answer {
         } else {
             format!("It moves {most:.4} mm at most.")
         };
-        rows.push(("Energy gone amiss", format!("{:.2} %", 100.0 * c.energy_off)));
+        if r.shapes.is_none() {
+            rows.push(("Energy gone amiss", format!("{:.2} %", 100.0 * c.energy_off)));
+        }
         Answer {
             kind: Kind::Surface,
             elements,

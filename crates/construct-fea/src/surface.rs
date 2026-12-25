@@ -2,6 +2,7 @@
 //! the real faces of the part.
 
 use super::fill::{Filled, Surface};
+use super::large::Part;
 use super::tet::{pull_in, solve_warm};
 use super::*;
 
@@ -347,6 +348,10 @@ pub fn solve_swings(part: &TriMesh, study: &Study, count: usize) -> Result<(Swin
     Ok((s, r.fill.mesh, study.cell))
 }
 
+/// From so many steps on a study in time goes by shapes if it can, and by how many.
+const MANY_STEPS: f64 = 20_000.0;
+const SHAPES: usize = 24;
+
 /// What a study in time found.
 #[derive(Debug, Clone)]
 pub struct CourseResults {
@@ -356,6 +361,8 @@ pub struct CourseResults {
     pub mass_g: f64,
     /// How far it moves when the load rests on it, and the time of its slowest swing by that (mm, s), if it is held.
     pub rest: Option<(f64, f64)>,
+    /// How many shapes it was put together from, if it was, and how much of the load's work they take up.
+    pub shapes: Option<(usize, f64)>,
     /// The moment of the highest stress, and whether that is where it has no true value.
     pub top: usize,
     pub elsewhere: Option<Elsewhere>,
@@ -377,6 +384,7 @@ pub fn solve_course(part: &TriMesh, study: &Study, what: &Event) -> Result<Cours
     let m = &r.fill.mesh;
     let mut what = what.clone();
     let mut rest = None;
+    let mut lies = vec![];
     if held && r.force.iter().any(|f| *f != DVec3::ZERO) {
         doing(|| "working out how it lies at rest".into());
         let at = r.solve(&study)?;
@@ -384,6 +392,7 @@ pub fn solve_course(part: &TriMesh, study: &Study, what: &Event) -> Result<Cours
         let mass = super::dynamic::masses(m, study.material.density);
         let (work, moved) = at.displacement.iter().zip(&r.force).zip(&mass).fold((0.0, 0.0), |a, ((u, f), m)| (a.0 + u.dot(*f), a.1 + m * u.length_squared()));
         rest = Some((at.displacement.iter().map(|u| u.length()).fold(0.0, f64::max), std::f64::consts::TAU * (moved / work).sqrt()));
+        lies = at.displacement;
     }
     if what.lasts == 0.0 {
         let (lo, hi) = m.nodes.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |a, p| (a.0.min(*p), a.1.max(*p)));
@@ -391,8 +400,31 @@ pub fn solve_course(part: &TriMesh, study: &Study, what: &Event) -> Result<Cours
         what.lasts = rest.map_or(10.0 * (hi - lo).length() / sound, |r| 2.0 * r.1);
     }
     let hold: Vec<(u32, usize)> = r.given.iter().map(|g| (g.0, g.1)).collect();
-    let course = solve_event(m, &study.material, &hold, &r.force, &what)?;
-    let mut notes = course.notes.clone();
+    // slow swings take so many steps that the shapes a held part swings in are quicker, and exact in time
+    let can = rest.is_some() && what.floor.is_none() && !what.large && what.speed == DVec3::ZERO && what.damping == 0.0 && what.step.is_none();
+    if what.by == By::Shapes && !can {
+        return Err("by its shapes only a held part can be followed that a load moves, without floor or speed".into());
+    }
+    let mut notes = vec![];
+    let mut shapes = None;
+    let mut course = None;
+    if can && what.by != By::Steps {
+        let part = Part::new(m, &study.material, false, None);
+        let still = vec![DVec3::ZERO; m.nodes.len()];
+        let step = super::dynamic::longest(m, |t| part.stiffness(t, &still), &super::dynamic::masses(m, study.material.density));
+        if what.by == By::Shapes || what.lasts / step > MANY_STEPS {
+            let (c, taken) = super::vibration::by_shapes(m, &study.material, &hold, &r.force, &lies, &what, SHAPES)?;
+            if taken < 0.98 {
+                notes.push(format!("the {SHAPES} slowest shapes take up {:.0} % of what the load does; the rest is taken to follow the load at once, where in truth it swings as well: close to where the load acts the stress can be higher", 100.0 * taken));
+            }
+            (course, shapes) = (Some(c), Some((SHAPES, taken)));
+        }
+    }
+    let course = match course {
+        Some(c) => c,
+        None => solve_event(m, &study.material, &hold, &r.force, &what)?,
+    };
+    notes.extend(course.notes.clone());
     if study.cell < asked {
         notes.push(format!("elements of {:.2} mm were taken, as those of {asked:.2} mm are too large for the thinnest walls or gaps", study.cell));
     }
@@ -402,7 +434,7 @@ pub fn solve_course(part: &TriMesh, study: &Study, what: &Event) -> Result<Cours
     let high = |k: &Moment| k.von_mises.iter().copied().fold(0.0, f64::max);
     let top = (0..course.moments.len()).max_by(|a, b| high(&course.moments[*a]).total_cmp(&high(&course.moments[*b]))).unwrap_or(0);
     let elsewhere = r.elsewhere(&course.moments[top].von_mises, study.cell);
-    Ok(CourseResults { top, elsewhere, size: study.cell, mass_g: m.volume() * study.material.density / 1000.0, rest, notes, course, mesh: r.fill.mesh })
+    Ok(CourseResults { shapes, top, elsewhere, size: study.cell, mass_g: m.volume() * study.material.density / 1000.0, rest, notes, course, mesh: r.fill.mesh })
 }
 
 impl Ready {

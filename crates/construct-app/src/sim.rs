@@ -852,7 +852,7 @@ impl App {
                 mark(ui, "stress-look", &r);
                 ui.label("ms. Empty: as long as it takes to see it.");
             });
-            ui.label(RichText::new("Takes many small steps: start with a coarse detail.").weak().small());
+            ui.label(RichText::new("A fall and what a load does within a moment take many small steps: start with a coarse detail.").weak().small());
         } else {
         ui.label(RichText::new("Does it bend a lot, or stay bent?").strong());
         ui.horizontal_wrapped(|ui| {

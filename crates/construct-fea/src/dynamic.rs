@@ -9,6 +9,18 @@ use super::tet::{Blocks, assemble, sums, weights};
 use super::*;
 use rayon::prelude::*;
 
+/// How an event is worked out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum By {
+    /// By shapes where that can be and steps would take long, else by steps.
+    #[default]
+    Fitting,
+    /// Small steps in time: anything that can happen.
+    Steps,
+    /// The shapes the part swings in, for a held part under a load that comes at once or changes.
+    Shapes,
+}
+
 /// What happens.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
@@ -26,13 +38,15 @@ pub struct Event {
     pub damping: f64,
     /// How many moments to keep.
     pub keep: usize,
+    /// How it is worked out.
+    pub by: By,
     /// A step size (s) in the place of the program's own. One that is too long is cut.
     pub step: Option<f64>,
 }
 
 impl Default for Event {
     fn default() -> Self {
-        Event { lasts: 1e-3, speed: DVec3::ZERO, load: vec![], floor: None, large: false, damping: 0.0, keep: 100, step: None }
+        Event { lasts: 1e-3, speed: DVec3::ZERO, load: vec![], floor: None, large: false, damping: 0.0, keep: 100, by: By::Fitting, step: None }
     }
 }
 
@@ -85,7 +99,7 @@ pub(crate) fn masses(m: &TetMesh, density: f64) -> Vec<f64> {
 
 /// The longest stable step (s): two over the highest frequency there can be, which is no higher than that of the
 /// stiffest element by itself with its nodes' share of the mass.
-fn longest(m: &TetMesh, element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync, mass: &[f64]) -> f64 {
+pub(crate) fn longest(m: &TetMesh, element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync, mass: &[f64]) -> f64 {
     let mut round = vec![0.0f64; m.nodes.len()];
     let stiff: Vec<SMatrix<f64, 30, 30>> = (0..m.tets.len()).into_par_iter().map(&element).collect();
     // each node's mass is shared by its elements in the measure of their stiffness there
@@ -108,7 +122,7 @@ fn longest(m: &TetMesh, element: impl Fn(usize) -> SMatrix<f64, 30, 30> + Sync, 
 /// wave a hundred times as long it is a hundredth of that.
 const SWALLOWED: f64 = 0.1;
 
-fn share(load: &[(f64, f64)], t: f64) -> f64 {
+pub(crate) fn share(load: &[(f64, f64)], t: f64) -> f64 {
     match load {
         [] => 1.0,
         [first, ..] if t <= first.0 => first.1,
@@ -373,6 +387,32 @@ mod tests {
                 println!("{size} mm {name}: {} elements, {} steps of {:.2e} s, {:.2e} s in all, took {:.1?}; at rest {:?}, moves {:.4}, highest {:.1} MPa, energy off {:.1e}", r.mesh.tets.len(), c.steps, c.step, c.step * c.steps as f64, from.elapsed(), r.rest, c.moments.iter().flat_map(|k| &k.displacement).map(|u| u.length()).fold(0.0, f64::max), c.moments.iter().flat_map(|k| &k.von_mises).copied().fold(0.0, f64::max), c.energy_off);
             }
         }
+    }
+
+    /// A held bar that a load bends at once, and by a blow: by small steps and by its shapes it goes the same way.
+    #[test]
+    fn steps_and_shapes_agree() {
+        let part = super::super::fill::tests::block(DVec3::ZERO, DVec3::new(60.0, 10.0, 10.0));
+        let end = |x: f64| -> Patch { (0..part.triangle_count()).map(|t| part.tri(t)).filter(|t| t.iter().all(|p| (p.x - x).abs() < 1e-6)).collect() };
+        let mut s = Study::new(Material::STEEL, 5.0);
+        s.fixed = vec![end(0.0)];
+        s.loads = vec![Load::Force { patch: end(60.0), force: DVec3::Z * 200.0 }];
+        for (name, load) in [("at once", vec![]), ("a blow", vec![(0.0, 0.0), (1e-4, 1.0), (2e-4, 0.0)])] {
+            let of = |by: By| solve_course(&part, &s, &Event { lasts: 9e-4, keep: 90, load: load.clone(), by, ..Default::default() }).unwrap();
+            let (a, b) = (of(By::Steps), of(By::Shapes));
+            let tip = |r: &CourseResults| -> Vec<f64> { r.course.moments.iter().map(|k| { let v: Vec<f64> = (0..r.mesh.nodes.len()).filter(|n| r.mesh.nodes[*n].x > 60.0 - 1e-6).map(|n| k.displacement[n].z).collect(); v.iter().sum::<f64>() / v.len() as f64 }).collect() };
+            let (x, y) = (tip(&a), tip(&b));
+            let most = x.iter().copied().fold(0.0, f64::max);
+            let apart = x.iter().zip(&y).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max) / most;
+            let root = |k: &Moment, m: &TetMesh| { let v: Vec<f64> = (0..m.nodes.len()).filter(|n| { let p = m.nodes[*n]; (p.x - 15.0).abs() < 3.0 && p.z > 10.0 - 1e-6 }).map(|n| k.stress[n][0]).collect(); v.iter().sum::<f64>() / v.len() as f64 };
+            let sa: Vec<f64> = a.course.moments.iter().map(|k| root(k, &a.mesh)).collect();
+            let sb: Vec<f64> = b.course.moments.iter().map(|k| root(k, &b.mesh)).collect();
+            let high = sa.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            let sapart = sa.iter().zip(&sb).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max) / high;
+            println!("{name}: the end goes to {most:.4} and {:.4} mm, at worst {:.1} % apart; stress on top {high:.1} MPa, {:.1} % apart; shapes take up {:.2} %", y.iter().copied().fold(0.0, f64::max), 100.0 * apart, 100.0 * sapart, 100.0 * b.shapes.unwrap().1);
+            assert!(apart < 0.02 && sapart < 0.05 && a.shapes.is_none());
+        }
+        assert!(solve_course(&part, &Study { fixed: vec![], ..s }, &Event { by: By::Shapes, lasts: 1e-4, ..Default::default() }).is_err());
     }
 
     /// A block that falls flat: at first its foot is pressed by ρ c v. The speed of sound c is that of a slim bar, whose

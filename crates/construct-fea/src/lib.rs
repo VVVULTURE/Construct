@@ -31,7 +31,7 @@ mod vibration;
 pub use answer::{Answer, Kind, Moves, Path, Times};
 pub use calculix::calculix;
 pub use vibration::Swings;
-pub use dynamic::{Course, Event, Moment, solve_event};
+pub use dynamic::{By, Course, Event, Moment, solve_event};
 pub use large::{Further, Stage, Way, solve_steps};
 pub use fill::tetrahedra;
 pub use surface::{CourseResults, Elsewhere, solve_course, solve_swings, SurfaceResults, solve_beyond, solve_finer, solve_on_surface};
