@@ -190,6 +190,33 @@ fn hangs(o: &Outcome, l: &Light) -> Option<Measured> {
     Some(Measured { off, keeps: false, supports: true, said })
 }
 
+/// How much of each place that is a body hangs in the air when it is printed along with the new part, as one (mm²): the undersides
+/// of the places are the user's, and lie on nothing.
+pub fn places_hang(j: &Join, q: &Joined, l: &Light, o: &Outcome) -> Vec<(String, f64)> {
+    let Some(b) = l.making.print else { return vec![] };
+    let mut free = vec![false; o.solid.len()];
+    unheld(&o.solid, o.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).into_iter().for_each(|e| free[e] = true);
+    let free = unbridged(&free, &o.solid, o.dims, b.axis, o.cell);
+    let all = j.places.iter().zip(&q.places).zip(&q.bodies).filter(|p| *p.1);
+    all.map(|((p, cells), _)| (p.name.clone(), cells.iter().zip(&free).filter(|c| *c.0 && *c.1).count() as f64 * o.cell * o.cell)).filter(|p| p.1 > 0.0).collect()
+}
+
+/// That in words: for the new part by itself, or for `one` solid of it and its places.
+pub fn with_places(j: &Join, q: &Joined, l: &Light, o: &Outcome, one: bool) -> Option<Measured> {
+    let all = places_hang(j, q, l, o);
+    if all.is_empty() {
+        return None;
+    }
+    let off = all.iter().map(|p| p.1).sum();
+    let which = all.iter().map(|(n, a)| format!("{a:.0} mm² of {n}")).collect::<Vec<_>>().join(", ");
+    Some(if one || j.along {
+        let help = if j.along { "Nothing in the room can be put beneath that; another way up or more room may do." } else { "Choose to print the places too, and the new part is made to hold them up." };
+        Measured { off, keeps: false, supports: true, said: format!("Printing: NEEDS SUPPORTS as one with its places: {which} hang in the air. {help}") }
+    } else {
+        Measured { off, keeps: true, supports: false, said: format!("Printing: this is for the new part by itself. Printed as one with its places it would need supports: {which} hang in the air. Choose to print the places too if you want it as one.") }
+    })
+}
+
 /// A smooth part or a solid's surface between its places.
 pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> Vec<Measured> {
     let all = sides(mesh);
@@ -233,6 +260,7 @@ pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> 
         });
     }
     out.extend(hangs(o, l));
+    out.extend(with_places(j, q, l, o, false).filter(|_| hanging(o, l) == 0.0));
     if let Some(a) = l.making.plate {
         let along = DVec3::AXES[a];
         let straight = STRAIGHT.to_radians().sin();

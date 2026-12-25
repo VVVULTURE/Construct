@@ -114,8 +114,9 @@ fn a_print_that_lacks_its_loaded_face_does_not_hold() {
     // nothing of it is missing any more, in the cells or in the smooth part: all 1200 mm² of the top are there, and that its arms
     // hang is told
     assert!(r.missing == 0.0 && r.missing_words().is_none());
-    let s = s.unwrap();
-    let top: f64 = (0..s.mesh.triangle_count()).map(|t| s.mesh.tri(t)).filter(|t| t.iter().all(|p| p.z > 37.9)).map(|[a, b, c]| (b - a).cross(c - a).z / 2.0).sum();
+    // (what the user gets: where the smooth one would not keep the limits, the cells)
+    let mesh = s.map_or_else(|| r.outcome.shape(), |s| s.mesh);
+    let top: f64 = (0..mesh.triangle_count()).map(|t| mesh.tri(t)).filter(|t| t.iter().all(|p| p.z > 37.9)).map(|[a, b, c]| (b - a).cross(c - a).z / 2.0).sum();
     assert!((top - 1200.0).abs() < 12.0, "{top}");
     let making = construct_generative::Making { print: Some(construct_generative::Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() };
     let l = construct_generative::Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 40, threads: 4 };
@@ -131,4 +132,44 @@ fn a_print_that_lacks_its_loaded_face_does_not_hold() {
     assert!(s.is_none_or(|s| !s.holds && s.finer_holds != Some(true)));
     let (r, _) = found(None);
     assert!(r.missing == 0.0 && r.holds && r.missing_words().is_none());
+}
+
+/// A bracket with a boss and rounded edges, held at one side and pushed on top of the boss, printed as it lies: no wall of it needs
+/// supports, and both faces are all there.
+#[test]
+#[ignore = "a minute optimised"]
+fn a_bracket_is_printed_without_supports() {
+    let doc = construct_io::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bracket.construct"))).unwrap();
+    let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    construct_io::wire_engine(&mut e);
+    let scene = e.recompute(&doc);
+    assert_eq!(scene.errors(), 0);
+    let body = BodyId(FeatureId(1), 0);
+    let face = |n: &str| vec![FaceRef { body, name: n.into(), hint: None }];
+    let study = StressStudy {
+        name: "press".into(),
+        body,
+        cell: "1 mm".into(),
+        material: "Steel".into(),
+        fixed: face("f1:+x"),
+        sliding: vec![],
+        loads: vec![StudyLoad::Force { faces: face("f2:top"), force: ["0", "-180", "-300"].map(String::from) }],
+        delta_t: String::new(),
+        thermal: None,
+        elements: Default::default(),
+        beyond: Default::default(), event: None,
+    };
+    let p = construct_io::optimisation(&scene, &doc, &[study], &[], &[]).unwrap();
+    let making = construct_generative::Making { print: Some(construct_generative::Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() };
+    let l = construct_generative::Light { safety: 3.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member: 3.0, thickest: None, steps: 150, threads: 0 };
+    let mut r = construct_generative::lightest(&p, &l, &Default::default(), &mut |_| true).unwrap();
+    r.only_all_there();
+    let s = construct_io::generative::smooth_part_if(&p, &l, &mut r, &Default::default(), &mut |_| true).unwrap().unwrap();
+    let said = construct_generative::measure_part(&p, &l, &r.outcome, &s.mesh);
+    println!("{:.2} g, {:?}", s.mass, said.iter().map(|m| &m.said).collect::<Vec<_>>());
+    assert!(s.holds && r.missing == 0.0 && said.iter().all(|m| !m.supports));
+    let flat = |on: &dyn Fn(glam::DVec3) -> bool| -> f64 { (0..s.mesh.triangle_count()).map(|t| s.mesh.tri(t)).filter(|t| t.iter().all(|p| on(*p))).map(|[a, b, c]| (b - a).cross(c - a).length() / 2.0).sum() };
+    let (side, top) = (flat(&|p| (p.x - 40.0).abs() < 1e-3), flat(&|p| (p.z - 20.0).abs() < 1e-3));
+    // (the top is a ring in the mesh, a little less than the round one)
+    assert!((side - 170.0).abs() < 1.0 && (top - 84.3).abs() < 1.5, "{side} {top}");
 }

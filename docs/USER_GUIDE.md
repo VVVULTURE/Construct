@@ -328,6 +328,11 @@ same for other materials and thicknesses, and shows the outcomes side by side. C
 
 **How will it be made?** is always asked: nothing runs before you choose, and no number is filled in for you.
 
+**Strength and supports are two answers.** For a print it is said beside the strength whether it needs supports: how much hangs in
+the air, where, and which other way up would do without. What the search adds never hangs; a face you hold or load may, where
+nothing in the part can be put beneath it. When you join bodies, the new part is made for being printed by itself. Tick **print the
+places too** to print all of it as one: the new part then holds the bodies up as well.
+
 - *CNC, 2D*: one outline all the way through, from one side. *3 axis*: from the sides you tick. *4 axis*: from any side
   round one axis. *5 axis*: from any side. Each asks for the **diameter of the tool**. For 4 and 5 axis 16 and 26
   directions are looked at; what is only reached from between them stays solid.

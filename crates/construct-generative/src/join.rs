@@ -73,6 +73,9 @@ pub struct Join {
     /// Cell size and smallest member (mm).
     pub cell: f64,
     pub member: f64,
+    /// Places that are bodies are printed along with the new part, which then has to hold them up. Else they are parts that exist
+    /// already.
+    pub along: bool,
 }
 
 /// A problem made of places, and what to know about it.
@@ -529,7 +532,7 @@ pub fn join(j: &Join) -> Result<Joined, String> {
             .collect(),
         heat: None,
     });
-    let problem = Problem { part: g.mesh(&may), material: j.material, cell: j.cell, cases, apart: j.places.iter().zip(&meshes).filter(|p| matches!(p.0.spot, Spot::Body(_))).map(|p| p.1.clone()).collect(), solid: meshes, empty: vec![], together: together.into_iter().collect() };
+    let problem = Problem { part: g.mesh(&may), material: j.material, cell: j.cell, cases, apart: j.places.iter().zip(&meshes).filter(|p| matches!(p.0.spot, Spot::Body(_)) && !j.along).map(|p| p.1.clone()).collect(), solid: meshes, empty: vec![], together: together.into_iter().collect() };
     // the problem's own grid begins where its room does
     let first = [0, 1, 2].map(|a| (0..g.count()).filter(|e| may[*e]).map(|e| g.at(e)[a]).min().unwrap_or(0));
     let last = [0, 1, 2].map(|a| (0..g.count()).filter(|e| may[*e]).map(|e| g.at(e)[a]).max().unwrap_or(0));
@@ -558,6 +561,7 @@ mod tests {
     /// Two plates 40 mm apart, as in samples/tie.
     fn tie(cell: f64) -> Join {
         Join {
+            along: false,
             places: vec![body("left", DVec3::ZERO, v(5.0, 20.0, 20.0)), body("right", v(45.0, 0.0, 0.0), v(50.0, 20.0, 20.0))],
             cases: vec![pull(&[0], vec![(1, force(10_000.0, 0.0, 0.0))])],
             clear: vec![],
@@ -813,6 +817,7 @@ mod tests {
             material: STEEL,
             cell: 2.0,
             member: 4.0,
+            along: false,
         };
         let q = join(&j).unwrap();
         for making in [
@@ -832,5 +837,37 @@ mod tests {
                 assert!(unheld(&o.made(), o.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).is_empty());
             }
         }
+    }
+
+    /// Two blocks side by side in the air, printed as one with the new part: by themselves 288 mm² of each hang, as wide as they are
+    /// long. Told to print them too, the search holds both up.
+    #[test]
+    fn places_that_are_printed_too_are_held_up() {
+        let blocks = [block(v(0.0, 0.0, 0.0), v(12.0, 24.0, 12.0)), block(v(56.0, 0.0, 20.0), v(68.0, 24.0, 32.0))];
+        let of = |along| Join {
+            along,
+            places: blocks.iter().zip(["a", "b"]).map(|(m, n)| Place { name: n.into(), spot: Spot::Body(m.clone()) }).collect(),
+            clear: vec![],
+            cases: vec![JoinCase { name: "press".into(), held: vec![(0, HOLD_ALL)], pushes: vec![(1, force(0.0, 0.0, -400.0))], gravity: None, heat: None }],
+            room: Room::Round(14.0),
+            material: STEEL,
+            cell: 2.0,
+            member: 4.0,
+        };
+        let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() }, member: 4.0, thickest: None, steps: 60, threads: 0 };
+        let (j, q) = (of(false), join(&of(false)).unwrap());
+        // nothing but the blocks: both undersides, 12 x 24 mm
+        let only = Outcome::of_cells(q.origin, 2.0, q.dims, (0..q.clear.len()).map(|e| q.places.iter().any(|p| p[e])).collect(), vec![]);
+        assert_eq!(places_hang(&j, &q, &l, &only), [("a".to_string(), 288.0), ("b".to_string(), 288.0)]);
+        let find = |j: &Join, q: &Joined| lightest(&q.problem, &l, &AtomicBool::new(false), &mut |_| true).map(|r| { let m = with_places(j, q, &l, &r.outcome, true); (places_hang(j, q, &l, &r.outcome), m, r) }).unwrap();
+        let (hang, said, _) = find(&j, &q);
+        assert!(hang.iter().map(|h| h.1).sum::<f64>() > 288.0 && said.as_ref().is_some_and(|m| m.supports && m.said.contains("of a, ") && m.said.contains("of b hang")), "{hang:?} {said:?}");
+        let part = with_places(&j, &q, &l, &only, false).unwrap();
+        assert!(part.keeps && !part.supports && part.said.contains("by itself"));
+        let (j, q) = (of(true), join(&of(true)).unwrap());
+        let (hang, said, r) = find(&j, &q);
+        println!("{:.1} g, safety {:.2}, {hang:?}", r.mass, r.safety());
+        assert!(hang.is_empty() && said.is_none() && hanging(&r.outcome, &l) == 0.0 && r.holds);
+        assert!(unheld(&r.outcome.solid, r.outcome.dims, 2, 1, 45.0).is_empty());
     }
 }

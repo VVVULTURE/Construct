@@ -681,7 +681,10 @@ fn a_print_is_light(lowest: &str, most: f64) {
     doc.outcomes = vec![o.clone()];
     let p = construct_io::generative::outcome_solid(&sc, &doc, &o, false, &Default::default(), &|d| scene(d)).unwrap();
     println!("   solid {:.1} g {:?}", p.form.mass, p.measured);
-    assert!(p.form.holds && p.apart.is_none() && p.measured.iter().all(|m| m.keeps) && p.form.mass < 1.05 * cells);
+    // the solid keeps the angle; that its places, which are not printed with it, would hang as one with it is told, and nothing else
+    let (places, part): (Vec<_>, Vec<_>) = p.measured.iter().partition(|m| m.said.contains("as one with its places"));
+    assert!(places.len() == 1 && places[0].supports && part.iter().all(|m| m.keeps && !m.supports));
+    assert!(p.form.holds && p.apart.is_none() && p.form.mass < 1.05 * cells);
 }
 
 #[test]

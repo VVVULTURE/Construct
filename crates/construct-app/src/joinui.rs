@@ -410,7 +410,13 @@ impl App {
                 }
             });
         });
-        l.by_hand |= wishes_ui(ui, &mut s.wishes, 5, &need, "loaded places", &EFFORT, |_| {});
+        let printed = matches!(s.wishes.made, construct_model::generative::Made::Printed { .. }) && s.places.iter().any(|p| matches!(p.spot, JoinSpot::Body(_)));
+        l.by_hand |= wishes_ui(ui, &mut s.wishes, 5, &need, "loaded places", &EFFORT, |ui| {
+            if printed {
+                let r = ui.checkbox(&mut s.places_too, "print the places too, as one with the part").on_hover_text("The new part is then made to hold them up in the printer. Without this the places count as parts you have already, and the new part is printed by itself.");
+                mark(ui, "join-places-too", &r);
+            }
+        });
         let cell = num(&s.cell, Dim::LENGTH).filter(|c| *c > 0.0);
         self.tries_step(ui, &mut s, cell, &num);
 
@@ -715,6 +721,28 @@ mod tests {
         println!("{} | {} {:.1} g {:?}", o.asked(), o.failed, o.mass, o.cases);
         assert!(o.asked().starts_with("the strongest of no more than 35 g; Load case 1 50 K warmer, which alone makes ") && o.mass <= 35.0);
         assert!(o.process.len() == 1 && o.process[0].contains("45° from the bed"), "{:?}", o.process);
+    }
+
+    /// For a print, and for no other way of making, it can be asked that the places are printed as well.
+    #[test]
+    fn the_places_can_be_printed_too() {
+        use super::super::logic::Run;
+        use construct_model::generative::{Made, Way};
+        let mut r = Run::new();
+        r.size = egui::vec2(1800.0, 4200.0);
+        r.shown();
+        r.a.set_space(Space::Generative);
+        r.frame(vec![]);
+        let place = |k| JoinPlace { name: format!("P{k}"), spot: JoinSpot::Body(BodyId(FeatureId(k), 0)) };
+        let mut s = JoinStudy { name: "P".into(), places: vec![place(1), place(2)], ..Default::default() };
+        s.wishes.made = Made::Printed { up: Way { axis: 2, up: true }, lowest: "45 deg".into(), across: String::new() };
+        r.a.sim.join.draft = Some(s);
+        (0..12).for_each(|_| r.frame(vec![]));
+        r.click("join-places-too");
+        r.frame(vec![]);
+        assert!(r.a.sim.join.draft.as_ref().unwrap().places_too);
+        let text = serde_json::to_string(r.a.sim.join.draft.as_ref().unwrap()).unwrap();
+        assert!(text.contains("places_too") && !serde_json::to_string(&JoinStudy::default()).unwrap().contains("places_too"));
     }
 
     /// The loads stay with their places when one before them goes.

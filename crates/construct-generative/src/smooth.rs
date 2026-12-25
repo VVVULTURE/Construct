@@ -1217,7 +1217,7 @@ pub(crate) mod tests {
 
     pub fn join_of(places: Vec<Place>, f: DVec3) -> Join {
         let last = places.len().saturating_sub(1);
-        Join { places, cases: vec![JoinCase { name: "a".into(), held: (0..last).map(|i| (i, HOLD_ALL)).collect(), pushes: vec![(last, Push::Force { force: f, at: None, moment: DVec3::ZERO })], gravity: None, heat: None }], clear: vec![], room: Room::Round(5.0), material: STEEL, cell: 2.5, member: 5.0 }
+        Join { places, cases: vec![JoinCase { name: "a".into(), held: (0..last).map(|i| (i, HOLD_ALL)).collect(), pushes: vec![(last, Push::Force { force: f, at: None, moment: DVec3::ZERO })], gravity: None, heat: None }], clear: vec![], room: Room::Round(5.0), material: STEEL, cell: 2.5, member: 5.0, along: false }
     }
 
     pub fn light(j: &Join, steps: usize) -> Light {

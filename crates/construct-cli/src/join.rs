@@ -79,10 +79,12 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
             let safety = |c: &[construct_generative::Checked]| c.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min);
             println!("as a form of {} faces: {:.2} g, safety {:.2}{}, {}", f.cage.faces.len(), f.mass, safety(&f.checked), f.finer.as_ref().map_or(String::new(), |c| format!(", {:.2} with cells half as large", safety(c))), Verdict::new(f.holds, f.finer_holds).words());
             println!("  up to {:.2} mm from the smooth part", f.off);
+            p.measured.iter().for_each(|m| println!("  {}", m.said));
             match &p.apart {
                 None => println!("the design with the part and its places as one solid -> {o}"),
                 Some(why) => println!("the design with the part as a solid beside its places -> {o}; they could not be joined: {why}"),
             }
+            crate::lightest::tell_supports(&p.measured);
         }
         if let Some(o) = &out {
             std::fs::write(o, construct_mesh::write_stl_binary(&smooth.map_or_else(|| q.new_part(&r.outcome), |s| s.mesh), "Construct joined places")).map_err(|e| e.to_string())?;

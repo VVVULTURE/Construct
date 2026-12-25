@@ -259,6 +259,10 @@ impl Default for JoinRoom {
 pub struct JoinStudy {
     pub name: String,
     pub places: Vec<JoinPlace>,
+    /// For a print: places that are bodies are printed along with the new part, which then has to hold them up. Else they are
+    /// parts that exist already.
+    #[serde(skip_serializing_if = "no")]
+    pub places_too: bool,
     pub cases: Vec<JoinLoads>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub clear: Vec<JoinClear>,

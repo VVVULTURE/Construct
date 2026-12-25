@@ -26,7 +26,7 @@ mod swing;
 mod whole;
 
 pub use making::{Build, Making, Milling};
-pub use measure::{Measured, hanging, measure, measure_cells, other_ways_up};
+pub use measure::{Measured, hanging, measure, measure_cells, other_ways_up, places_hang, with_places};
 pub use milling::{all_round, round, unreached};
 pub use printing::unheld;
 pub use smooth::{Smooth, Thicker, smooth, smooth_mesh, stress_of};

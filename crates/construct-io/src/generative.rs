@@ -289,7 +289,7 @@ fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), 
     }
     let own = places.iter().enumerate().find_map(|(i, _)| if let JoinSpot::Body(b) = &s.places[i].spot { Some(*b) } else { None });
     let material = crate::fea_material(doc, own.unwrap_or(BodyId(construct_model::FeatureId(0), 0)), if s.material.is_empty() && own.is_none() { "Steel" } else { &s.material })?;
-    Ok((Join { places, cases, clear, room, material, cell, member }, wished))
+    Ok((Join { places, cases, clear, room, material, cell, member, along: s.places_too && matches!(s.wishes.made, Made::Printed { .. }) }, wished))
 }
 
 /// Something that stands for all a study is worked out from, the same in every run and version of the
@@ -299,7 +299,7 @@ pub fn stamp(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<String, Str
     // FNV-1a, 64 bit
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     // what came later is left out where it is not used: the stamps in older files stay what they are
-    let all = format!("{j:?}{:?}{:?}", w.light, w.moves).replace(", heat: None", "").replace(", weighs: None", "");
+    let all = format!("{j:?}{:?}{:?}", w.light, w.moves).replace(", heat: None", "").replace(", weighs: None", "").replace(", along: false", "");
     let made = format!("{:?}", w.light.making);
     let all = old_words(&w.light.making).map_or(all.clone(), |old| all.replace(&made, &old));
     for b in all.bytes() {
@@ -526,7 +526,15 @@ pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Joi
         };
         let steps = solid_steps(scene, doc, s, j, form.cage.clone(), if keep { Places::Kept } else { Places::Joined });
         match faults(&steps) {
-            Ok(()) => return Ok(SolidPart { steps, measured: construct_generative::measure(j, q, l, found, &form.mesh), form, apart: None }),
+            Ok(()) => {
+                let mut measured = construct_generative::measure(j, q, l, found, &form.mesh);
+                // what is offered is one solid with its places: that is what will be printed
+                if !keep && let Some(one) = construct_generative::with_places(j, q, l, found, true) {
+                    measured.retain(|m| !m.said.contains("as one with its places"));
+                    measured.push(one);
+                }
+                return Ok(SolidPart { steps, measured, form, apart: None });
+            }
             Err(e) => why = e,
         }
         if apart.is_none() {

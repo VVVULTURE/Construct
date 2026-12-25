@@ -157,8 +157,9 @@ impl<'a> Shaper<'a> {
         }
         let mut mesh = without_crumbs(&mesh, (0.5 / FINE as f64 * self.l.member).powi(3), self.o);
         if let Some(b) = self.l.making.print {
-            // the part's own faces stay where they are
-            ridges(&mut mesh, &Leans::new(b, self.o, &|p| self.skins.at(p, 0.3 * g.step).is_some()), cell, g.step);
+            // the part's own faces stay where they are, and so does the underside of what stays and hangs: it is no arch
+            let stays = |p: DVec3| self.stays[0].is_finite() && between(&self.stays, g, p).0 < 0.3 * cell;
+            ridges(&mut mesh, &Leans::new(b, self.o, &|p| self.skins.at(p, 0.3 * g.step).is_some() || stays(p)), cell, g.step);
         }
         Ok(mesh)
     }
@@ -289,7 +290,7 @@ fn pieces(m: &TriMesh) -> (Vec<u32>, std::collections::BTreeMap<u32, f64>) {
 
 /// A part without places is a join of nothing, in a room that is the part.
 fn alone(p: &Problem, l: &Light, o: &Outcome) -> (Join, Joined) {
-    let j = Join { places: vec![], cases: vec![], clear: vec![], room: Room::Body(p.part.clone()), material: p.material, cell: o.cell, member: l.member };
+    let j = Join { places: vec![], cases: vec![], clear: vec![], room: Room::Body(p.part.clone()), material: p.material, cell: o.cell, member: l.member, along: false };
     let q = Joined { problem: p.clone(), origin: o.origin, dims: o.dims, places: vec![], clear: vec![false; o.solid.len()], bodies: vec![], notes: vec![] };
     (j, q)
 }
