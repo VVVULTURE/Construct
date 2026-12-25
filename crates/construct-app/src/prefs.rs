@@ -63,7 +63,8 @@ impl App {
                 });
                 ui.end_row();
                 ui.label("Recovery copy of unsaved work");
-                ui.add(egui::DragValue::new(&mut c.recovery_minutes).range(1..=60).prefix("every ").suffix(" min"));
+                let r = ui.add(egui::DragValue::new(&mut c.recovery_minutes).range(1..=60).prefix("every ").suffix(" min"));
+                marks.push(("pref-recovery".into(), r.rect));
                 ui.end_row();
             });
             ui.separator();

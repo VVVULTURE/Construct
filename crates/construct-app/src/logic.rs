@@ -1684,3 +1684,52 @@ fn a_bar_is_wrapped_round_a_post_by_clicks() {
     r.shown();
     assert!((volume(&r) - before).abs() < 1e-9);
 }
+
+/// What the preferences change is changed in the window: the way the wheel zooms, the unit a new design has, and how
+/// long unsaved work waits for its copy.
+#[test]
+fn preferences_do_what_they_say() {
+    let mut r = Run::new();
+    r.add("20");
+    r.shown();
+    let zoomed = |r: &mut Run| {
+        (0..3).for_each(|_| r.frame(vec![]));
+        let was = r.a.cam.distance;
+        let at = r.a.viewport_rect.center();
+        r.frame(vec![egui::Event::PointerMoved(at)]);
+        r.frame(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE }]);
+        (0..20).for_each(|_| r.frame(vec![]));
+        r.a.cam.distance / was
+    };
+    let click = |r: &mut Run, name: &str| {
+        (0..3).for_each(|_| r.frame(vec![]));
+        r.click(name);
+        r.frame(vec![]);
+    };
+    let one = zoomed(&mut r);
+    r.a.prefs = true;
+    // (a window that opens for the first time takes no click in its first moments)
+    (0..12).for_each(|_| r.frame(vec![]));
+    click(&mut r, "pref-reverse");
+    click(&mut r, "pref-in");
+    // typed over what stands there
+    click(&mut r, "pref-recovery");
+    r.key(egui::Key::A, egui::Modifiers::COMMAND);
+    r.frame(vec![egui::Event::Text("25".into())]);
+    r.key(egui::Key::Enter, egui::Modifiers::NONE);
+    r.a.prefs = false;
+    assert_eq!(r.a.ui_cfg.recovery_minutes, 25);
+    let other = zoomed(&mut r);
+    assert!((one < 1.0) != (other < 1.0) && (one * other - 1.0).abs() < 1e-6, "{one} and {other}");
+    // 24 minutes are not enough for a copy, 26 are
+    let waited = |r: &mut Run, minutes: u64| {
+        r.a.last_autosave = Instant::now().checked_sub(std::time::Duration::from_secs(60 * minutes)).unwrap();
+        r.a.copied = None;
+        r.frame(vec![]);
+        r.a.copied.is_some()
+    };
+    assert_eq!((waited(&mut r, 24), waited(&mut r, 26)), (false, true));
+    r.a.recovery.forget();
+    assert_eq!(r.a.doc.units, construct_params::LengthUnit::Millimetre);
+    assert_eq!(r.a.ui_cfg.new_design().units, construct_params::LengthUnit::Inch);
+}
