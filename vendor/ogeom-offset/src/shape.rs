@@ -646,6 +646,7 @@ fn keeps_its_distance(
         kept.extend(rounded.history.trace(&face).iter().map(Shape::node));
     }
     let mut places: Vec<Point> = Vec::new();
+    let mut middles: Vec<Point> = Vec::new();
     for face in explore_unique(model, &rounded.shape, ShapeType::Face)? {
         let flat = match model.node(&face).map(ogeom_topo::TShape::data) {
             Some(NodeData::Face(data)) => {
@@ -659,15 +660,18 @@ fn keeps_its_distance(
         let mesh = ogeom_mesh::triangulate_face(model, &face, ogeom_mesh::Deflection::default(), tol)?;
         if flat {
             let every = mesh.triangles.len().div_ceil(PLACES).max(1);
-            places.extend(mesh.triangles.iter().step_by(every).map(|t| {
+            middles.extend(mesh.triangles.iter().step_by(every).map(|t| {
                 let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
                 a + ((b - a) + (c - a)) / 3.0
             }));
         }
+        if kept.contains(&face.node()) {
+            continue;
+        }
         let every = mesh.positions.len().div_ceil(PLACES).max(1);
         places.extend(mesh.positions.iter().step_by(every));
     }
-    if places.is_empty() {
+    if places.is_empty() && middles.is_empty() {
         return Ok(());
     }
     let from = ogeom_algo::PointDistance::of(model, solid, tol)?;
@@ -675,6 +679,12 @@ fn keeps_its_distance(
     let mut worst = 0.0_f64;
     for one in off {
         worst = worst.max((one?.0 - reach).abs());
+    }
+    // A flat face may end at a corner that stays sharp, farther off than the
+    // offset: only what is nearer has no place there.
+    let off = ogeom_core::parallel::map_ordered(&middles, |_, p| from.nearest(*p, tol));
+    for one in off {
+        worst = worst.max(reach - one?.0);
     }
     if worst > ROUND_SLACK + reach * ROUND_SLACK {
         ogeom_bail!(
@@ -2886,21 +2896,6 @@ fn rebuilt_in(
                                 (moved.reversed(), lo + hi - ta, lo + hi - tb)
                             }
                         };
-                        // Construct: an edge runs on the same side of its two
-                        // faces wherever they move. One that comes out the
-                        // other way round has been used up: its ends have
-                        // passed each other, and the outline of its faces
-                        // would run back over itself there.
-                        if runs_back(
-                            model,
-                            &prepared,
-                            (sides[0], sides[1]),
-                            (&curve, range),
-                            (&moved, (ta, tb)),
-                            tol,
-                        )? {
-                            ogeom_bail!(Construction, "the offset collapses an edge");
-                        }
                         let built =
                             make_edge_between(model, moved, (ta, tb), &v_from, &v_to, tol)?.shape;
                         let own = solved_miss.max(slop);
@@ -3812,53 +3807,6 @@ const NEAR_TANGENT_SHARE: f64 = 1e-3;
 /// How far `at` stands off a moved support. An analytic support's distance
 /// is its own; a projection is clamped to the surface's parameter window
 /// and measures the window's edge where the point lies past it.
-/// Construct: whether an edge between two moved faces runs the other way round
-/// than it did, told by the side of the faces it runs on: its heading against
-/// the cross product of their normals. Where the faces are near tangent that
-/// says nothing, and the answer is no.
-fn runs_back(
-    model: &Model,
-    prepared: &[Prepared],
-    sides: (usize, usize),
-    was: (&Curve, (f64, f64)),
-    now: (&Curve, (f64, f64)),
-    tol: Tolerances,
-) -> OgeomResult<bool> {
-    use ogeom_geom::Surface as _;
-    let heading = |(curve, range): (&Curve, (f64, f64)), old: bool| -> OgeomResult<Option<f64>> {
-        let t = f64::midpoint(range.0, range.1);
-        let (at, along) = (curve.point_at(t, tol)?, curve.d1_at(t, tol)?);
-        let mut n = [Vector::new(0.0, 0.0, 0.0); 2];
-        for (n, fi) in n.iter_mut().zip([sides.0, sides.1]) {
-            let prep = &prepared[fi];
-            let before = match model.node(&prep.shape).map(ogeom_topo::TShape::data) {
-                Some(NodeData::Face(data)) => model.geometry().surface(data.surface),
-                _ => None,
-            };
-            let Some(surface) = (if old { before } else { Some(&prep.surface) }) else {
-                return Ok(None);
-            };
-            let on = ogeom_algo::project_on_surface(surface, at, 32, tol)?;
-            if on.distance > 1e-3 {
-                return Ok(None);
-            }
-            let (du, dv) = surface.d1_at(on.parameters.0, on.parameters.1, tol)?;
-            let up = du.cross(dv);
-            if up.magnitude() <= tol.confusion() {
-                return Ok(None);
-            }
-            *n = up / up.magnitude();
-        }
-        let across = n[0].cross(n[1]);
-        let size = across.magnitude() * along.magnitude();
-        Ok((across.magnitude() > 0.05 && size > 0.0).then(|| along.dot(across) / size))
-    };
-    Ok(match (heading(was, true)?, heading(now, false)?) {
-        (Some(a), Some(b)) => a * b < -0.25,
-        _ => false,
-    })
-}
-
 fn support_distance(
     prepared: &[Prepared],
     fi: usize,

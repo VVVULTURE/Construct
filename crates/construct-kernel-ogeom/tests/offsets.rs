@@ -771,3 +771,149 @@ fn a_fit_stops_where_the_noise_begins() {
     // it was 202660
     assert!(read < 40000, "{read} places read");
 }
+
+/// A plate with a block that stands out over its edge, offset inward and rounded: where three edges meet, a corner stays
+/// sharp and is farther off than the offset. That is no fault, and it was refused for it; nearer than the offset nothing is.
+#[test]
+fn a_corner_that_stays_sharp_is_no_fault() {
+    let size = DVec3::new(30.0, 25.0, 6.0);
+    for up in [0.0, 2.0] {
+        for d in [0.2, 0.8] {
+            let mut k = OgeomSession::new();
+            let b = k.primitive(&Primitive::Box { dx: size.x, dy: size.y, dz: size.z }, &Frame3::WORLD).unwrap().body;
+            let (lo, hi) = (DVec3::new(-3.0, 8.0, up), DVec3::new(5.0, 15.0, up + 9.0));
+            let c = k.primitive(&Primitive::Box { dx: 8.0, dy: 7.0, dz: 9.0 }, &Frame3 { origin: lo, ..Frame3::WORLD }).unwrap().body;
+            let b = k.boolean(b, c, BoolOp::Union).unwrap().body;
+            let was = k.mass(b).unwrap();
+            let o = k.offset_body(b, -d, true).unwrap_or_else(|e| panic!("{up} {d}: {e}")).body;
+            assert!(k.check(o).unwrap().is_empty(), "{up} {d}");
+            // what goes is the skin times the offset, but for the edges
+            let now = k.mass(o).unwrap().volume;
+            assert!((was.volume - now - was.area * d).abs() < 450.0 * d * d, "{up} {d}: {now}");
+            let m = k.tessellate(o, Quality { chord: 0.01, angle: 0.15 }).unwrap();
+            for t in m.indices.chunks_exact(3) {
+                let p = t.iter().map(|i| DVec3::from(m.positions[*i as usize].map(f64::from))).sum::<DVec3>() / 3.0;
+                // a ball of that size round it lies in the body
+                for n in 0..200 {
+                    let (z, a) = (1.0 - (f64::from(n) + 0.5) / 100.0, f64::from(n) * 2.399963);
+                    let q = p + DVec3::new((1.0 - z * z).sqrt() * a.cos(), (1.0 - z * z).sqrt() * a.sin(), z) * (d - 0.02);
+                    assert!(in_box(q, DVec3::ZERO, size) || in_box(q, lo, hi), "{up} {d}: {p} is nearer than the offset");
+                }
+            }
+        }
+    }
+}
+
+fn in_box(q: DVec3, lo: DVec3, hi: DVec3) -> bool {
+    q.cmpge(lo).all() && q.cmple(hi).all()
+}
+
+/// Shells on bodies with rounded edges, with a small bump and without: one edge, two, the four upright ones, and those
+/// with the ones round the top. The hollow is the body a wall smaller, its rounds as much smaller or sharp, and knows
+/// nothing of the bump. All that is made has that volume; most of it is made.
+#[test]
+fn shells_of_rounded_bodies_have_their_walls() {
+    let size = DVec3::new(30.0, 24.0, 12.0);
+    // so many upright edges rounded, and those round the top too
+    let holds = |s: DVec3, n: usize, top: bool, r: f64| {
+        let area = |x: f64| (s.x - 2.0 * x) * (s.y - 2.0 * x) - n as f64 * (1.0 - PI / 4.0) * (r - x).powi(2);
+        if !top {
+            return area(0.0) * s.z;
+        }
+        // the rounded part at the top, in slices as thick as a turn of the round lets them be
+        let steps = 4000;
+        let slice = |i: usize| { let a = (i as f64 + 0.5) / steps as f64 * PI / 2.0; area(r - r * a.cos()) * r * a.cos() * PI / 2.0 / steps as f64 };
+        area(0.0) * (s.z - r) + (0..steps).map(slice).sum::<f64>()
+    };
+    let (mut made, mut not) = (0, vec![]);
+    for (n, top) in [(1, false), (2, false), (4, false), (4, true)] {
+        for r in [0.5, 1.0, 1.9, 3.0] {
+            for t in [0.4, 0.8, 1.0, 1.2, 1.9, 2.5] {
+                for open in [false, true] {
+                    for ball in [0.0, 1.0, 1.5, 2.2] {
+                        let mut k = OgeomSession::new();
+                        let b = k.primitive(&Primitive::Box { dx: size.x, dy: size.y, dz: size.z }, &Frame3::WORLD).unwrap().body;
+                        let corner = [[0.0, 0.0], [30.0, 0.0], [30.0, 24.0], [0.0, 24.0]];
+                        let edges: Vec<EdgeH> = k.edges(b).unwrap().into_iter().filter(|e| {
+                            let i = k.edge_info(*e).unwrap();
+                            if (i.mid.z - size.z / 2.0).abs() < 1e-6 { corner[..n].iter().any(|c| (i.mid.x - c[0]).hypot(i.mid.y - c[1]) < 1e-6) } else { top && i.mid.z > 11.0 }
+                        }).collect();
+                        assert_eq!(edges.len(), n + if top { 4 } else { 0 });
+                        let mut b = k.fillet(b, &edges, r).unwrap().body;
+                        assert!((k.mass(b).unwrap().volume - holds(size, n, top, r)).abs() < 1e-3);
+                        if ball > 0.0 {
+                            let c = k.primitive(&Primitive::Sphere { r: ball }, &Frame3 { origin: DVec3::new(15.0, 12.0, 12.0), ..Frame3::WORLD }).unwrap().body;
+                            b = k.boolean(b, c, BoolOp::Union).unwrap().body;
+                        }
+                        let down: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| open && k.face_info(*f).unwrap().normal.z < -0.9).collect();
+                        let told = format!("{n} {top} round {r} wall {t} open {open} ball {ball}");
+                        let was = k.mass(b).unwrap().volume;
+                        match k.shell(b, &down, t) {
+                            Err(e) => not.push(format!("{told}: {e}")),
+                            Ok(o) => {
+                                let hollow = holds(size - DVec3::new(2.0, 2.0, if open { 1.0 } else { 2.0 }) * t, n, top, (r - t).max(0.0));
+                                // a ball larger than two walls has a hollow of its own: the part of the smaller ball above the wall
+                                let (small, up) = (ball - t, t);
+                                let own = if small > up { PI * (small + up).powi(2) * (2.0 * small - up) / 3.0 } else { 0.0 };
+                                let now = k.mass(o.body).unwrap().volume;
+                                assert!((was - now - hollow - own).abs() < 2e-3, "{told}: {now} for {}", was - hollow - own);
+                                assert!(k.check(o.body).unwrap().is_empty(), "{told}");
+                                let filled = ball > t && small <= up;
+                                assert_eq!(o.warnings.len(), usize::from(filled), "{told}: {:?}", o.warnings);
+                                assert!(!filled || o.warnings[0].contains(&format!("the ball of {ball} mm radius at (")), "{:?}", o.warnings);
+                                made += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{made} made, {} not: {:#?}", not.len(), not);
+    assert!(made > 600, "{made} made, not: {not:#?}");
+}
+
+/// A cone that stands a little in a plate and out over its edge leaves a curved edge as short as it stands in. A wall
+/// thicker than that turns the edge round, and the shell is right all the same: it was refused for it. The hollow is
+/// nowhere nearer to the outside than the wall is thick, and the deeper the cone stands in, the less wall there is.
+#[test]
+fn a_turned_edge_alone_is_no_fault() {
+    let size = DVec3::new(30.0, 17.9, 8.2);
+    for t in [0.4, 0.9] {
+        for y in [2.4, 3.5] {
+            let mut before = f64::MAX;
+            for deep in [0.1, 0.2, 0.5, 2.0] {
+                let mut k = OgeomSession::new();
+                let foot = DVec3::new(15.0, y, size.z - deep);
+                let b = k.primitive(&Primitive::Box { dx: size.x, dy: size.y, dz: size.z }, &Frame3::WORLD).unwrap().body;
+                let c = k.primitive(&Primitive::Cone { r1: 4.0, r2: 2.4, h: 11.4 }, &Frame3 { origin: foot, ..Frame3::WORLD }).unwrap().body;
+                let b = k.boolean(b, c, BoolOp::Union).unwrap().body;
+                let o = k.shell(b, &[], t).unwrap_or_else(|e| panic!("{t} {y} {deep}: {e}")).body;
+                assert!(k.check(o).unwrap().is_empty(), "{t} {y} {deep}");
+                let now = k.mass(o).unwrap().volume;
+                assert!(now < before && now > before.min(1e9) * 0.97 - 1.0 || before == f64::MAX, "{t} {y} {deep}: {now} after {before}");
+                before = now;
+                let inside = |q: DVec3| {
+                    let v = q - foot;
+                    in_box(q, DVec3::ZERO, size) || (v.z >= 0.0 && v.z <= 11.4 && v.truncate().length() <= 4.0 - 1.6 * v.z / 11.4)
+                };
+                let m = k.tessellate(o, Quality { chord: 0.005, angle: 0.1 }).unwrap();
+                let mut inner = 0;
+                for tri in m.indices.chunks_exact(3) {
+                    let p = tri.iter().map(|i| DVec3::from(m.positions[*i as usize].map(f64::from))).sum::<DVec3>() / 3.0;
+                    let ball = |r: f64| (0..200).map(move |n| {
+                        let (z, a) = (1.0 - (f64::from(n) + 0.5) / 100.0, f64::from(n) * 2.399963);
+                        p + DVec3::new((1.0 - z * z).sqrt() * a.cos(), (1.0 - z * z).sqrt() * a.sin(), z) * r
+                    });
+                    // (the skin outside, which was there before)
+                    if ball(0.05).any(|q| !inside(q)) {
+                        continue;
+                    }
+                    inner += 1;
+                    assert!(ball(t - 0.02).all(inside), "{t} {y} {deep}: {p} is nearer than the wall is thick");
+                }
+                assert!(inner > 20, "{inner}");
+            }
+        }
+    }
+}

@@ -333,8 +333,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed, important: Lightest for a 3D print could say "it holds" of a shape whose held or loaded faces were partly missing, because they hang in the air: the loads were put on what was left. Such a shape does not hold now, and it says how much is missing. Prints made with Lightest from version 0.1.0.202 on have to be looked at for missing faces.
 * Delete Face, and rounds beside free-form faces, no longer go on for minutes where a curve cannot be fitted any closer.
 * Draft on bodies with round or free-form faces is many times as fast: single steps on small bodies could take over a minute.
+* Fixed, important: Shell on bodies with rounded edges could leave out parts of the wall (0.1.0.241, 0.1.0.243 and 0.1.0.244), with the warning "the hollow does not reach into a small bump". Look again at shells made with these versions that have this warning. It names the bump now, and comes only where there is one.
+* Fixed: rounded offsets and shells that those versions refused although they are right.
 * Shell refuses, with words, when a wall would cover all of an opening; and it fills a small bump the hollow cannot reach into, with a warning.
-* Fillet and Chamfer say so when a line is only the seam of a round face and no edge. Among real edges it is left out, with a warning. (0.1.0.241 and 0.1.0.242 refuse the whole round then, also in designs made before: open those with a newer version.)
+* Fillet and Chamfer say so when a line is only the seam of a round face and no edge. Among real edges it is left out, with a warning. (0.1.0.241 and 0.1.0.243 refuse the whole round then, also in designs made before: open those with a newer version.)
 * Fixed: a second Shell exactly half as thick as the first gave a hollow of no thickness and sizes far too large; Offset Body could turn a short curved edge round, or leave flat pieces beyond a rounded edge. All three are refused now.
 * Shell and Offset Body work on rods, and on plates with through holes, that were joined from pieces or with their mirror image; they were mostly refused.
 * Shell works where pegs are thinner than the wall, and outwards where blind holes are narrower than it.

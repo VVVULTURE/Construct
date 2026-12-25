@@ -107,9 +107,6 @@ without it alone: a peg, a blind hole, a rod that lies in a face. They were refu
 `make_thick_solid_past`: a shell inward as if small bumps were not there, for bumps the wall nearly fills (Construct's kernel
 says which, and warns). The test is `a_bump_a_little_larger_than_the_shell_is_filled`.
 
-A curved edge that comes out of a move the other way round is refused (`runs_back`), as a straight one is that has no
-length left: the outline of its faces ran back over itself. The test is `a_curved_edge_that_is_used_up_is_noticed`.
-
 `keeps_its_distance` looks at the middles of flat faces too: pieces left over beyond a rounded edge have their corners at
 the right distance. The test is `no_flat_pieces_are_left_beyond_a_rounded_edge`. All in
 `construct-kernel-ogeom/tests/offsets.rs`.
@@ -118,3 +115,6 @@ A draft asks one exact boundary of the solid on which side of its faces the mate
 `src/draft.rs`). It meshed the whole solid for every point it asked about, as fine as a ten-thousandth of the face, which
 took minutes on a small solid with rounds. The test is `a_draft_on_a_rounded_body_takes_no_time` in
 `construct-kernel-ogeom/tests/offsets.rs`.
+
+Of the flat faces only what is nearer than the offset counts there: a corner that stays sharp is farther off, and right
+offsets were refused for it. The test is `a_corner_that_stays_sharp_is_no_fault`.

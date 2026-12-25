@@ -1391,7 +1391,8 @@ impl OgeomSession {
 
     /// The balls and rods that stand out of a flat face of the body by more than walls inward are thick, but not by so much
     /// that what is left of them inside still meets the moved face.
-    fn low_bumps(&mut self, body: BodyH, thick: f64) -> KResult<Vec<Shape>> {
+    /// Each with what it is.
+    fn low_bumps(&mut self, body: BodyH, thick: f64) -> KResult<Vec<(Shape, String)>> {
         let mut low = vec![];
         if thick < 0.0 {
             return Ok(low);
@@ -1408,10 +1409,13 @@ impl OgeomSession {
             let beside = edges.iter().filter(|(_, fs)| fs.contains(f)).flat_map(|(_, fs)| fs).filter(|g| *g != f);
             let far = beside.filter_map(|g| infos.iter().find(|i| i.0 == *g)).any(|(_, g)| {
                 let along = i.kind == SurfaceKind::Sphere || g.normal.dot(a).abs() < 1e-9;
-                g.kind == SurfaceKind::Plane && along && ((c - g.point).dot(g.normal) + thick).abs() >= r - thick
+                // (a round along an edge of the face has its middle as far below it as it is large)
+                g.kind == SurfaceKind::Plane && along && (c - g.point).dot(g.normal) + thick >= r - thick
             });
             if far {
-                low.push(self.shape(*f)?.clone());
+                let what = if i.kind == SurfaceKind::Sphere { "ball" } else { "rod" };
+                let at = |v: f64| (v * 1e3).round() / 1e3 + 0.0;
+                low.push((self.shape(*f)?.clone(), format!("the {what} of {} mm radius at ({}, {}, {})", at(r), at(i.point.x), at(i.point.y), at(i.point.z))));
             }
         }
         Ok(low)
@@ -1536,6 +1540,30 @@ impl OgeomSession {
             }
         }
         Ok(false)
+    }
+
+    /// A moved body as it is, or refused where the outline of a flat face runs back over itself: a short curved edge that
+    /// the move used up comes out the other way round, and nothing else says so. The face is not drawn as large then as
+    /// its outline says. (Where such an edge goes with its whole strip the outline is sound.)
+    fn unfolded(&mut self, out: OpOut) -> KResult<OpOut> {
+        const NEAR: f64 = 1e-3;
+        for f in self.faces(out.body)? {
+            let edges = self.face_edges(f)?.into_iter().filter_map(|e| self.edge_info(e).ok()).collect::<Vec<_>>();
+            if edges.iter().all(|e| matches!(e.kind, CurveKind::Line | CurveKind::Circle)) {
+                continue;
+            }
+            let i = self.face_info(f)?;
+            if i.kind != SurfaceKind::Plane || i.about {
+                continue;
+            }
+            let m = ogeom::mesh::triangulate(&self.model, self.shape(f)?, Deflection { chord: NEAR, angular: 0.05, ..Deflection::default() }, T).map_err(err)?;
+            let drawn: f64 = m.triangles.iter().map(|t| { let [a, b, c] = t.map(|n| g(m.positions[n as usize])); (b - a).cross(c - a).length() / 2.0 }).sum();
+            // what the chords leave out
+            if (i.area - drawn).abs() > 2.0 * NEAR * edges.iter().map(|e| e.length).sum::<f64>() {
+                return Err(KernelError::Failed("the outline of a face runs through each other".into()));
+            }
+        }
+        Ok(out)
     }
 
     /// Whether a body has a face of no width, or a flat one that is not drawn as large as it is.
@@ -2573,16 +2601,17 @@ impl KernelSession for OgeomSession {
         let (s, fs, es) = self.body_faces_edges(body)?;
         let removed: Vec<Shape> = open.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
         let (built, low) = match self.or_in_one_piece(&s, &removed, |m, s, removed| ogeom::offset::make_thick_solid(m, s, removed, thickness, T)) {
-            Ok(built) => (built, false),
+            Ok(built) => (built, vec![]),
             Err(e) => {
-                let bumps = self.low_bumps(body, thickness)?;
+                let (bumps, which): (Vec<Shape>, Vec<String>) = self.low_bumps(body, thickness)?.into_iter().unzip();
                 let past = if bumps.is_empty() { None } else { ogeom_offset::make_thick_solid_past(&mut self.model, &s, &removed, thickness, &bumps, T).ok() };
-                (past.ok_or(e)?, true)
+                (past.ok_or(e)?, which)
             }
         };
-        let mut out = self.finish(built, &fs, &es)?;
-        if low {
-            out.warnings.push("the hollow does not reach into a small bump; the wall is thicker there".into());
+        let out = self.finish(built, &fs, &es)?;
+        let mut out = self.unfolded(out)?;
+        for bump in low {
+            out.warnings.push(format!("the hollow does not reach into a small bump, {bump}: the wall is thicker there"));
         }
         for f in self.openings(body, open)? {
             if self.covered(body, &f, out.body, thickness)? {
@@ -3046,7 +3075,8 @@ impl KernelSession for OgeomSession {
         if let Some(out) = self.with_rounds(body, faces, &lean)? {
             return Ok(out);
         }
-        let mut out = self.lean(body, faces, neutral, pull, angle)?;
+        let out = self.lean(body, faces, neutral, pull, angle)?;
+        let mut out = self.unfolded(out)?;
         if self.rounds_beside(body, faces)? {
             out.warnings.push("rounded edges beside the drafted faces stayed where they were: draft first and round the edges after it".into());
         }
@@ -4294,7 +4324,8 @@ impl KernelSession for OgeomSession {
         let join = if rounded { ogeom::offset::Join::Arc } else { ogeom::offset::Join::Intersection };
         let built = self.or_in_one_piece(&s, &[], |m, s, _| ogeom::offset::offset_shape_with(m, s, distance, join, T))?;
         let out = self.finish(built, &fs, &es)?;
-        if rounded { self.without_used_up(out) } else { Ok(out) }
+        let out = if rounded { self.without_used_up(out)? } else { out };
+        self.unfolded(out)
     }
 
     fn text_solid(&mut self, plane: &Frame3, text: &str, height: f64, stroke: f64, depth: f64) -> KResult<OpOut> {
@@ -4966,6 +4997,24 @@ mod tests {
                 })
                 .collect(),
             holes: vec![],
+        }
+    }
+
+    /// The rounded edges of a body are no bumps on it: taken for that, a shell was made as if they were not there, and
+    /// parts of its wall were missing.
+    #[test]
+    fn rounded_edges_are_no_bumps() {
+        let mut k = OgeomSession::new();
+        let b = k.primitive(&Primitive::Box { dx: 30.0, dy: 20.0, dz: 10.0 }, &Frame3::WORLD).unwrap().body;
+        let edges = k.edges(b).unwrap();
+        let round = k.fillet(b, &edges, 1.9).unwrap().body;
+        for thick in [0.1, 0.4, 0.9, 1.2, 1.8] {
+            assert!(k.low_bumps(round, thick).unwrap().is_empty(), "{thick}");
+        }
+        for (up, low) in [(0.0, true), (0.5, true), (-0.9, false)] {
+            let ball = k.primitive(&Primitive::Sphere { r: 1.9 }, &Frame3::WORLD.translated(DVec3::new(15.0, 10.0, 10.0 + up))).unwrap().body;
+            let b = k.boolean(round, ball, BoolOp::Union).unwrap().body;
+            assert_eq!(k.low_bumps(b, 1.2).unwrap().len(), usize::from(low), "{up}");
         }
     }
 
