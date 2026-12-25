@@ -8,8 +8,10 @@ const KERNEL: &str = "the kernel could not perform the operation: ";
 const SORTS: [&str; 10] = ["construction failed: ", "not done: ", "domain error: ", "out of range: ", "dimension mismatch: ", "null object: ", "dangling reference: ", "numeric failure: ", "invariant violated: ", "not implemented: "];
 
 /// What it says of corners, and what helps there.
-const HELP: [(&str, &str); 2] = [
+const HELP: [(&str, &str); 4] = [
     ("a corner's faces are too nearly parallel", "at one corner two faces run nearly along each other, and where it goes cannot be told. Do this before the step that made that corner, or leave out the face beside it"),
+    ("a face beside the edges is used up exactly", "a wall beside the edge is exactly as high as the size, and nothing is left of it. Take a size a little smaller"),
+    ("a step lower than the offset", "a step on the body is lower than the offset, and the round beside it has no room. Take sharp corners, or a smaller offset"),
     ("the moved faces no longer meet at a corner", "it pulls the faces apart at a corner they share. Take a smaller size or angle, or pick the faces around that corner too"),
 ];
 

@@ -399,3 +399,35 @@ fn a_turned_ball_is_as_large_after_a_round_elsewhere() {
         }
     }
 }
+
+/// A round exactly as large as the wall under it is high, on some edges of a rim. Beside a rounded upright a
+/// wall of no height was left, and the body could not be drawn. It is refused, or drawn and right.
+#[test]
+fn a_round_as_large_as_its_wall_is_high() {
+    let mut said = std::collections::BTreeMap::<String, usize>::new();
+    for size in [0.8, 0.79] {
+        for uprights in 1..=4 {
+            for picked in 0..5 {
+                let mut k = OgeomSession::new();
+                let block = k.primitive(&Primitive::Box { dx: 30.0, dy: 30.0, dz: 10.0 }, &Frame3::WORLD).unwrap().body;
+                let boss = k.primitive(&Primitive::Box { dx: 9.0, dy: 8.0, dz: 5.8 }, &Frame3 { origin: DVec3::new(8.0, 9.0, 5.0), ..Frame3::WORLD }).unwrap().body;
+                let mut b = k.boolean(block, boss, BoolOp::Union).unwrap().body;
+                let on: Vec<EdgeH> = k.edges(b).unwrap().into_iter().filter(|e| k.edge_info(*e).is_ok_and(|i| (i.length - 0.8).abs() < 1e-6 && i.mid.z > 10.0)).take(uprights).collect();
+                b = k.fillet(b, &on, 1.8).unwrap().body;
+                let rim: Vec<EdgeH> = k.edges(b).unwrap().into_iter().filter(|e| k.edge_info(*e).is_ok_and(|i| i.kind == CurveKind::Line && i.start.z.min(i.end.z) > 10.7)).collect();
+                let rim = if picked == 4 { rim } else { vec![rim[picked]] };
+                let made = k.fillet(b, &rim, size).and_then(|o| {
+                    let m = k.tessellate(o.body, Quality { chord: 0.001, angle: 0.05 }).expect("what is made can be drawn");
+                    let p = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+                    let mesh: f64 = m.indices.chunks_exact(3).map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum();
+                    let v = k.mass(o.body)?.volume;
+                    assert!((v - mesh).abs() < 0.05 && k.check(o.body)?.is_empty(), "{size} {uprights} {picked}: {v} {mesh}");
+                    Ok(())
+                });
+                assert!(made.is_ok() || size == 0.8, "{uprights} {picked}: {made:?}");
+                *said.entry(format!("{size} {}", made.err().map_or("made".into(), |e| e.to_string()))).or_default() += 1;
+            }
+        }
+    }
+    println!("{said:#?}");
+}

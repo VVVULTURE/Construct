@@ -370,6 +370,23 @@ pub fn stray_hole(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<O
         }
         best
     };
+    // Each ring is laid out from wherever its first edge is stored, which may
+    // be several periods from the others: all are brought beside the first.
+    let middle = |ring: &[Point2]| {
+        let (lo, hi) = bounds(&ring.iter().map(|p| (0.0, *p)).collect::<Vec<_>>());
+        lo + (hi - lo) * 0.5
+    };
+    let home = middle(&rings[0]);
+    for ring in &mut rings[1..] {
+        let gap = home - middle(ring);
+        let by = Vector2::new(
+            periods[0].map_or(0.0, |p| (gap.x / p).round() * p),
+            periods[1].map_or(0.0, |p| (gap.y / p).round() * p),
+        );
+        for p in ring {
+            *p += by;
+        }
+    }
     let areas: Vec<f64> = rings.iter().map(|r| area(r)).collect();
     let Some(outer) = (0..wires).max_by(|a, b| areas[*a].total_cmp(&areas[*b])) else {
         return Ok(None);

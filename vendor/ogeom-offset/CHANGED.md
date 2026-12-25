@@ -76,3 +76,14 @@ and the check found nothing: a wall drafted beside a cone gave 3996.97 for 3557.
 A hole that moves off the face it is in is refused (`src/shape.rs`, through `stray_hole`). A ball sticking out of a block's
 side and top left a chip in the hollow, or cut it twice. The test is `a_hole_does_not_leave_its_wall` in
 `construct-kernel-ogeom/tests/offsets.rs`.
+
+What fills a hole narrower than walls that grow outwards is wall (`shell_past_rounds` in `src/shape.rs`): a plate lost the
+content of its hole. The test is `walls_outward_fill_a_narrow_hole` in `construct-kernel-ogeom/tests/offsets.rs`.
+
+The rounds of a rounded offset have to stand its distance from the solid all over (`keeps_its_distance`), or it is refused:
+beside a step lower than the offset they cut into the wall behind it. The test is
+`a_rounded_offset_beside_a_low_step_is_right_or_refused` in the same file.
+
+A straight edge beside a cylinder or a cone is looked for anew where a move bends it (`bowed`), and the ends on a section are
+found to the rounding (`nearer`): a wall drafted beside a round groove kept straight edges. The test is
+`a_leaned_wall_meets_a_groove_along_its_true_edge` in `construct-kernel-ogeom/tests/moving.rs`.

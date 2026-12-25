@@ -408,3 +408,42 @@ fn a_leaned_wall_takes_the_ends_of_curved_edges_along() {
     }
     assert!(made >= 4, "{made}");
 }
+
+/// A wall with an upright round groove in it, leaned: the groove's edges are arcs of ellipses then, not straight
+/// lines beside the faces. Leaning the wall first and cutting the groove after is the same body.
+#[test]
+fn a_leaned_wall_meets_a_groove_along_its_true_edge() {
+    let mut made = 0;
+    for (x, y, r) in [(20.0, 10.0, 3.0), (18.0, 10.0, 4.0), (21.5, 10.0, 3.0), (19.0, 1.0, 4.0)] {
+        for lean in [-0.12, -0.04, 0.04, 0.12] {
+            let mut right = 0.0;
+            for cut_first in [false, true] {
+                let mut k = OgeomSession::new();
+                let mut b = k.primitive(&Primitive::Box { dx: 20.0, dy: 20.0, dz: 10.0 }, &Frame3::WORLD).unwrap().body;
+                let groove = k.primitive(&Primitive::Cylinder { r, h: 14.0 }, &Frame3 { origin: DVec3::new(x, y, -2.0), ..Frame3::WORLD }).unwrap().body;
+                if cut_first {
+                    b = k.boolean(b, groove, BoolOp::Subtract).unwrap().body;
+                }
+                let wall: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.x > 0.999)).collect();
+                b = match k.draft(b, &wall, &Frame3::WORLD, DVec3::Z, lean) {
+                    Ok(o) => o.body,
+                    Err(e) => {
+                        println!("{x} {lean}: {e}");
+                        assert!(cut_first);
+                        continue;
+                    }
+                };
+                if !cut_first {
+                    b = k.boolean(b, groove, BoolOp::Subtract).unwrap().body;
+                    right = k.mass(b).unwrap().volume;
+                    continue;
+                }
+                let v = k.mass(b).unwrap().volume;
+                println!("{x} {lean}: {v} for {right}");
+                assert!((v - right).abs() < 1e-7 * v && k.check(b).unwrap().is_empty(), "{x} {lean}: {v} for {right}");
+                made += 1;
+            }
+        }
+    }
+    assert!(made >= 12, "{made}");
+}

@@ -288,3 +288,30 @@ fn a_body_in_two_pieces_can_be_moved_after_every_step() {
         }
     }
 }
+
+/// A ball-shaped dent open at two sides of a block, turned and mirrored every way: always as sound as before.
+/// The check took the opening for one outside its face where the outline is stored turns away from it.
+#[test]
+fn a_dent_open_at_two_sides_stays_sound_wherever_it_goes() {
+    for (turn, r) in [(0.0, 5.9), (0.4, 5.9), (0.8, 5.9), (2.0, 5.9), (3.5, 5.9), (0.4, 5.6)] {
+        let mut k = OgeomSession::new();
+        let c = DVec3::new(2.4, 17.0, 5.4);
+        let block = k.primitive(&Primitive::Box { dx: 28.9, dy: 26.2, dz: 12.5 }, &Frame3::WORLD).unwrap().body;
+        let ball = k.primitive(&Primitive::Sphere { r }, &Frame3 { origin: c, ..Frame3::WORLD }).unwrap().body;
+        let ball = k.transform(ball, &(DMat4::from_translation(c) * DMat4::from_rotation_z(turn) * DMat4::from_translation(-c))).unwrap().body;
+        let b = k.boolean(block, ball, BoolOp::Subtract).unwrap().body;
+        assert!(k.check(b).unwrap().is_empty(), "{turn}");
+        let wall = k.faces(b).unwrap().into_iter().find(|f| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.y < -0.9)).unwrap();
+        let leaned = k.draft(b, &[wall], &Frame3::WORLD, DVec3::Z, 0.1).unwrap().body;
+        for body in [b, leaned] {
+            for n in [DVec3::X, DVec3::Y, DVec3::Z, DVec3::new(0.5, 0.8, -0.3).normalize()] {
+                let flip = DMat4::from_mat3(glam::DMat3::from_cols(DVec3::X - 2.0 * n.x * n, DVec3::Y - 2.0 * n.y * n, DVec3::Z - 2.0 * n.z * n));
+                let once = k.transform(body, &flip).unwrap().body;
+                let twice = k.transform(once, &(DMat4::from_rotation_x(0.7) * flip)).unwrap().body;
+                for m in [once, twice] {
+                    assert!(k.check(m).unwrap().is_empty(), "{turn} {r} {n}: {:?}", k.check(m).unwrap());
+                }
+            }
+        }
+    }
+}

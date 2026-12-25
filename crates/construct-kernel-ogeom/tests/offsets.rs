@@ -243,3 +243,77 @@ fn a_hole_does_not_leave_its_wall() {
     println!("made {made}, not {no:#?}");
     assert!(made >= 9);
 }
+
+/// A hole narrower than the walls that grow into it is filled, and what fills it is wall. A plate lost the
+/// whole content of its hole, with nothing said. Exact against the formula, closed holes and open ones.
+#[test]
+fn walls_outward_fill_a_narrow_hole() {
+    let (x, y, z) = (28.2, 28.7, 12.3);
+    for r in [1.9, 2.5] {
+        for t in [1.0, 1.85, 2.2, 3.0] {
+            for square in [false, true] {
+                for open in [false, true] {
+                    let mut k = OgeomSession::new();
+                    let block = k.primitive(&Primitive::Box { dx: x, dy: y, dz: z }, &Frame3::WORLD).unwrap().body;
+                    let hole = if square { k.primitive(&Primitive::Box { dx: 2.0 * r, dy: 2.0 * r, dz: 20.0 }, &Frame3 { origin: DVec3::new(21.2 - r, 9.2 - r, -4.0), ..Frame3::WORLD }) } else { k.primitive(&Primitive::Cylinder { r, h: 20.0 }, &Frame3 { origin: DVec3::new(21.2, 9.2, -4.0), ..Frame3::WORLD }) };
+                    let hole = hole.unwrap().body;
+                    let b = k.boolean(block, hole, BoolOp::Subtract).unwrap().body;
+                    let area = |r: f64| if r <= 0.0 { 0.0 } else if square { 4.0 * r * r } else { PI * r * r };
+                    let top: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| open && k.face_info(*f).is_ok_and(|i| i.normal.z > 0.9)).collect();
+                    assert_eq!(top.len(), usize::from(open));
+                    let high = z + if open { t } else { 2.0 * t };
+                    let right = ((x + 2.0 * t) * (y + 2.0 * t) - area(r - t)) * high - (x * y - area(r)) * z;
+                    match k.shell(b, &top, -t) {
+                        Ok(o) => {
+                            let v = k.mass(o.body).unwrap().volume;
+                            assert!((v - right).abs() < 1e-6 * right, "r {r} t {t} square {square} open {open}: {v} for {right}");
+                            assert!(k.check(o.body).unwrap().is_empty());
+                        }
+                        Err(e) => {
+                            println!("r {r} t {t} square {square} open {open}: {e}");
+                            assert!(open);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The rounded offset of a body with a step lower than the offset: the round of the step's edge has no room
+/// beside it, and cut into the wall behind. It is refused, or it is the two offsets joined.
+#[test]
+fn a_rounded_offset_beside_a_low_step_is_right_or_refused() {
+    let (mut made, mut no) = (0, 0);
+    for (prim, at) in [
+        (Primitive::Cylinder { r: 5.4, h: 7.5 }, DVec3::new(16.6, 12.5, 2.7)),
+        (Primitive::Cylinder { r: 5.4, h: 7.5 }, DVec3::new(19.0, 12.5, 2.7)),
+        (Primitive::Cone { r1: 5.4, r2: 1.1, h: 7.5 }, DVec3::new(18.0, 12.5, 2.7)),
+        (Primitive::Sphere { r: 5.4 }, DVec3::new(16.6, 12.5, 6.7)),
+    ] {
+        for d in [0.05, 0.5, 2.2] {
+            for rounded in [false, true] {
+                let mut k = OgeomSession::new();
+                let block = k.primitive(&Primitive::Box { dx: 21.9, dy: 27.2, dz: 12.6 }, &Frame3::WORLD).unwrap().body;
+                let c = k.primitive(&prim, &Frame3 { origin: at, ..Frame3::WORLD }).unwrap().body;
+                let b = k.boolean(block, c, BoolOp::Union).unwrap().body;
+                let (one, two) = (k.offset_body(block, d, rounded).unwrap().body, k.offset_body(c, d, rounded).unwrap().body);
+                let right = k.boolean(one, two, BoolOp::Union).unwrap().body;
+                let right = k.mass(right).unwrap().volume;
+                match k.offset_body(b, d, rounded) {
+                    Ok(o) => {
+                        let v = k.mass(o.body).unwrap().volume;
+                        assert!((v - right).abs() < 1e-3, "{prim:?} {d} {rounded}: {v} for {right}");
+                        made += 1;
+                    }
+                    Err(e) => {
+                        assert!(rounded, "{e}");
+                        no += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{made} made, {no} not");
+    assert!(made >= 16 && no > 0);
+}

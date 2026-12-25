@@ -46,6 +46,10 @@ use ogeom_topo::{
 
 use ogeom_core::FastMap;
 
+/// Construct: how far a round of a rounded offset may stand from where the
+/// offset is, in all and as a share of the offset: a fitted one is not exact.
+const ROUND_SLACK: f64 = 1e-3;
+
 /// Whether `surface` is outside the five analytic families, its parallel
 /// a fit.
 fn is_free_form(surface: &SurfaceGeometry) -> bool {
@@ -422,8 +426,20 @@ fn shell_past_rounds(
     let shell = make_thick_solid_with(model, &sharp.shape, &openings, thickness, join, tol)?;
     // Construct: walls outward (a negative thickness) go round the outside of
     // the rounds in inner corners, which fill a part of the sharp solid's.
+    // And what fills a hole they close is wall as well: the sharp solid has it
+    // and the solid has not, and the shell of the sharp one does not know it.
     let mut result = if thickness < 0.0 {
-        ogeom_bool::cut(model, &shell.shape, solid, tol)?
+        let round = ogeom_bool::cut(model, &shell.shape, solid, tol)?;
+        let fill = ogeom_bool::cut(model, &sharp.shape, solid, tol)?;
+        if explore(model, &fill.shape, Filter::OfType(ShapeType::Solid))?.is_empty() {
+            round
+        } else {
+            let whole = ogeom_bool::fuse(model, &round.shape, &fill.shape, tol)?;
+            Built::new(
+                whole.shape,
+                round.history.joined(fill.history).then(&whole.history),
+            )
+        }
     } else {
         ogeom_bool::common(model, solid, &shell.shape, tol)?
     };
@@ -481,11 +497,57 @@ pub fn offset_shape_with(
     let rounded = ogeom_fillet::BlendRequest::new()
         .round(edges, offset.abs())
         .build(model, &moved.shape, tol)?;
+    keeps_its_distance(model, solid, &moved.shape, &rounded, offset.abs(), tol)?;
     Ok(Built::new(
         rounded.shape,
         moved.history.then(&rounded.history),
     ))
 }
+
+/// Construct: refuses the rounds of a rounded offset that do not stand
+/// `reach` from `solid` all over. Beside a step lower than the offset the ball
+/// that rounds the moved step's edge also stands on the wall behind it, and
+/// the round cut into that wall, which the offset leaves flat.
+fn keeps_its_distance(
+    model: &Model,
+    solid: &Shape,
+    moved: &Shape,
+    rounded: &Built,
+    reach: f64,
+    tol: Tolerances,
+) -> OgeomResult<()> {
+    const PLACES: usize = 48;
+    let mut kept: ogeom_core::FastSet<TShapeId> = ogeom_core::FastSet::default();
+    for face in explore_unique(model, moved, ShapeType::Face)? {
+        kept.extend(rounded.history.trace(&face).iter().map(Shape::node));
+    }
+    let mut places: Vec<Point> = Vec::new();
+    for face in explore_unique(model, &rounded.shape, ShapeType::Face)? {
+        if kept.contains(&face.node()) {
+            continue;
+        }
+        let mesh = ogeom_mesh::triangulate_face(model, &face, ogeom_mesh::Deflection::default(), tol)?;
+        let every = mesh.positions.len().div_ceil(PLACES).max(1);
+        places.extend(mesh.positions.iter().step_by(every));
+    }
+    if places.is_empty() {
+        return Ok(());
+    }
+    let from = ogeom_algo::PointDistance::of(model, solid, tol)?;
+    let off = ogeom_core::parallel::map_ordered(&places, |_, p| from.nearest(*p, tol));
+    let mut worst = 0.0_f64;
+    for one in off {
+        worst = worst.max((one?.0 - reach).abs());
+    }
+    if worst > ROUND_SLACK + reach * ROUND_SLACK {
+        ogeom_bail!(
+            Construction,
+            "a step lower than the offset does not leave room for the round beside it"
+        );
+    }
+    Ok(())
+}
+
 /// The circle `first` and `second`, moved, meet along in place of
 /// `circle` (over `range` of it): their own analytic intersection's circle
 /// nearest it, or the circle they stay tangent along. `None` where they
@@ -2119,11 +2181,14 @@ fn rebuilt_in(
         // lies on both moved supports: a free-form wall moved off a plane
         // meets the moved plane along a curve where the wall's normal turns
         // along the old edge.
-        let bowed = continued
-            && matches!(curve, Curve::Line(_))
-            && sides
-                .iter()
-                .any(|&fi| matches!(prepared[fi].surface, SurfaceGeometry::BSpline(_)))
+        // Construct: and so it is beside a cylinder or a cone in any pass: a
+        // wall leaned meets them along an ellipse, not along a line.
+        let bowed = matches!(curve, Curve::Line(_))
+            && sides.iter().any(|&fi| match prepared[fi].surface {
+                SurfaceGeometry::BSpline(_) => continued,
+                SurfaceGeometry::Plane(_) => false,
+                _ => true,
+            })
             && {
                 let ends = edge_vertices(model, &forward)?.and_then(|(sv, ev)| {
                     Some((
@@ -2472,8 +2537,13 @@ fn rebuilt_in(
                         ) else {
                             ogeom_bail!(Construction, "an edge end has no re-solved vertex");
                         };
-                        let ta = ogeom_algo::project_on_curve(&moved, p_from, 64, tol)?.parameter;
-                        let tb = ogeom_algo::project_on_curve(&moved, p_to, 64, tol)?.parameter;
+                        // (Construct: to the rounding, as on a long ellipse a
+                        // hair in the parameter is more than the confusion)
+                        let end = |p: Point| -> OgeomResult<f64> {
+                            let t = ogeom_algo::project_on_curve(&moved, p, 64, tol)?.parameter;
+                            nearer(&moved, t, p, tol)
+                        };
+                        let (ta, tb) = (end(p_from)?, end(p_to)?);
                         // A march that does not run between the re-solved ends
                         // (it stops where two nearly tangent supports' meeting
                         // crosses another branch) is solved point by point.
@@ -4106,6 +4176,25 @@ mod near_tangent_tests {
     }
 }
 
+/// Construct: the parameter of the place on `curve` nearest `goal`, walked to
+/// from `t`.
+fn nearer(curve: &Curve, mut t: f64, goal: Point, tol: Tolerances) -> OgeomResult<f64> {
+    let domain = curve.domain();
+    for _ in 0..50 {
+        let along = curve.d1_at(t, tol)?;
+        let square = along.dot(along);
+        if square <= tol.confusion() * tol.confusion() {
+            break;
+        }
+        let step = (goal - curve.point_at(t, tol)?).dot(along) / square;
+        t = (t + step).clamp(domain.0, domain.1);
+        if step.abs() * square.sqrt() <= tol.confusion() * 1e-3 {
+            break;
+        }
+    }
+    Ok(t)
+}
+
 /// Construct: the stretch of `curve` that runs from `from` to `to`, which
 /// were the ends of `range` before the corners were solved anew. `None` where
 /// the curve does not lead to them, or the way there leaves the edge's sides.
@@ -4123,21 +4212,9 @@ fn ended_at(
     if a.distance(from) <= near && b.distance(to) <= near {
         return Ok(Some(range));
     }
-    let domain = curve.domain();
     let mut ends = [range.0, range.1];
     for (t, goal) in ends.iter_mut().zip([from, to]) {
-        for _ in 0..50 {
-            let along = curve.d1_at(*t, tol)?;
-            let square = along.dot(along);
-            if square <= tol.confusion() * tol.confusion() {
-                return Ok(None);
-            }
-            let step = (goal - curve.point_at(*t, tol)?).dot(along) / square;
-            *t = (*t + step).clamp(domain.0, domain.1);
-            if step.abs() * square.sqrt() <= tol.confusion() * 1e-3 {
-                break;
-            }
-        }
+        *t = nearer(curve, *t, goal, tol)?;
         if curve.point_at(*t, tol)?.distance(goal) > near {
             return Ok(None);
         }

@@ -1331,7 +1331,9 @@ impl OgeomSession {
             return Ok(out);
         }
         match self.closed_over(&out, &gone) {
-            Err(_) if !both => Ok(out),
+            // (a wall used up to nothing cannot always be left there: nothing draws such a body)
+            Err(_) if !both && self.tessellate(out.body, Quality::default()).is_ok() => Ok(out),
+            Err(_) if !both => Err(KernelError::Failed("a face beside the edges is used up exactly".into())),
             closed => closed,
         }
     }
