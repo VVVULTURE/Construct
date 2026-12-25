@@ -204,6 +204,9 @@ pub fn closed_at_poles(
     let span = (ub - ua).abs().max((vb - va).abs());
     // Each use's chart start and end, in the direction it is walked.
     let mut ends = Vec::with_capacity(edges.len());
+    // Construct: what the uses enclose, `-∮ v du`, wherever each is stored.
+    const STEPS: u32 = 32;
+    let mut area = 0.0;
     for edge in edges {
         let Some(data) = model.node(edge).and_then(|n| n.data().as_edge()) else {
             ogeom_bail!(Dangling, "edge is not in this model");
@@ -228,6 +231,15 @@ pub fn closed_at_poles(
             (range.0, range.1)
         };
         ends.push((planar.point_at(t_start, tol)?, planar.point_at(t_end, tol)?));
+        let mut last = planar.point_at(t_start, tol)?;
+        for k in 1..=STEPS {
+            let next = planar.point_at(
+                t_start + (t_end - t_start) * f64::from(k) / f64::from(STEPS),
+                tol,
+            )?;
+            area -= f64::midpoint(last.y, next.y) * (next.x - last.x);
+            last = next;
+        }
     }
     // Construct: an angle beside a pole is known to the root of the rounding
     // only, a cosine being flat there, so an image that ends at the pole may
@@ -311,7 +323,27 @@ pub fn closed_at_poles(
     // Construct: with images whole periods off their neighbours, a run is
     // known where it is the only one: the outline laid out without the jumps
     // closes with it. The caller moves the images together.
-    if turned {
+    if turned && runs.iter().all(Option::is_none) {
+        // A seam walked to the pole and back on one column: the images meet
+        // there, and the outline without the jumps is a turn short of closing.
+        let short: f64 = ends.iter().map(|(start, end)| start.x - end.x).sum();
+        let period = ub - ua;
+        if !geometry.is_periodic_u() || (short.abs() - period).abs() > period * 1e-6 {
+            return Ok(edges.to_vec());
+        }
+        let mut at_pole = (0..edges.len()).filter_map(|i| {
+            let (from, _) = on_rows(ends[i].1, ends[i].1);
+            let to = Point2::new(from.x + short, from.y);
+            collapses(from, to).then_some((i, from, to))
+        });
+        let (Some((i, from, to)), None) = (at_pole.next(), at_pole.next()) else {
+            return Ok(edges.to_vec());
+        };
+        let Some((_, arriving)) = edge_vertices(model, &edges[i])? else {
+            return Ok(edges.to_vec());
+        };
+        runs[i] = Some((arriving, from, to));
+    } else if turned {
         let mut open = runs.iter_mut().flatten();
         let (Some((_, from, to)), None) = (open.next(), open.next()) else {
             return Ok(edges.to_vec());
@@ -326,6 +358,29 @@ pub fn closed_at_poles(
             return Ok(edges.to_vec());
         }
         *to = across;
+    }
+    // Construct: an outline through both poles is in two parts, each stored on
+    // a turn of its own, and the runs between them are as long as the two are
+    // apart. One turn more in both adds the whole chart to what is enclosed,
+    // so one number of turns only leaves it between nothing and all of it. The
+    // caller moves the images together.
+    if geometry.is_periodic_u() && !geometry.is_periodic_v() && !turned {
+        let (period, whole) = (ub - ua, (ub - ua) * (vb - va));
+        let mut both: Vec<_> = runs.iter_mut().flatten().collect();
+        if let [(_, from, to), (_, back, home)] = both.as_mut_slice()
+            && (from.y - to.y).abs() <= near
+            && (back.y - home.y).abs() <= near
+            && (from.y - back.y).abs() > near
+        {
+            let all = area - from.y * (to.x - from.x) - back.y * (home.x - back.x);
+            // a turn on in the first and back in the second
+            let step = -(from.y - back.y) * period;
+            let turns = -((all / step.abs()).ceil() - 1.0) * step.signum();
+            if turns != 0.0 && (all < -whole * 1e-9 || all > whole * (1.0 + 1e-9)) {
+                to.x += turns * period;
+                home.x -= turns * period;
+            }
+        }
     }
     let mut out = Vec::with_capacity(edges.len() + 2);
     for (edge, run) in edges.iter().zip(runs) {

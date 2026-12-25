@@ -331,6 +331,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed, important: the check of laser and water jet programs looked at the two ends of each cut only, not at the way between them.
 * Fixed, important: cutting a part out of a sheet with Walls, without clearing first, went round the clamps too and milled them free.
 * Fixed, important: Lightest for a 3D print could say "it holds" of a shape whose held or loaded faces were partly missing, because they hang in the air: the loads were put on what was left. Such a shape does not hold now, and it says how much is missing. Prints made with Lightest from version 0.1.0.202 on have to be looked at for missing faces.
+* Fixed: rounding an edge elsewhere on a body with a ball through a plate, or with a dent and mirrored, could spoil the ball's face: a wrong picture, or a size that is a little off.
 * Fixed: Shell on a body with a small ball-shaped bump, no larger than the wall is thick, lost the bump.
 * Fixed: Shell on a body joined from pieces, with a strip of a wall narrower than the shell, added the hollow to the body in place of taking it out.
 * Fixed: Shell outwards with an open side made of several faces left the rim too high by the wall's thickness.

@@ -72,3 +72,80 @@ fn a_ball_keeps_its_pole_when_an_edge_elsewhere_is_rounded() {
         }
     }
 }
+
+/// A primitive at a place, turned about the upright there.
+fn turned(k: &mut OgeomSession, what: Primitive, at: DVec3, turn: f64) -> BodyH {
+    let b = k.primitive(&what, &Frame3 { origin: at, ..Frame3::WORLD }).unwrap().body;
+    k.transform(b, &(DMat4::from_translation(at) * DMat4::from_rotation_z(turn) * DMat4::from_translation(-at))).unwrap().body
+}
+
+/// The area of the faces on balls of this radius.
+fn balls(k: &mut OgeomSession, b: BodyH, r: f64) -> f64 {
+    k.faces(b).unwrap().into_iter().filter_map(|f| k.face_info(f).ok()).filter(|i| i.kind == SurfaceKind::Sphere && i.axis.is_none_or(|c| (c.2 - r).abs() < 1e-9)).map(|i| i.area).sum()
+}
+
+/// The volume a fine mesh encloses.
+fn drawn(k: &mut OgeomSession, b: BodyH) -> f64 {
+    let m = k.tessellate(b, Quality { chord: 0.01, angle: 0.1 }).unwrap();
+    let p = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+    m.indices.chunks(3).map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum()
+}
+
+/// The edge whose middle is nearest.
+fn nearest(k: &OgeomSession, b: BodyH, p: DVec3) -> EdgeH {
+    let off = |e: &EdgeH| k.edge_info(*e).map_or(f64::MAX, |i| (i.mid - p).length());
+    k.edges(b).unwrap().into_iter().min_by(|x, y| off(x).total_cmp(&off(y))).unwrap()
+}
+
+/// A ball through a plate keeps both poles on the outside, and its outline comes in two parts. One was stored turns from
+/// the other after a round elsewhere, and the ball was laid twice: 1335 mm2 of a ball that has 564.
+#[test]
+fn a_ball_through_a_plate_is_laid_once() {
+    let mut k = OgeomSession::new();
+    let mut b = k.primitive(&Primitive::Box { dx: 33.9, dy: 29.8, dz: 6.5 }, &Frame3::WORLD).unwrap().body;
+    for (what, at, turn) in [
+        (Primitive::Sphere { r: 6.7 }, DVec3::new(3.9, 18.1, 3.3), 0.0),
+        (Primitive::Box { dx: 12.0, dy: 5.7, dz: 10.6 }, DVec3::new(11.2, 17.6, -1.7), 0.8),
+        (Primitive::Cylinder { r: 1.9, h: 14.4 }, DVec3::new(12.1, 15.2, 6.0), 0.4),
+    ] {
+        let c = turned(&mut k, what, at, turn);
+        b = k.boolean(b, c, BoolOp::Union).unwrap().body;
+    }
+    let e = nearest(&k, b, DVec3::new(0.0, 23.547579, 3.237698));
+    b = k.fillet(b, &[e], 1.1).unwrap().body;
+    let was = balls(&mut k, b, 6.7);
+    let e = nearest(&k, b, DVec3::new(24.88115, 29.8, 6.5));
+    let o = k.fillet(b, &[e], 0.7).unwrap().body;
+    let now = balls(&mut k, o, 6.7);
+    assert!(was > 100.0 && (now - was).abs() < 1e-6 * was, "{now} for {was}");
+    let (v, m) = (k.mass(o).unwrap(), drawn(&mut k, o));
+    assert!(!v.about && (v.volume - m).abs() < 3.0, "{} drawn {m}", v.volume);
+}
+
+/// A dent of a mirrored body whose seam runs up to the pole: a round elsewhere kept the seam on one side of the dent only,
+/// and the edge at the pole went. The dent lost 12 mm2 of 138, and the body was 23 mm3 too large.
+#[test]
+fn a_dent_keeps_its_edge_at_the_pole() {
+    let mut k = OgeomSession::new();
+    let mut b = k.primitive(&Primitive::Box { dx: 35.7, dy: 29.3, dz: 13.5 }, &Frame3::WORLD).unwrap().body;
+    for (what, at, turn, op) in [
+        (Primitive::Box { dx: 14.4, dy: 13.4, dz: 12.8 }, DVec3::new(21.6, 17.9, 5.9), 0.0, BoolOp::Subtract),
+        (Primitive::Sphere { r: 4.7 }, DVec3::new(10.5, 22.4, 1.2), 0.4, BoolOp::Subtract),
+        (Primitive::Sphere { r: 5.0 }, DVec3::new(17.1, 22.6, 4.4), 0.8, BoolOp::Union),
+    ] {
+        let c = turned(&mut k, what, at, turn);
+        b = k.boolean(b, c, op).unwrap().body;
+    }
+    let (n, c) = (DVec3::new(-0.0262957071220608, 0.50217391410859, 0.864366759990115), DVec3::new(19.6, 23.5, 6.9));
+    let flip = DMat4::from_mat3(glam::DMat3::from_cols(DVec3::X - 2.0 * n.x * n, DVec3::Y - 2.0 * n.y * n, DVec3::Z - 2.0 * n.z * n));
+    b = k.transform(b, &(DMat4::from_translation(c) * flip * DMat4::from_translation(-c))).unwrap().body;
+    let was = balls(&mut k, b, 4.7);
+    for (mid, r) in [(DVec3::new(35.657122, 18.718853, 11.10945), 1.9), (DVec3::new(0.093401, 12.866301, 10.429808), 1.8)] {
+        let e = nearest(&k, b, mid);
+        b = k.fillet(b, &[e], r).unwrap().body;
+        let now = balls(&mut k, b, 4.7);
+        assert!(was > 100.0 && (now - was).abs() < 1e-6 * was, "{r}: {now} for {was}");
+        let (v, m) = (k.mass(b).unwrap(), drawn(&mut k, b));
+        assert!(!v.about && (v.volume - m).abs() < 3.0, "{r}: {} drawn {m}", v.volume);
+    }
+}
