@@ -5,7 +5,7 @@
 //! point is then put on the surfaces near it: on one, on the edge between two, or in a corner of three.
 
 use super::join::{Cells, Join, Joined, Room};
-use super::smooth::{FINE, FINER, Grid, Leans, Smooth, Thicker, crossings, furthest, keeps, made, more_at, ridges, strengthen, struts, study};
+use super::smooth::{design_field, FINE, FINER, Grid, Leans, Smooth, Thicker, crossings, furthest, keeps, made, more_at, ridges, strengthen, struts, study};
 use super::solid::{between, faces_round, onto};
 use super::*;
 use construct_mesh::compare::Surface;
@@ -63,7 +63,8 @@ impl<'a> Shaper<'a> {
         let of = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
         let within = |e: usize| { let at = c.at(e); (0..3).all(|a| (ON..ON + o.dims[a]).contains(&at[a])).then(|| of.id(at.map(|v| v - ON))) };
         let mut known: Vec<bool> = (0..c.count()).map(|e| within(e).is_some_and(|e| o.part[e])).collect();
-        let mut field: Vec<f32> = (0..c.count()).map(|e| within(e).filter(|_| known[e]).map_or(0.0, |e| o.field[e])).collect();
+        let of_design = design_field(o);
+        let mut field: Vec<f32> = (0..c.count()).map(|e| within(e).filter(|_| known[e]).map_or(0.0, |e| of_design[e])).collect();
         let step = [1, dims[0], dims[0] * dims[1]];
         if let Some(a) = l.making.plate {
             // one outline all the way through
@@ -376,6 +377,30 @@ mod tests {
         println!("  furthest out {out:.6}, {on} corners on the skin, {about} just beneath it");
         assert!(out < 1e-3 && about * 20 < on, "{name}");
         (r, s)
+    }
+
+    /// A streak in the field that never became cells stays away, however full the part is made. (One that hangs on the part:
+    /// a loose one is a crumb.)
+    #[test]
+    fn a_faint_streak_is_no_limb() {
+        let mut p = arm(v(40.0, 8.0, 24.0), 1.0, &[]);
+        p.cases = vec![crate::Case { name: "a".into(), weight: 1.0, fixed: vec![flat(v(0.0, 0.0, 16.0), v(0.0, 8.0, 24.0))], sliding: vec![], loads: vec![construct_fea::Load::Force { patch: flat(v(40.0, 0.0, 16.0), v(40.0, 8.0, 24.0)), force: v(0.0, 0.0, -300.0) }], heat: None }];
+        let l = light(Making::default(), 3.0, 1);
+        let mut o = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap().outcome;
+        let at = |e: usize| [e % 40, e / 40 % 8, e / 320];
+        o.solid = (0..o.solid.len()).map(|e| at(e)[2] >= 16).collect();
+        o.kept_cells = (0..o.solid.len()).map(|e| at(e)[2] >= 16 && at(e)[0] == 0).collect();
+        o.field = (0..o.solid.len()).map(|e| if at(e)[2] >= 16 { 1.0 } else { 0.0 }).collect();
+        let plain = Shaper::new(&p, &l, &o).unwrap();
+        let clean = [0.0, 1.0].map(|f| plain.shape(f, &[]).unwrap());
+        (0..o.field.len()).filter(|e| { let [x, y, z] = at(*e); (18..22).contains(&x) && (2..6).contains(&y) && (4..16).contains(&z) }).for_each(|e| o.field[e] = 0.49);
+        let streaked = Shaper::new(&p, &l, &o).unwrap();
+        for (f, clean) in [0.0, 1.0].into_iter().zip(clean) {
+            let m = streaked.shape(f, &[]).unwrap();
+            let low = |m: &TriMesh| m.positions.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
+            println!("{f} fuller: down to {:.2} for {:.2}", low(&m), low(&clean));
+            assert!(low(&m) > 14.0 && low(&m) > low(&clean) - 2.0);
+        }
     }
 
     /// A held block with a hollow in it, a lump beside it that has a hollow too, and a small hollow: the block and its

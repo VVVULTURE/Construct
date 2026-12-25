@@ -976,7 +976,8 @@ fn without_ends(p: &Problem, l: &Light, m: &Model, out: &Lightest, origin: DVec3
     if solid.iter().filter(|s| **s).count() >= o.solid.iter().filter(|s| **s).count() {
         return Ok(None);
     }
-    let soft: Vec<f64> = o.field.iter().map(|v| f64::from(*v)).collect();
+    // the smooth part is made from the field: what went has to go there too, or it would come back
+    let soft: Vec<f64> = o.field.iter().enumerate().map(|(e, v)| if o.solid[e] && !solid[e] { 0.0 } else { f64::from(*v) }).collect();
     let (less, _) = look_at(p, l, m, &soft, &o.density, solid, 0.5, origin, whole, still, o.steps)?;
     let as_good = |a: f64, b: f64| a <= b * (1.0 + 1e-3);
     let good = less.checked.iter().zip(&out.checked).all(|(n, w)| as_good(w.safety, n.safety) && n.still.iter().zip(&w.still).zip(still).all(|((n, w), s)| as_good(*n, *w) || *n <= s.most) && (l.above.is_none() || as_good(w.frequency.unwrap_or(0.0), n.frequency.unwrap_or(0.0))));

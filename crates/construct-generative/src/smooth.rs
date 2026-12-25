@@ -206,6 +206,13 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
 /// The share of its inner cells a finished part may lack.
 const LOST: f64 = 0.1;
 
+/// The field the smooth surface is drawn from, without the faint streaks a search leaves where nothing came to be: made fuller,
+/// the surface would show them, as limbs that no study of the cells ever saw.
+pub(crate) fn design_field(o: &Outcome) -> Vec<f32> {
+    let beside = near(&o.solid, o.dims, 1.5, true);
+    o.field.iter().zip(&o.solid).zip(beside).map(|((v, s), b)| if *s || b { *v } else { 0.0 }).collect()
+}
+
 /// How much fuller it is made, one after the other, while it misses a limit (cells).
 pub(crate) const FULLER: [f64; 7] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.45];
 /// An edge between corners on a round surface may be this far off it (mm).
@@ -514,7 +521,7 @@ fn surface_field(j: &Join, q: &Joined, l: &Light, o: &Outcome, g: &Grid, with_pa
     // the cells of a place with a shape of its own go on with what is in front of them, two deep: as full
     // they would leave a film on its sides, as empty the new part would shrink away from it
     let mut known: Vec<bool> = own_cells(j, q, with_pads).iter().map(|p| !p).collect();
-    let mut field: Vec<f32> = o.field.iter().zip(&known).map(|(v, k)| if *k { *v } else { 0.0 }).collect();
+    let mut field: Vec<f32> = design_field(o).into_iter().zip(&known).map(|(v, k)| if *k { v } else { 0.0 }).collect();
     let c = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
     let step = [1, o.dims[0], o.dims[0] * o.dims[1]];
     for _ in 0..2 {
