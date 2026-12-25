@@ -30,7 +30,7 @@ the example and a GUI screenshot), and both ran correctly.
 * Neither imports a networking library such as ws2_32, winhttp or wininet. Construct made no
   network connections then.
 
-## Network, since 0.1.0.246 (not part of the audit above)
+## Network, since 0.1.0.251 (not part of the audit above)
 
 The app makes one kind of connection (`crates/construct-app/src/update.rs`), with `ureq` and `rustls` and the root certificates
 that come with `webpki-roots`; the command line tool makes none.

@@ -332,6 +332,16 @@ typed point), say which are held and what pushes on the others, which bodies to 
 and how thick it must be and how it will be made. A run takes minutes. Under *Compare several* it does the
 same for other materials and thicknesses, and shows the outcomes side by side. Click an outcome's picture or its dot in the chart to see it in the view. *Add the shape* puts it in the design as a mesh, *Add as a solid* as a form you can edit, joined with its places; check the final part again by a strength study.
 
+**Something is in the way?** Say so under *Stay clear of*, and the new part goes round it. **+ Bodies** takes bodies of the design, such
+as a shaft or a motor, each with a distance to keep. **+ Area** makes a box, a cylinder or a ball that is there for the study alone:
+type its middle and its size. Areas are red in the view, and nothing of the new part enters them. So to join the ends of two rods
+past a third one between them: click the two end faces as places, hold one, push on the other, and choose the third rod under
+*Stay clear of*.
+
+**How sure is the safety?** It is worked out with small cubes. Where a thin member is bent, the true stress can be twice what they
+show with two cubes across it, and half as much again with three. When that could matter, Construct says so beside the result. Take a
+finer detail, and check the finished part in the Strength tab, whose elements follow the surface.
+
 You do not know what it has to carry? Choose **I do not know: just connect them sensibly**, say how much of the room it may
 take, and *Suggest shapes* makes four: heavier and lighter, with thick and with thin members, each stiff every way. Take the
 one you like as a solid. Nobody knows how strong it is then, and no safety factor is shown: look at it in the Strength tab
@@ -459,7 +469,7 @@ has a button of its own. You can keep several, and *Forget* takes one off the li
 instead. *Fineness* says how far the triangles may stand off round faces.
 
 Construct makes no programs for milling, turning or cutting machines: export STEP or DXF for the program that does. A design from
-version 0.1.0.246 or before that has milling setups opens as ever, says that it has them, and keeps them when it is saved.
+version 0.1.0.251 or before that has milling setups opens as ever, says that it has them, and keeps them when it is saved.
 
 ## When something goes wrong
 
