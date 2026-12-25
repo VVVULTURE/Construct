@@ -984,6 +984,10 @@ pub const SAMPLED_SPANS: usize = 8192;
 /// with the cube of the samples.
 pub const SAMPLED_LOOP_SPANS: usize = 1024;
 
+/// Construct: how many rounds a sampled fit is refined for without its error
+/// falling by a tenth.
+const SAMPLED_PATIENCE: usize = 24;
+
 /// Fit a curve to the geometry `point` traces over its parameter, measured
 /// between the samples as well as at them: the curve counterpart of
 /// [`fit_surface_sampled`].
@@ -1096,6 +1100,10 @@ fn sampled<const D: usize, P>(
     };
     // The best fit so far, its error, and whether it was read densely.
     let mut best: Option<(KnotVector, Vec<[f64; D]>, f64, bool)> = None;
+    // Construct: a trace read by projection carries the noise of its feet, and
+    // a target below that noise is met nowhere: a few spans were split round
+    // after round, for minutes, with the error where it was.
+    let mut held = (f64::INFINITY, 0);
     'refine: loop {
         let mut data = ts.iter().map(|t| at(*t)).collect::<OgeomResult<Vec<_>>>()?;
         if closed {
@@ -1178,6 +1186,16 @@ fn sampled<const D: usize, P>(
             if best.as_ref().is_none_or(|b| error < b.2) {
                 best = Some((knots, control, error, read));
             }
+        }
+        match &best {
+            Some(b) if b.2 > 0.9 * held.0 => {
+                held.1 += 1;
+                if held.1 >= SAMPLED_PATIENCE {
+                    break;
+                }
+            }
+            Some(b) => held = (b.2, 0),
+            None => {}
         }
         let mut next = Vec::with_capacity(ts.len() * 2);
         for (pair, &m) in ts.windows(2).zip(&split) {

@@ -732,3 +732,27 @@ fn a_draft_on_a_rounded_body_takes_no_time() {
     assert!((now - right).abs() < 1e-6 * right, "{now} for {right}");
     assert!(took < 1.5, "{took} s");
 }
+
+/// Points read by projection are off by a little, and no curve through them is nearer to the true one than that. A fit
+/// that was to be nearer split a few spans hundreds of times over: Delete Face and Round took minutes. It stops, says that
+/// it did not get there, and by how much it is off.
+#[test]
+fn a_fit_stops_where_the_noise_begins() {
+    use ogeom::math::Point2;
+    let tol = ogeom::core::Tolerances::millimetres();
+    // off by up to 3e-8, another way at every place, and always the same there: just too much, here and there
+    let noise = |t: f64| (t.to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as f64 / (1u64 << 24) as f64 * 6e-8 - 3e-8;
+    let true_at = |t: f64| Point2::new(5.0 * t.cos(), 3.0 * t.sin());
+    let ts: Vec<f64> = (0..=16).map(|i| f64::from(i) / 8.0).collect();
+    let fit = |off: f64, near: f64| {
+        let mut read = 0;
+        let made = ogeom::geom::fit::fit_curve_2d_sampled(|t| { read += 1; let p = true_at(t); Ok(Point2::new(p.x + off * noise(t), p.y + off * noise(t * 1.7))) }, &ts, false, 3, near, tol).unwrap();
+        (read, made)
+    };
+    let (_, made) = fit(0.0, 6e-8);
+    assert!(made.met && made.error <= 6e-8);
+    let (read, made) = fit(1.0, 6e-8);
+    assert!(!made.met && made.error > 6e-8 && made.error < 2e-7, "{}", made.error);
+    // it was 202660
+    assert!(read < 40000, "{read} places read");
+}

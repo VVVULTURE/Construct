@@ -331,6 +331,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed, important: the check of laser and water jet programs looked at the two ends of each cut only, not at the way between them.
 * Fixed, important: cutting a part out of a sheet with Walls, without clearing first, went round the clamps too and milled them free.
 * Fixed, important: Lightest for a 3D print could say "it holds" of a shape whose held or loaded faces were partly missing, because they hang in the air: the loads were put on what was left. Such a shape does not hold now, and it says how much is missing. Prints made with Lightest from version 0.1.0.202 on have to be looked at for missing faces.
+* Delete Face, and rounds beside free-form faces, no longer go on for minutes where a curve cannot be fitted any closer.
 * Draft on bodies with round or free-form faces is many times as fast: single steps on small bodies could take over a minute.
 * Shell refuses, with words, when a wall would cover all of an opening; and it fills a small bump the hollow cannot reach into, with a warning.
 * Fillet and Chamfer say so when a line is only the seam of a round face and no edge.
