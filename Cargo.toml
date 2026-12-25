@@ -46,6 +46,7 @@ ogeom-geom = { path = "vendor/ogeom-geom" }
 ogeom-algo = { path = "vendor/ogeom-algo" }
 ogeom-offset = { path = "vendor/ogeom-offset" }
 ogeom-bool = { path = "vendor/ogeom-bool" }
+ogeom-heal = { path = "vendor/ogeom-heal" }
 # see vendor/egui-wgpu/CHANGED.md
 egui-wgpu = { path = "vendor/egui-wgpu" }
 

@@ -2781,8 +2781,6 @@ dependencies = [
 [[package]]
 name = "ogeom-heal"
 version = "0.24.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01f2d25287dd0c41ee45702ff65d91c335304fe76c78c432446983cf4943be8f"
 dependencies = [
  "nalgebra",
  "ogeom-algo",
