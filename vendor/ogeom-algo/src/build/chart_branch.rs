@@ -229,6 +229,21 @@ pub fn closed_at_poles(
         };
         ends.push((planar.point_at(t_start, tol)?, planar.point_at(t_end, tol)?));
     }
+    // Construct: an angle beside a pole is known to the root of the rounding
+    // only, a cosine being flat there, so an image that ends at the pole may
+    // end that far from its row. Seen from both sides of a ball that is more
+    // than the confusion distance, and the run was left out.
+    let near = 4.0 * f64::EPSILON.sqrt();
+    let on_row = |a: f64, b: f64, rows: [f64; 2]| -> (f64, f64) {
+        rows.into_iter()
+            .find(|r| (a - r).abs() <= near && (b - r).abs() <= near)
+            .map_or((a, b), |r| (r, r))
+    };
+    let on_rows = |from: Point2, to: Point2| -> (Point2, Point2) {
+        let (x0, x1) = on_row(from.x, to.x, [ua, ub]);
+        let (y0, y1) = on_row(from.y, to.y, [va, vb]);
+        (Point2::new(x0, y0), Point2::new(x1, y1))
+    };
     let collapses = |from: Point2, to: Point2| -> bool {
         let Ok(at) = geometry.point_at(from.x, from.y, tol) else {
             return false;
@@ -270,6 +285,7 @@ pub fn closed_at_poles(
         ) else {
             return Ok(edges.to_vec());
         };
+        let (from, to) = on_rows(from, to);
         if arriving.node() != leaving.node() || !collapses(from, to) {
             return Ok(edges.to_vec());
         }

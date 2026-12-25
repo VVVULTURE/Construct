@@ -965,6 +965,30 @@ fn lies_at(curve: &Curve, range: (f64, f64), at: Option<[Point; 3]>, tol: Tolera
     near(range.0, a) && near(f64::midpoint(range.0, range.1), m) && near(range.1, b)
 }
 
+/// Construct: a circle or an ellipse placed by a reflection, its axis turned
+/// round: on `x`, `y` and `-z` the frame is right-handed, and the curve runs
+/// through the same points at the same parameters. Code that makes such a
+/// curve again from its axis and its `x` got it running the other way.
+fn on_right_handed_axis(curve: Curve, tol: Tolerances) -> OgeomResult<Curve> {
+    use ogeom_math::{Circle, Ellipse, Frame, Handedness};
+    // (a curve that runs backwards along its circle still does)
+    let backwards = |curve: Curve, so: bool| if so { ogeom_geom::Reversible::reversed(&curve) } else { curve };
+    let turned = |frame: Frame| Frame::new(frame.origin(), frame.z().reversed(), frame.x(), tol);
+    Ok(match curve {
+        Curve::Circle(c) if c.circle().frame().handedness() == Handedness::Left => {
+            let circle = c.circle();
+            let made = ogeom_geom::CircleCurve::new(Circle::new(turned(circle.frame())?, circle.radius(), tol)?);
+            backwards(made.into(), c.is_reversed())
+        }
+        Curve::Ellipse(e) if e.ellipse().frame().handedness() == Handedness::Left => {
+            let ellipse = e.ellipse();
+            let made = ogeom_geom::EllipseCurve::new(Ellipse::new(turned(ellipse.frame())?, ellipse.major_radius(), ellipse.minor_radius(), tol)?);
+            backwards(made.into(), e.is_reversed())
+        }
+        other => other,
+    })
+}
+
 /// One edge converted: exact B-spline over its range, vertices carried.
 fn convert_edge(
     model: &mut Model,
@@ -1016,7 +1040,7 @@ fn convert_edge(
     } else if let Restate::With(_, restated) = restate {
         restated(&placed, range_on_placed)?.unwrap_or((placed, range_on_placed))
     } else {
-        (placed, range_on_placed)
+        (on_right_handed_axis(placed, tol)?, range_on_placed)
     };
     // Vertices are shared across every edge that meets them: cached by the
     // old node and the old vertex's own mapped point: the point every

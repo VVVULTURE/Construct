@@ -1195,9 +1195,12 @@ impl OgeomSession {
 
     /// What was refused for all edges at once, for those that hang together one after the other. The
     /// faces come from the edges and faces of `body` as if it had been one step. `once` gets the
-    /// edges of a run as they were asked for, and as they are in the body it is to work on.
-    fn in_turn(&mut self, body: BodyH, edges: &[EdgeH], refused: KernelError, once: impl Fn(&mut Self, BodyH, &[(EdgeH, EdgeH)]) -> KResult<OpOut>) -> KResult<OpOut> {
+    /// edges of a run as they were asked for, and as they are in the body it is to work on, and by how
+    /// much to stay below the size: where two rounds just meet, the engine refuses the second for some
+    /// radii and not for others, and takes it when it is a tenth of the tolerance smaller.
+    fn in_turn(&mut self, body: BodyH, edges: &[EdgeH], refused: KernelError, once: impl Fn(&mut Self, BodyH, &[(EdgeH, EdgeH)], f64) -> KResult<OpOut>) -> KResult<OpOut> {
         const MOST: usize = 32;
+        const HAIR: f64 = 1e-8;
         const NEAR: f64 = 1e-7;
         if !matches!(refused, KernelError::Failed(_)) {
             return Err(refused);
@@ -1212,10 +1215,12 @@ impl OgeomSession {
             rest.push(run);
             runs = rest;
         }
-        if runs.len() < 2 || runs.len() > MOST {
+        if runs.is_empty() || runs.len() > MOST {
             return Err(refused);
         }
         runs.sort_by_key(|r| r.iter().min().copied());
+        // (all at once is what was refused)
+        let alone = runs.len() == 1;
         let mut done: Option<OpOut> = None;
         for run in runs {
             let on = done.as_ref().map_or(body, |d| d.body);
@@ -1227,7 +1232,8 @@ impl OgeomSession {
                 let [e] = same[..] else { return Err(refused) };
                 pairs.push((edges[i], e));
             }
-            let Ok(mut next) = once(self, on, &pairs) else { return Err(refused) };
+            let exact = if alone { None } else { once(self, on, &pairs, 0.0).ok() };
+            let Some(mut next) = exact.or_else(|| once(self, on, &pairs, HAIR).ok()) else { return Err(refused) };
             if let Some(before) = &done {
                 for (_, from) in &mut next.lineage.faces {
                     for p in std::mem::take(from) {
@@ -2117,14 +2123,14 @@ impl KernelSession for OgeomSession {
 
     fn fillet(&mut self, body: BodyH, edges: &[EdgeH], radius: f64) -> KResult<OpOut> {
         match self.fillet_once(body, edges, radius) {
-            Err(refused) => self.in_turn(body, edges, refused, |k, b, run| k.fillet_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), radius)),
+            Err(refused) => self.in_turn(body, edges, refused, |k, b, run, less| k.fillet_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), radius - less)),
             made => made,
         }
     }
 
     fn chamfer(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut> {
         match self.chamfer_once(body, edges, distance) {
-            Err(refused) => self.in_turn(body, edges, refused, |k, b, run| k.chamfer_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), distance)),
+            Err(refused) => self.in_turn(body, edges, refused, |k, b, run, less| k.chamfer_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), distance - less)),
             made => made,
         }
     }
@@ -2161,8 +2167,12 @@ impl KernelSession for OgeomSession {
         let edges: Vec<EdgeH> = sets.iter().flat_map(|s| s.edges.iter().copied()).collect();
         match self.round_edges_once(body, sets, rolling) {
             // (which side of two is which goes by all edges together)
-            Err(refused) if !sets.iter().any(|s| matches!(s.how, EdgeRound::Sides { .. })) => self.in_turn(body, &edges, refused, |k, b, run| {
-                let some = |s: &RoundSet| RoundSet { edges: s.edges.iter().filter_map(|e| run.iter().find(|r| r.0 == *e).map(|r| r.1)).collect(), ..s.clone() };
+            Err(refused) if !sets.iter().any(|s| matches!(s.how, EdgeRound::Sides { .. })) => self.in_turn(body, &edges, refused, |k, b, run, less| {
+                let some = |s: &RoundSet| RoundSet {
+                    edges: s.edges.iter().filter_map(|e| run.iter().find(|r| r.0 == *e).map(|r| r.1)).collect(),
+                    how: match s.how { EdgeRound::Ball(r) => EdgeRound::Ball(r - less), EdgeRound::Chord(c) => EdgeRound::Chord(c - less), ref other => other.clone() },
+                    ..s.clone()
+                };
                 k.round_edges_once(b, &sets.iter().map(some).filter(|s| !s.edges.is_empty()).collect::<Vec<_>>(), rolling)
             }),
             made => made,

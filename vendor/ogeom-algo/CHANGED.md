@@ -69,3 +69,13 @@ the chart it had, and its curves stay. The test is `a_mirrored_body_is_the_body_
 that does not, the drawn trim is kept in the model (`Model::kept_read`) from 1024 segments on. The rounding of a
 plate's rims asks every other face for every strip, and drew each of them again: 200 holes took 176 s, now 7. The
 test is `many_holes_take_no_longer_each_than_a_few` in `construct-kernel-ogeom/tests/many_holes.rs`.
+
+`closed_at_poles` (`src/build/chart_branch.rs`) takes an image that ends within a rounding error of a pole's row as
+ending on it. The rounding engine leaves pole edges out and has them put in again here; one was left out where the seam
+ended 1.5e-8 rad beside the pole, and the volume of the whole body was then off, with nothing said. The test is
+`a_ball_keeps_its_pole_when_an_edge_elsewhere_is_rounded` in `construct-kernel-ogeom/tests/poles.rs`.
+
+A mirrored circle or ellipse is written with its axis turned round (`on_right_handed_axis` in `src/convert.rs`): the
+same points at the same parameters, on a right-handed frame. The rounding engine makes circles again from their axis,
+and refused every rim of a bore or a cone on a mirrored body. The test is `rims_are_rounded_on_a_mirrored_body` in
+`construct-kernel-ogeom/tests/rounding.rs`.

@@ -104,8 +104,7 @@ fn an_offset_is_as_far_from_the_skin_as_it_says() {
 }
 
 /// What is made of a mirrored body is the mirror image of what is made of the body: circles run the
-/// other way round there, and arcs of them came out as the rest of the circle. (Rounding the edges
-/// that open up may be refused on the image where it works on the body: the blend engine does that.)
+/// other way round there, and arcs of them came out as the rest of the circle.
 #[test]
 fn a_mirrored_body_is_offset_hollowed_and_thickened_as_it_was() {
     let at = |x: f64, y: f64, z: f64| Frame3 { origin: DVec3::new(x, y, z), ..Frame3::WORLD };
@@ -132,7 +131,8 @@ fn a_mirrored_body_is_offset_hollowed_and_thickened_as_it_was() {
                     let same = match &made {
                         [Ok(a), Ok(b)] => (a.0 - b.0).abs() < 1e-6 * a.0 && (a.1 - b.1).abs() < 1e-2 * a.1 && b.2 == a.2,
                         [Err(_), Err(_)] => true,
-                        [Ok(_), Err(_)] => how.contains("rounded"),
+                        // (the blend engine takes the whole rim of a ball there, and a part of it here)
+                        [Ok(_), Err(_)] => how.contains("rounded") && matches!(what, Primitive::Sphere { .. }),
                         _ => false,
                     };
                     if !same {

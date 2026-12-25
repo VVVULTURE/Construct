@@ -1,7 +1,7 @@
 //! Where a face comes to a pole, the nearest point is found beside it as anywhere else.
 use construct_geom::*;
 use construct_kernel_ogeom::OgeomSession;
-use glam::{DVec2, DVec3};
+use glam::{DMat4, DVec2, DVec3};
 
 /// The corners of a plate whose rims are rounded by the radius of its uprights are parts of a ball,
 /// made as surfaces of revolution with a pole on top.
@@ -45,6 +45,30 @@ fn a_rounded_corner_has_a_normal_up_to_its_pole() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A round far from a dent takes away what it does, however the body is turned: the dent's edge along
+/// its pole was lost where the seam ends a rounding error beside it, and the volume with it.
+#[test]
+fn a_ball_keeps_its_pole_when_an_edge_elsewhere_is_rounded() {
+    for (r, mirrored) in [(5.8, false), (5.8, true), (2.0, true)] {
+        let mut k = OgeomSession::new();
+        let block = k.primitive(&Primitive::Box { dx: 4.0 * r, dy: 4.0 * r, dz: 2.0 * r }, &Frame3::WORLD).unwrap().body;
+        let ball = k.primitive(&Primitive::Sphere { r }, &Frame3 { origin: DVec3::new(2.0, 2.0, 2.3) * r, ..Frame3::WORLD }).unwrap().body;
+        let dented = k.boolean(block, ball, BoolOp::Subtract).unwrap().body;
+        for i in 0..40 {
+            let f = f64::from(i);
+            let m = DMat4::from_axis_angle(DVec3::new(1.0 + f, 2.0, 3.0 - 0.3 * f).normalize(), 0.3 + 0.17 * f) * DMat4::from_scale(DVec3::new(if mirrored { -1.0 } else { 1.0 }, 1.0, 1.0));
+            let b = k.transform(dented, &m).unwrap().body;
+            let far = m.transform_point3(DVec3::new(4.0, 4.0, 1.0) * r);
+            let e = k.edges(b).unwrap().into_iter().find(|e| k.edge_info(*e).is_ok_and(|i| i.mid.distance(far) < 1e-6 * r)).unwrap();
+            let q = 0.2 * r;
+            let o = k.fillet(b, &[e], q).unwrap().body;
+            let took = k.mass(b).unwrap().volume - k.mass(o).unwrap().volume;
+            let right = (1.0 - std::f64::consts::FRAC_PI_4) * q * q * 2.0 * r;
+            assert!((took - right).abs() < 1e-6 * r * r * r, "{r} {mirrored} {i}: {took} for {right}");
         }
     }
 }

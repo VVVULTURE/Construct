@@ -6959,3 +6959,102 @@ fn a_draft_that_runs_faces_into_each_other_is_refused() {
         }
     }
 }
+
+/// Both rims of a disc rounded in one step, where the kernel does one after the other: what comes
+/// after finds each round by its name, whichever rim was clicked first, saved and opened, and with the
+/// disc made larger or higher. (Two rounds of one size that just meet are one ring, and one face.)
+#[test]
+fn what_follows_both_rounds_of_a_disc_finds_them() {
+    let mut seen = vec![];
+    for turned in [false, true] {
+        let (mut doc, mut h, mut e) = (Document::new("disc"), History::new(), engine());
+        let mut set = |doc: &mut Document, h: &mut History, name: &str, to: &str| {
+            h.apply(doc, &Command::SetParam { name: name.into(), expr: to.into(), comment: String::new() }).unwrap();
+        };
+        set(&mut doc, &mut h, "r", "10 mm");
+        set(&mut doc, &mut h, "high", "4 mm");
+        let d = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "r".into(), height: "high".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] });
+        let body = BodyId(d, 0);
+        e.recompute(&doc);
+        // (all but the seam)
+        let mut rims: Vec<String> = e.edge_names(body).into_values().filter(|n| n.contains("top") || n.contains("bottom")).collect();
+        rims.sort();
+        assert_eq!(rims.len(), 2, "{rims:?}");
+        if turned {
+            rims.reverse();
+        }
+        let edge = |n: &String| vec![EdgeRef { body, name: n.clone(), hint: None }];
+        let size = |n: &String| String::from(if n.contains("top") { "1.5" } else { "2.5" });
+        let one = |how, radius: String| FeatureKind::Fillet { edges: edge(&rims[0]), radius, radius_end: String::new(), how };
+        let how = RoundHow { sets: vec![RoundSet { edges: edge(&rims[1]), size: size(&rims[1]), kind: Default::default() }], ..Default::default() };
+        let round = add(&mut doc, &mut h, one(how, size(&rims[0])));
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let mut names: Vec<String> = s.body(body).unwrap().face_names.iter().filter(|n| n.starts_with(&format!("{round}:"))).cloned().collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+        let of = |what: &str| names.iter().find(|n| n.contains(what)).unwrap_or_else(|| panic!("{what}: {names:?}")).clone();
+        let (top, low) = (of("top"), of("bottom"));
+        // a surface off the upper round, and a groove through the lower one whose edge is bevelled
+        let sheet = add(&mut doc, &mut h, FeatureKind::OffsetSurface { faces: vec![FaceRef { body, name: top.clone(), hint: None }], distance: "1".into() });
+        let groove = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "3".into(), y: "60".into(), z: "1".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["-1.5".into(), "-30".into(), "0".into()], op: BodyOp::Cut, targets: vec![body] });
+        e.recompute(&doc);
+        let mut beside: Vec<String> = e.edge_names(body).into_values().filter(|n| n.contains(&low) && n.contains(&format!("{groove}:+z"))).collect();
+        beside.sort();
+        let bevel = add(&mut doc, &mut h, FeatureKind::Chamfer { edges: vec![EdgeRef { body, name: beside[0].clone(), hint: None }], distance: "0.2".into(), kind: Default::default(), second: String::new(), flip: false });
+        for (size, high) in [("10 mm", "4 mm"), ("14 mm", "4 mm"), ("9 mm", "4 mm"), ("9 mm", "5 mm"), ("9 mm", "4 mm")] {
+            set(&mut doc, &mut h, "r", size);
+            set(&mut doc, &mut h, "high", high);
+            let back: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+            for scene in [e.recompute(&doc), engine().recompute(&back)] {
+                assert_eq!(scene.errors(), 0, "{turned} {size}: {:?}", scene.status);
+                assert!(scene.status.values().all(|s| s.warnings.is_empty()), "{turned} {size}: {:?}", scene.status);
+                let (b, off) = (scene.body(body).unwrap(), scene.body(BodyId(sheet, 0)).unwrap());
+                assert!(b.problems.is_empty() && off.problems.is_empty());
+                // the surface stands off the upper round, not the lower
+                let low = off.mesh.positions.iter().fold(f32::MAX, |m, p| m.min(p[2]));
+                assert!((low - if high == "5 mm" { 3.5 } else { 2.5 }).abs() < 1e-3, "{turned} {size} {high}: {low}");
+                let mut faces = b.face_names.clone();
+                faces.sort();
+                assert!(faces.iter().any(|n| n.starts_with(&format!("{bevel}:"))), "{faces:?}");
+                seen.push((turned, size, volume(&scene, body), sheet_area(&scene, BodyId(sheet, 0)), faces));
+            }
+        }
+    }
+    let half = seen.len() / 2;
+    for (a, b) in seen[..half].iter().zip(&seen[half..]) {
+        // (the second of two rounds that just meet is a hundred-millionth smaller)
+        assert!((a.2 - b.2).abs() < 1e-5 && (a.3 - b.3).abs() < 1e-5 && a.4 == b.4, "{a:?}\n{b:?}");
+    }
+}
+
+/// Two rounds of one size that just meet are one ring: it has one name, whichever rim came first, and
+/// keeps it as the lower round's where the disc grows higher.
+#[test]
+fn two_rounds_in_one_ring_have_one_name() {
+    let mut seen = vec![];
+    for turned in [false, true] {
+        let (mut doc, mut h, mut e) = (Document::new("ring"), History::new(), engine());
+        h.apply(&mut doc, &Command::SetParam { name: "high".into(), expr: "4 mm".into(), comment: String::new() }).unwrap();
+        let d = add(&mut doc, &mut h, FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "10".into(), height: "high".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] });
+        let body = BodyId(d, 0);
+        e.recompute(&doc);
+        let mut rims: Vec<String> = e.edge_names(body).into_values().filter(|n| n.contains("top") || n.contains("bottom")).collect();
+        rims.sort();
+        if turned {
+            rims.reverse();
+        }
+        add(&mut doc, &mut h, FeatureKind::Fillet { edges: rims.iter().map(|n| EdgeRef { body, name: n.clone(), hint: None }).collect(), radius: "2".into(), radius_end: String::new(), how: Default::default() });
+        for (high, many) in [("4 mm", 3), ("5 mm", 5), ("4 mm", 3)] {
+            h.apply(&mut doc, &Command::SetParam { name: "high".into(), expr: high.into(), comment: String::new() }).unwrap();
+            let s = e.recompute(&doc);
+            assert_eq!(s.errors(), 0, "{:?}", s.status);
+            let mut names = s.body(body).unwrap().face_names.clone();
+            names.sort();
+            assert_eq!(names.len(), many, "{names:?}");
+            assert!(names.iter().any(|n| n.contains(":blend[") && n.contains("bottom")), "{names:?}");
+            seen.push(names);
+        }
+    }
+    assert_eq!(seen[..3], seen[3..]);
+}

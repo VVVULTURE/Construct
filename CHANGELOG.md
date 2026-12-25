@@ -315,6 +315,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `mill`, `cut`, `nest`, `turn` and `finish` refuse options they do not know.
 * Nested parts inside a hole are cut before that hole.
 * **Milling, turning and cutting, important:** make programs from earlier versions again.
+* Fixed: after rounding an edge, a turned body with a ball in it could state a wrong volume, wherever the edge was.
+* Fixed: on a mirrored body the rims of round holes and cones could not be rounded.
+* Fixed: both rims of a disc could not be rounded in one step for some radii.
 * Fixed: Offset Body and Shell on a mirrored body with round parts gave a wrong size without a word, or were refused.
 * Fixed: Delete Face on the end of a round boss or the bottom of a round hole left the wall open; it is refused now, and works with the wall picked as well.
 * Fixed: a Draft whose sides meet inside the body gave an unsound one; it is refused now.

@@ -260,37 +260,69 @@ fn a_disc_rounded_all_round_in_two_steps_can_be_seen() {
 /// faces come from the edges and faces of the disc whichever was clicked first.
 #[test]
 fn both_rims_of_a_disc_at_once() {
-    let mut k = OgeomSession::new();
-    let (r, h) = (5.0, 4.0);
-    let disc = k.primitive(&Primitive::Cylinder { r, h }, &Frame3::WORLD).unwrap().body;
-    let rims = edges(&k, disc, |e| e.circle.is_some());
-    assert_eq!(rims.len(), 2);
-    let other: Vec<EdgeH> = rims.iter().rev().copied().collect();
-    let flat: Vec<FaceH> = k.faces(disc).unwrap().into_iter().filter(|f| k.face_info(*f).unwrap().kind == SurfaceKind::Plane).collect();
-    for q in [1.5, 2.0] {
-        // what is off, and how far its middle is from the corner: of a round and of a bevel
-        for (off, mid, round) in [((1.0 - PI / 4.0) * q * q, q * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI), true), (q * q / 2.0, q / 3.0, false)] {
-            let right = PI * r * r * h - 4.0 * PI * (r - mid) * off;
-            let mut ways = vec![];
-            for e in [&rims, &other] {
-                if round {
-                    ways.push(k.fillet(disc, e, q).unwrap());
-                    ways.push(k.round_edges(disc, &[RoundSet { edges: e.clone(), how: EdgeRound::Ball(q), flip: false }], false).unwrap());
-                    // each rim a set of its own
-                    let sets: Vec<RoundSet> = e.iter().map(|e| RoundSet { edges: vec![*e], how: EdgeRound::Ball(q), flip: false }).collect();
-                    ways.push(k.round_edges(disc, &sets, false).unwrap());
-                } else {
-                    ways.push(k.chamfer(disc, e, q).unwrap());
+    // (which radii the engine refuses where both rounds just meet goes by rounding)
+    for (r, h) in [(5.0, 4.0), (9.0, 4.0), (10.0, 4.0), (14.0, 4.0), (10.0, 3.0), (7.3, 2.6), (3.1, 3.1)] {
+        let mut k = OgeomSession::new();
+        let disc = k.primitive(&Primitive::Cylinder { r, h }, &Frame3::WORLD).unwrap().body;
+        let rims = edges(&k, disc, |e| e.circle.is_some());
+        assert_eq!(rims.len(), 2);
+        let other: Vec<EdgeH> = rims.iter().rev().copied().collect();
+        let flat: Vec<FaceH> = k.faces(disc).unwrap().into_iter().filter(|f| k.face_info(*f).unwrap().kind == SurfaceKind::Plane).collect();
+        for q in [h * 0.375, h / 2.0] {
+            // what is off, and how far its middle is from the corner: of a round and of a bevel
+            for (off, mid, round) in [((1.0 - PI / 4.0) * q * q, q * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI), true), (q * q / 2.0, q / 3.0, false)] {
+                let right = PI * r * r * h - 4.0 * PI * (r - mid) * off;
+                let mut ways = vec![];
+                for e in [&rims, &other] {
+                    if round {
+                        ways.push(k.fillet(disc, e, q).unwrap());
+                        ways.push(k.round_edges(disc, &[RoundSet { edges: e.clone(), how: EdgeRound::Ball(q), flip: false }], false).unwrap());
+                        // each rim a set of its own
+                        let sets: Vec<RoundSet> = e.iter().map(|e| RoundSet { edges: vec![*e], how: EdgeRound::Ball(q), flip: false }).collect();
+                        ways.push(k.round_edges(disc, &sets, false).unwrap());
+                    } else {
+                        ways.push(k.chamfer(disc, e, q).unwrap());
+                    }
+                }
+                for o in ways {
+                    near(k.mass(o.body).unwrap().volume, right);
+                    assert!(k.check(o.body).unwrap().is_empty());
+                    assert!(!k.tessellate(o.body, Quality { chord: 0.05, angle: 0.3 }).unwrap().indices.is_empty());
+                    assert_eq!(o.lineage.faces.len(), k.faces(o.body).unwrap().len());
+                    let from = |p: Parent| o.lineage.faces.iter().filter(|(_, q)| q.contains(&p)).count();
+                    assert!(rims.iter().all(|e| from(Parent::Edge(*e)) == 1), "{:?}", o.lineage);
+                    assert!(flat.iter().all(|f| from(Parent::Face(*f)) == 1), "{:?}", o.lineage);
                 }
             }
-            for o in ways {
-                near(k.mass(o.body).unwrap().volume, right);
-                assert!(k.check(o.body).unwrap().is_empty());
-                assert!(!k.tessellate(o.body, Quality { chord: 0.05, angle: 0.3 }).unwrap().indices.is_empty());
-                assert_eq!(o.lineage.faces.len(), k.faces(o.body).unwrap().len());
-                let from = |p: Parent| o.lineage.faces.iter().filter(|(_, q)| q.contains(&p)).count();
-                assert!(rims.iter().all(|e| from(Parent::Edge(*e)) == 1), "{:?}", o.lineage);
-                assert!(flat.iter().all(|f| from(Parent::Face(*f)) == 1), "{:?}", o.lineage);
+        }
+    }
+}
+
+/// The rims of a bore and of a cone can be rounded on a mirrored body as on the body itself: none of
+/// them could, the circles there being left-handed.
+#[test]
+fn rims_are_rounded_on_a_mirrored_body() {
+    let mut k = OgeomSession::new();
+    let at = |z: f64| Frame3 { origin: DVec3::new(12.0, 8.4, z), ..Frame3::WORLD };
+    for (what, there, op) in [(Primitive::Cylinder { r: 3.0, h: 10.0 }, at(-2.0), BoolOp::Subtract), (Primitive::Cone { r1: 4.0, r2: 2.0, h: 7.0 }, at(3.0), BoolOp::Union)] {
+        let block = k.primitive(&Primitive::Box { dx: 24.0, dy: 20.0, dz: 6.2 }, &Frame3::WORLD).unwrap().body;
+        let tool = k.primitive(&what, &there).unwrap().body;
+        let b = k.boolean(block, tool, op).unwrap().body;
+        for side in [DVec3::new(-1.0, 1.0, 1.0), DVec3::new(1.0, -1.0, 1.0), DVec3::new(1.0, 1.0, -1.0)] {
+            let m = glam::DMat4::from_scale(side);
+            let image = k.transform(b, &m).unwrap().body;
+            for r in [0.3, 1.0] {
+                for z in [0.0, 6.2, 10.0] {
+                    let mut took = |body: BodyH, z: f64| {
+                        let rim = edges(&k, body, |e| e.circle.is_some_and(|c| (c.0.z - z).abs() < 1e-6));
+                        let first = *rim.first()?;
+                        let o = k.fillet(body, &[first], r).unwrap().body;
+                        assert!(k.check(o).unwrap().is_empty());
+                        Some(k.mass(body).unwrap().volume - k.mass(o).unwrap().volume)
+                    };
+                    let (a, c) = (took(b, z), took(image, z * side.z));
+                    assert!(match (a, c) { (Some(a), Some(c)) => (a - c).abs() < 1e-6, (None, None) => true, _ => false }, "{what:?} {side} {r} {z}: {a:?} {c:?}");
+                }
             }
         }
     }
