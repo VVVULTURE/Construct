@@ -182,7 +182,7 @@ pub fn offset_shape(
         ))
     } else {
         rebuilt(model, solid, &|_| offset, &|_| None, tol)
-            .and_then(|b| right_side_out(model, b, tol))
+            .and_then(|b| right_side_out(model, solid, b, tol))
     };
     match built {
         Err(refused @ ogeom_core::OgeomError::Construction(_)) => {
@@ -433,6 +433,17 @@ fn shell_past_rounds(
     Ok(Some(result))
 }
 
+/// Construct: `made`, which `Frame::new` always makes right-handed, with the
+/// hand of `was`. The circles of a mirrored body are left-handed, and run the
+/// other way round: rebuilt right-handed, an arc became the rest of its circle.
+pub(crate) fn same_hand(made: Frame, was: Frame) -> Frame {
+    if made.handedness() == was.handedness() {
+        made
+    } else {
+        made.mirrored()
+    }
+}
+
 /// [`offset_shape`] with a choice of how the moved faces meet across an
 /// edge.
 ///
@@ -565,12 +576,30 @@ fn tangent_circle(
 /// Driven inward past half the solid's thickness, opposite faces cross and
 /// the rebuild closes a body turned inside out there, which the boolean and
 /// every measure downstream would read as material.
-fn right_side_out(model: &Model, built: Built, tol: Tolerances) -> OgeomResult<Built> {
+///
+/// Construct: nor one whose faces cross where a step narrower than the offset
+/// was, which are not inside out for that. (One that was not sound before is
+/// not refused for it.)
+fn right_side_out(
+    model: &Model,
+    solid: &Shape,
+    built: Built,
+    tol: Tolerances,
+) -> OgeomResult<Built> {
     if !ogeom_algo::inside_out_faces(model, &built.shape, tol)?.is_empty() {
         ogeom_bail!(
             Construction,
             "the offset runs the solid's faces through each other and \
              collapses it"
+        );
+    }
+    if !ogeom_algo::check(model, &built.shape, tol)?.is_valid()
+        && ogeom_algo::check(model, solid, tol)?.is_valid()
+    {
+        ogeom_bail!(
+            Construction,
+            "the offset is wider than a step of the solid, where its faces \
+             run through each other"
         );
     }
     Ok(built)
@@ -873,7 +902,7 @@ pub fn make_thick_solid_with(
             }
         };
         let moved = rebuilt(model, solid, &amount_of, &|_| None, tol)
-            .and_then(|moved| right_side_out(model, moved, tol));
+            .and_then(|moved| right_side_out(model, solid, moved, tol));
         let moved = match moved {
             Err(refused @ ogeom_core::OgeomError::Construction(_)) => {
                 // A wall at least as thick as a convex round: the cavity of
@@ -951,7 +980,7 @@ pub fn make_thick_solid_with(
     // extruding its opening image through where the wall now stands.
     let displaced = if outward_walls { reach } else { -reach };
     let moved = rebuilt(model, solid, &|_| displaced, &|_| None, tol)
-        .and_then(|moved| right_side_out(model, moved, tol));
+        .and_then(|moved| right_side_out(model, solid, moved, tol));
     let moved = match moved {
         Err(refused @ ogeom_core::OgeomError::Construction(_)) if !outward_walls => {
             return match shell_past_rounds(model, solid, removed, reach, join, tol) {
@@ -1408,7 +1437,7 @@ fn rebuilt_continued(
     tol: Tolerances,
 ) -> OgeomResult<Built> {
     match rebuilt_in(model, solid, amount_of, &|_| None, None, Pass::Continued, tol)
-        .and_then(|moved| right_side_out(model, moved, tol))
+        .and_then(|moved| right_side_out(model, solid, moved, tol))
     {
         Err(ogeom_core::OgeomError::Cancelled) => Err(ogeom_core::OgeomError::Cancelled),
         Err(_) => Err(refused),
@@ -2125,12 +2154,15 @@ fn rebuilt_in(
                     ogeom_bail!(Construction, "a moved circle went missing");
                 };
                 let reframed = ogeom_math::Circle::new(
-                    Frame::new(
-                        candidate.centre(),
-                        circle.frame().z(),
-                        circle.frame().x(),
-                        tol,
-                    )?,
+                    same_hand(
+                        Frame::new(
+                            candidate.centre(),
+                            circle.frame().z(),
+                            circle.frame().x(),
+                            tol,
+                        )?,
+                        circle.frame(),
+                    ),
                     candidate.radius(),
                     tol,
                 )?;
@@ -3385,7 +3417,10 @@ fn rebuilt_lone_edge(
     );
     let radius = centre.distance(moved_points[0]);
     let reframed = ogeom_math::Circle::new(
-        Frame::new(centre, circle.frame().z(), circle.frame().x(), tol)?,
+        same_hand(
+            Frame::new(centre, circle.frame().z(), circle.frame().x(), tol)?,
+            circle.frame(),
+        ),
         radius,
         tol,
     )?;

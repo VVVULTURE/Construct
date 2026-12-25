@@ -86,7 +86,7 @@ use ogeom_intersect::{
     intersect_surfaces,
 };
 use ogeom_math::Point;
-use ogeom_topo::{Filter, Model, NodeData, Shape, ShapeType, TShapeId, explore};
+use ogeom_topo::{EdgeRepr, Filter, Model, NodeData, Shape, ShapeType, TShapeId, explore};
 
 /// Remove `faces` from `solid` and close the openings from the neighbours'
 /// own geometry.
@@ -306,6 +306,17 @@ fn remove_faces_own(
                 rebuilt.push(new);
             }
         }
+        // Construct: with its only end gone, a wall has nothing to close on,
+        // and counting edges does not say so.
+        for face in &rebuilt {
+            if runs_out(model, face, tol)? {
+                ogeom_bail!(
+                    Construction,
+                    "without these faces a wall runs on and meets nothing \
+                     that would close it"
+                );
+            }
+        }
     }
 
     let sewn = sew(model, &rebuilt, tol)?;
@@ -330,6 +341,54 @@ fn remove_faces_own(
     let mut solid_history = history.then(&sewn.history);
     solid_history.modify(solid, built.shape.clone());
     Ok(Built::new(built.shape, solid_history))
+}
+
+/// Construct: whether a face round an axis has no end one way: its rims go
+/// once round it in all, where those of a band go round and back. Asked of
+/// the walls that nothing closes by itself, a cylinder, a cone and an
+/// extrusion; `false` where an edge has no pcurve to read.
+fn runs_out(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<bool> {
+    use ogeom_geom::Curve2d as _;
+    let Some(id) = model
+        .node(face)
+        .and_then(|n| n.data().as_face())
+        .map(|d| d.surface)
+    else {
+        return Ok(false);
+    };
+    let Some(surface) = model.geometry().surface(id) else {
+        ogeom_bail!(Dangling, "a surface is not in this model");
+    };
+    if !matches!(
+        surface,
+        SurfaceGeometry::Cylinder(_) | SurfaceGeometry::Cone(_) | SurfaceGeometry::Extrusion(_)
+    ) || !surface.is_periodic_u()
+    {
+        return Ok(false);
+    }
+    let ((from, to), _) = surface.domain();
+    let mut round = 0.0;
+    for wire in model.ordered_children_of(face)? {
+        for edge in model.ordered_children_of(&wire)? {
+            let Some(EdgeRepr::PCurve { curve, range, .. } | EdgeRepr::Seam { forward: curve, range, .. }) = model
+                .node(&edge)
+                .and_then(|n| n.data().as_edge())
+                .and_then(|d| d.pcurve_for(id, edge.location()))
+            else {
+                return Ok(false);
+            };
+            let Some(image) = model.geometry().pcurve(*curve) else {
+                ogeom_bail!(Dangling, "a pcurve is not in this model");
+            };
+            let along = image.point_at(range.1, tol)?.x - image.point_at(range.0, tol)?.x;
+            round += if edge.orientation() == ogeom_topo::Orientation::Reversed {
+                -along
+            } else {
+                along
+            };
+        }
+    }
+    Ok(round.abs() > (to - from) / 2.0)
 }
 
 /// Construct: the narrow end of a cone taken away: the cone runs on to its

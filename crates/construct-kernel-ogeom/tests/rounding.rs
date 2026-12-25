@@ -255,3 +255,43 @@ fn a_disc_rounded_all_round_in_two_steps_can_be_seen() {
         }
     }
 }
+
+/// Both rims of a disc in one step, where the kernel does one after the other: the same body, and its
+/// faces come from the edges and faces of the disc whichever was clicked first.
+#[test]
+fn both_rims_of_a_disc_at_once() {
+    let mut k = OgeomSession::new();
+    let (r, h) = (5.0, 4.0);
+    let disc = k.primitive(&Primitive::Cylinder { r, h }, &Frame3::WORLD).unwrap().body;
+    let rims = edges(&k, disc, |e| e.circle.is_some());
+    assert_eq!(rims.len(), 2);
+    let other: Vec<EdgeH> = rims.iter().rev().copied().collect();
+    let flat: Vec<FaceH> = k.faces(disc).unwrap().into_iter().filter(|f| k.face_info(*f).unwrap().kind == SurfaceKind::Plane).collect();
+    for q in [1.5, 2.0] {
+        // what is off, and how far its middle is from the corner: of a round and of a bevel
+        for (off, mid, round) in [((1.0 - PI / 4.0) * q * q, q * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI), true), (q * q / 2.0, q / 3.0, false)] {
+            let right = PI * r * r * h - 4.0 * PI * (r - mid) * off;
+            let mut ways = vec![];
+            for e in [&rims, &other] {
+                if round {
+                    ways.push(k.fillet(disc, e, q).unwrap());
+                    ways.push(k.round_edges(disc, &[RoundSet { edges: e.clone(), how: EdgeRound::Ball(q), flip: false }], false).unwrap());
+                    // each rim a set of its own
+                    let sets: Vec<RoundSet> = e.iter().map(|e| RoundSet { edges: vec![*e], how: EdgeRound::Ball(q), flip: false }).collect();
+                    ways.push(k.round_edges(disc, &sets, false).unwrap());
+                } else {
+                    ways.push(k.chamfer(disc, e, q).unwrap());
+                }
+            }
+            for o in ways {
+                near(k.mass(o.body).unwrap().volume, right);
+                assert!(k.check(o.body).unwrap().is_empty());
+                assert!(!k.tessellate(o.body, Quality { chord: 0.05, angle: 0.3 }).unwrap().indices.is_empty());
+                assert_eq!(o.lineage.faces.len(), k.faces(o.body).unwrap().len());
+                let from = |p: Parent| o.lineage.faces.iter().filter(|(_, q)| q.contains(&p)).count();
+                assert!(rims.iter().all(|e| from(Parent::Edge(*e)) == 1), "{:?}", o.lineage);
+                assert!(flat.iter().all(|f| from(Parent::Face(*f)) == 1), "{:?}", o.lineage);
+            }
+        }
+    }
+}

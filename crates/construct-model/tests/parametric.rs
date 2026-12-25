@@ -6908,3 +6908,39 @@ fn an_offset_whose_faces_run_into_each_other_is_refused() {
         }
     }
 }
+
+/// Draft asks as Shell does: the sides of a hollow block tilted until one runs through the other.
+#[test]
+fn a_draft_that_runs_faces_into_each_other_is_refused() {
+    // (the block is 8 wide and 20 high: its sides meet at 11.3 degrees, those with a wall of 1 between
+    // them at 3.0)
+    for (hollow, room) in [(false, 11.0), (true, 2.9)] {
+        for angle in [2.0f64, 5.0, 10.0, 20.0, -5.0, -20.0] {
+            let (mut doc, mut h, mut e) = (Document::default(), History::new(), engine());
+            let mut add = |kind| h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+            let b = add(FeatureKind::Primitive {
+                kind: PrimitiveKind::Box { x: "8".into(), y: "12".into(), z: "20".into() },
+                plane: PlaneRef::Origin(OriginPlane::XY),
+                origin: ["0".into(), "0".into(), "0".into()],
+                op: BodyOp::NewBody,
+                targets: vec![],
+            });
+            let body = BodyId(b, 0);
+            if hollow {
+                add(FeatureKind::Shell { body, open_faces: vec![], thickness: "1".into() });
+            }
+            let whole = volume(&e.recompute(&doc), body);
+            let faces = ["+x", "-x"].map(|s| FaceRef { body, name: format!("{b}:{s}"), hint: None }).to_vec();
+            let draft = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::Draft { faces, plane: PlaneRef::Origin(OriginPlane::XY), angle: format!("{angle} deg"), flip: false }, index: None }).unwrap().feature.unwrap();
+            let scene = e.recompute(&doc);
+            let said = scene.status.get(&draft).and_then(|s| s.errors.first().cloned());
+            let now = volume(&scene, body);
+            if angle < room {
+                let right = whole - 12.0 * 20.0 * 20.0 * angle.to_radians().tan();
+                assert!(said.is_none() && (now - right).abs() < 1e-6, "{hollow} {angle}: {now} for {right}, {said:?}");
+            } else {
+                assert!(said.is_some_and(|e| e.contains("smaller angle")) && now == whole, "{hollow} {angle}: {now}");
+            }
+        }
+    }
+}

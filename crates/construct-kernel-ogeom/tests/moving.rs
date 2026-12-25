@@ -287,3 +287,31 @@ fn faces_move_as_one_piece() {
     let one = round(&mut k, b, 2.0, |e| e.mid.z > 9.0 && e.mid.y < 1.0);
     go(&mut k, one, tilt, 12000.0 - 4.0 * (1.0 - PI / 4.0) * 40.0 / 0.1f64.cos(), &|i| flat(i, DVec3::Z));
 }
+
+/// Delete Face on the end of a round boss or the bottom of a hole: the wall has nothing to close on.
+/// With the wall as well, the boss or the hole goes.
+#[test]
+fn a_boss_does_not_lose_its_end() {
+    let mut k = OgeomSession::new();
+    let at = |z: f64| Frame3 { origin: DVec3::new(14.0, 11.0, z), ..Frame3::WORLD };
+    for (op, z, end) in [(BoolOp::Union, 2.0, 12.0), (BoolOp::Subtract, 3.0, 3.0)] {
+        for tapered in [false, true] {
+            let block = k.primitive(&Primitive::Box { dx: 28.0, dy: 26.0, dz: 8.0 }, &Frame3::WORLD).unwrap().body;
+            // (the wide end of a cone: at the narrow one it runs on to its tip)
+            let what = match (tapered, op) {
+                (false, _) => Primitive::Cylinder { r: 3.0, h: 10.0 },
+                (true, BoolOp::Union) => Primitive::Cone { r1: 2.0, r2: 4.0, h: 10.0 },
+                (true, _) => Primitive::Cone { r1: 4.0, r2: 2.0, h: 10.0 },
+            };
+            let tool = k.primitive(&what, &at(z)).unwrap().body;
+            let b = k.boolean(block, tool, op).unwrap().body;
+            let infos: Vec<(FaceH, FaceInfo)> = k.faces(b).unwrap().into_iter().map(|f| (f, k.face_info(f).unwrap())).collect();
+            let cap = infos.iter().find(|i| i.1.kind == SurfaceKind::Plane && (i.1.point.z - end).abs() < 1e-9 && i.1.normal.z.abs() > 0.99).unwrap().0;
+            let wall = infos.iter().find(|i| i.1.kind != SurfaceKind::Plane).unwrap().0;
+            let o = k.remove_faces(b, &[cap]).map(|o| (k.mass(o.body).unwrap().volume, k.check(o.body).unwrap()));
+            assert!(o.is_err(), "{op:?} {tapered}: {o:?}");
+            let bare = k.remove_faces(b, &[cap, wall]).unwrap().body;
+            assert!((k.mass(bare).unwrap().volume - 28.0 * 26.0 * 8.0).abs() < 1e-6);
+        }
+    }
+}

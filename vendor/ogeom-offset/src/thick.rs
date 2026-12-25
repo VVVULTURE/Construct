@@ -2102,6 +2102,8 @@ fn retrimmed(
                 Direction::new(start - circle.centre(), tol)?,
                 tol,
             )?;
+            // Construct: the same way round, also on a mirrored body.
+            let frame = crate::shape::same_hand(frame, circle.frame());
             let restarted = ogeom_math::Circle::new(frame, circle.radius(), tol)?;
             (
                 ogeom_geom::CircleCurve::new(restarted).into(),

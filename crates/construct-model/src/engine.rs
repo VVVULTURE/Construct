@@ -416,6 +416,16 @@ fn ke(e: KernelError) -> String {
     }
 }
 
+/// The same, with what helps where faces ran through each other.
+fn crossed(e: KernelError, help: &str) -> String {
+    let t = ke(e);
+    if t.contains("through each other") || t.contains("is wound inward") { help.into() } else { t }
+}
+
+const THICK: &str = "walls this thick run into each other here, as they do at a step narrower than the wall: try a thinner wall, or open another face";
+const FAR: &str = "faces moved this far run into each other here, as they do at a step narrower than the distance: try a shorter one";
+const STEEP: &str = "faces tilted this far run into others here: try a smaller angle, or other faces";
+
 /// Two bodies that overlap (volume > 0) or sit closer than a clearance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Interference {
@@ -2824,6 +2834,15 @@ impl Engine {
         }
     }
 
+    /// Refused, with what helps, where a step has made an unsound body of a sound one. (One that was
+    /// not sound before is not made worse by saying so now.)
+    fn still_sound(&mut self, was: BodyH, out: &OpOut, help: &str) -> FResult<()> {
+        if self.kernel.check(out.body).is_ok_and(|p| !p.is_empty()) && self.kernel.check(was).is_ok_and(|p| p.is_empty()) {
+            return Err(help.into());
+        }
+        Ok(())
+    }
+
     /// Raises each region on `faces` by `d`, or sinks it in when `d` is negative. A region goes
     /// along the plane's normal (against it, `flip`) to the first place where it meets the faces;
     /// the walls of the pads run that way, their tops lie `d` from the faces.
@@ -4186,11 +4205,8 @@ impl Engine {
                     }
                     fs.push(self.face(st, r, status)?);
                 }
-                let out = self.kernel.shell(b.h, &fs, t).map_err(ke)?;
-                // (a body that was not sound before is not made worse by saying so now)
-                if self.kernel.check(out.body).is_ok_and(|p| !p.is_empty()) && self.kernel.check(b.h).is_ok_and(|p| p.is_empty()) {
-                    return Err("walls this thick run into each other here, as they do at a step narrower than the wall: try a thinner wall, or open another face".into());
-                }
+                let out = self.kernel.shell(b.h, &fs, t).map_err(|e| crossed(e, THICK))?;
+                self.still_sound(b.h, &out, THICK)?;
                 status.warnings.extend(out.warnings.iter().cloned());
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(*body, BodyState { h: out.body, names });
@@ -4433,7 +4449,8 @@ impl Engine {
                 }
                 for (bid, hs) in by_body {
                     let b = st.bodies[&bid].clone();
-                    let out = self.kernel.draft(b.h, &hs, &fr, pull, a).map_err(ke)?;
+                    let out = self.kernel.draft(b.h, &hs, &fr, pull, a).map_err(|e| crossed(e, STEEP))?;
+                    self.still_sound(b.h, &out, STEEP)?;
                     status.warnings.extend(out.warnings.iter().cloned());
                     let names = self.name(fid, &out, vec![&b.names])?;
                     st.bodies.insert(bid, BodyState { h: out.body, names });
@@ -5631,11 +5648,8 @@ impl Engine {
             FeatureKind::OffsetBody { body, distance, rounded } => {
                 let d = Self::len(ev, distance)?;
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
-                let out = self.kernel.offset_body(b.h, d, *rounded).map_err(ke)?;
-                // (as with Shell)
-                if self.kernel.check(out.body).is_ok_and(|p| !p.is_empty()) && self.kernel.check(b.h).is_ok_and(|p| p.is_empty()) {
-                    return Err("faces moved this far run into each other here, as they do at a step narrower than the distance: try a shorter one".into());
-                }
+                let out = self.kernel.offset_body(b.h, d, *rounded).map_err(|e| crossed(e, FAR))?;
+                self.still_sound(b.h, &out, FAR)?;
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(*body, BodyState { h: out.body, names });
             }

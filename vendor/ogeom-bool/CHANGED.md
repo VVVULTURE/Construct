@@ -30,3 +30,7 @@ A sixth, in `src/defeature.rs` (`run_to_tip`): the narrow end of a cone taken aw
 had been, a body 16 % too small with, one way up, nothing said. The cone now runs on to its tip, and a pit with it; one
 cut off at a slant is refused. The test is `a_cone_without_its_narrow_end_has_a_tip` in
 `construct-kernel-ogeom/tests/cones.rs`.
+
+A seventh, in `src/defeature.rs` (`runs_out`): the end of a round boss, or the bottom of a hole, taken away left its wall
+bounded at one end only, and nothing said. Such a removal is refused now. The test is
+`a_boss_does_not_lose_its_end` in `construct-kernel-ogeom/tests/moving.rs`.

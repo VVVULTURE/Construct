@@ -1097,6 +1097,162 @@ impl OgeomSession {
         }
     }
 
+    fn fillet_once(&mut self, body: BodyH, edges: &[EdgeH], radius: f64) -> KResult<OpOut> {
+        if !(radius > 0.0) {
+            return Err(KernelError::Invalid(
+                "fillet radius must be positive".into(),
+            ));
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let picked: Vec<Shape> = edges
+            .iter()
+            .map(|h| self.shape(*h).cloned())
+            .collect::<KResult<_>>()?;
+        let built = ogeom::fillet::BlendRequest::new()
+            .round(picked, radius)
+            .build(&mut self.model, &s, T)
+            .map_err(err)?;
+        let out = self.finish(built, &fs, &es)?;
+        self.without_rings(body, edges, out)
+    }
+
+    fn chamfer_once(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut> {
+        if !(distance > 0.0) {
+            return Err(KernelError::Invalid(
+                "chamfer distance must be positive".into(),
+            ));
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let picked: Vec<Shape> = edges
+            .iter()
+            .map(|h| self.shape(*h).cloned())
+            .collect::<KResult<_>>()?;
+        let built = ogeom::fillet::BlendRequest::new()
+            .chamfer(picked, distance)
+            .build(&mut self.model, &s, T)
+            .map_err(err)?;
+        let out = self.finish(built, &fs, &es)?;
+        self.without_rings(body, edges, out)
+    }
+
+    fn round_edges_once(&mut self, body: BodyH, sets: &[RoundSet], rolling: bool) -> KResult<OpOut> {
+        let bad = |t: &str| KernelError::Invalid(t.into());
+        let mut ask = ogeom::fillet::BlendRequest::new().round_corner(if rolling { ogeom::fillet::FilletCorner::Rolling } else { ogeom::fillet::FilletCorner::Setback });
+        for set in sets {
+            match set.how {
+                EdgeRound::Ball(r) | EdgeRound::Chord(r) if !(r > 0.0) => return Err(bad("the size of a round must be above nothing")),
+                EdgeRound::Ball(r) => {
+                    let e: Vec<Shape> = set.edges.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+                    ask = ask.round(e, r);
+                }
+                EdgeRound::Chord(c) => {
+                    for e in &set.edges {
+                        // a ball between two planes whose normals are `turn` apart touches them
+                        // 2 r sin(turn / 2) from each other
+                        let turn = self.edge_turn(body, *e)?;
+                        ask = ask.round([self.shape(*e)?.clone()], c / (2.0 * (turn / 2.0).sin()));
+                    }
+                }
+                EdgeRound::Sides { near, far, rho } => {
+                    if !(near > 0.0 && far > 0.0) {
+                        return Err(bad("both distances of a round must be above nothing"));
+                    }
+                    let profile = rho.map_or(ogeom::fillet::RoundProfile::Elliptical, ogeom::fillet::RoundProfile::Conic);
+                    for (e, face) in self.same_side(body, &set.edges, set.flip)? {
+                        let (edge, face) = (self.shape(e)?.clone(), self.shape(face)?.clone());
+                        ask = ask.edge(edge, ogeom::fillet::BlendSection::RoundDistances { face, on_face: near, on_other: far, profile });
+                    }
+                }
+            }
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let built = match (ask.build(&mut self.model, &s, T), sets) {
+            (Ok(b), _) => b,
+            // a run with arcs in it takes two distances only as one, by laws that stay the same
+            (Err(e), [RoundSet { edges, how: EdgeRound::Sides { near, far, rho }, flip }]) if edges.len() > 1 => {
+                let profile = rho.map_or(ogeom::fillet::RoundProfile::Elliptical, ogeom::fillet::RoundProfile::Conic);
+                let same = |d: f64| ogeom::fillet::RadiusLaw::Linear { start: d, end: d };
+                let run = self.same_side(body, edges, *flip)?;
+                // the face that all of them share, on the one side or the other
+                let mut both: Vec<[FaceH; 2]> = Vec::new();
+                for (e, f) in &run {
+                    let other = self.edge_faces(body, *e)?.into_iter().find(|x| x != f);
+                    both.push([*f, other.unwrap_or(*f)]);
+                }
+                let Some(side) = (0..2).find(|i| both.iter().all(|b| b[*i] == both[0][*i])) else { return Err(err(e)) };
+                let (near, far) = if side == 0 { (near, far) } else { (far, near) };
+                let face = self.shape(both[0][side])?.clone();
+                let chain: Vec<Shape> = run.iter().map(|r| self.shape(r.0).cloned()).collect::<KResult<_>>()?;
+                let ask = ogeom::fillet::BlendRequest::new().chain(chain, ogeom::fillet::BlendSection::DistanceLaws { face, on_face: same(*near), on_other: same(*far), profile });
+                ask.build(&mut self.model, &s, T).map_err(|_| err(e))?
+            }
+            (Err(e), _) => return Err(err(e)),
+        };
+        let out = self.finish(built, &fs, &es)?;
+        let edges: Vec<EdgeH> = sets.iter().flat_map(|s| s.edges.iter().copied()).collect();
+        self.without_rings(body, &edges, out)
+    }
+
+    /// What was refused for all edges at once, for those that hang together one after the other. The
+    /// faces come from the edges and faces of `body` as if it had been one step. `once` gets the
+    /// edges of a run as they were asked for, and as they are in the body it is to work on.
+    fn in_turn(&mut self, body: BodyH, edges: &[EdgeH], refused: KernelError, once: impl Fn(&mut Self, BodyH, &[(EdgeH, EdgeH)]) -> KResult<OpOut>) -> KResult<OpOut> {
+        const MOST: usize = 32;
+        const NEAR: f64 = 1e-7;
+        if !matches!(refused, KernelError::Failed(_)) {
+            return Err(refused);
+        }
+        let Ok(infos) = edges.iter().map(|e| self.edge_info(*e)).collect::<KResult<Vec<_>>>() else { return Err(refused) };
+        let meet = |a: &EdgeInfo, b: &EdgeInfo| [a.start, a.end].iter().any(|p| [b.start, b.end].iter().any(|q| p.distance(*q) < NEAR));
+        let mut runs: Vec<Vec<usize>> = Vec::new();
+        for i in 0..edges.len() {
+            let (with, mut rest): (Vec<_>, Vec<_>) = runs.into_iter().partition(|r| r.iter().any(|k| meet(&infos[*k], &infos[i])));
+            let mut run = with.concat();
+            run.push(i);
+            rest.push(run);
+            runs = rest;
+        }
+        if runs.len() < 2 || runs.len() > MOST {
+            return Err(refused);
+        }
+        runs.sort_by_key(|r| r.iter().min().copied());
+        let mut done: Option<OpOut> = None;
+        for run in runs {
+            let on = done.as_ref().map_or(body, |d| d.body);
+            let now: Vec<(EdgeH, EdgeInfo)> = self.edges(on)?.into_iter().filter_map(|e| Some((e, self.edge_info(e).ok()?))).collect();
+            let mut pairs = Vec::new();
+            for i in run {
+                let was = &infos[i];
+                let same: Vec<EdgeH> = now.iter().filter(|(_, e)| e.mid.distance(was.mid) < NEAR && (e.length - was.length).abs() < NEAR && meet(e, was)).map(|(e, _)| *e).collect();
+                let [e] = same[..] else { return Err(refused) };
+                pairs.push((edges[i], e));
+            }
+            let Ok(mut next) = once(self, on, &pairs) else { return Err(refused) };
+            if let Some(before) = &done {
+                for (_, from) in &mut next.lineage.faces {
+                    for p in std::mem::take(from) {
+                        let came = match p {
+                            Parent::Face(f) => before.lineage.faces.iter().find(|(g, _)| *g == f).map(|(_, q)| q.clone()).unwrap_or_default(),
+                            Parent::Edge(e) => pairs.iter().filter(|(_, now)| *now == e).map(|(was, _)| Parent::Edge(*was)).collect(),
+                            other => vec![other],
+                        };
+                        for q in came {
+                            if !from.contains(&q) {
+                                from.push(q);
+                            }
+                        }
+                    }
+                }
+                next.warnings.splice(0..0, before.warnings.iter().cloned());
+            }
+            done = Some(next);
+        }
+        match done {
+            Some(out) if self.check(out.body)?.is_empty() => Ok(out),
+            _ => Err(refused),
+        }
+    }
+
     /// Rounds or bevels on both rims of a wall that just meet leave a ring of no width between
     /// them, which is taken out. The other rim may have been rounded by a step before.
     fn without_rings(&mut self, body: BodyH, edges: &[EdgeH], out: OpOut) -> KResult<OpOut> {
@@ -1960,41 +2116,17 @@ impl KernelSession for OgeomSession {
     }
 
     fn fillet(&mut self, body: BodyH, edges: &[EdgeH], radius: f64) -> KResult<OpOut> {
-        if !(radius > 0.0) {
-            return Err(KernelError::Invalid(
-                "fillet radius must be positive".into(),
-            ));
+        match self.fillet_once(body, edges, radius) {
+            Err(refused) => self.in_turn(body, edges, refused, |k, b, run| k.fillet_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), radius)),
+            made => made,
         }
-        let (s, fs, es) = self.body_faces_edges(body)?;
-        let picked: Vec<Shape> = edges
-            .iter()
-            .map(|h| self.shape(*h).cloned())
-            .collect::<KResult<_>>()?;
-        let built = ogeom::fillet::BlendRequest::new()
-            .round(picked, radius)
-            .build(&mut self.model, &s, T)
-            .map_err(err)?;
-        let out = self.finish(built, &fs, &es)?;
-        self.without_rings(body, edges, out)
     }
 
     fn chamfer(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut> {
-        if !(distance > 0.0) {
-            return Err(KernelError::Invalid(
-                "chamfer distance must be positive".into(),
-            ));
+        match self.chamfer_once(body, edges, distance) {
+            Err(refused) => self.in_turn(body, edges, refused, |k, b, run| k.chamfer_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), distance)),
+            made => made,
         }
-        let (s, fs, es) = self.body_faces_edges(body)?;
-        let picked: Vec<Shape> = edges
-            .iter()
-            .map(|h| self.shape(*h).cloned())
-            .collect::<KResult<_>>()?;
-        let built = ogeom::fillet::BlendRequest::new()
-            .chamfer(picked, distance)
-            .build(&mut self.model, &s, T)
-            .map_err(err)?;
-        let out = self.finish(built, &fs, &es)?;
-        self.without_rings(body, edges, out)
     }
 
     fn chamfer_asym(&mut self, body: BodyH, edges: &[EdgeH], d1: f64, second: ChamferSecond, flip: bool) -> KResult<OpOut> {
@@ -2026,61 +2158,15 @@ impl KernelSession for OgeomSession {
     }
 
     fn round_edges(&mut self, body: BodyH, sets: &[RoundSet], rolling: bool) -> KResult<OpOut> {
-        let bad = |t: &str| KernelError::Invalid(t.into());
-        let mut ask = ogeom::fillet::BlendRequest::new().round_corner(if rolling { ogeom::fillet::FilletCorner::Rolling } else { ogeom::fillet::FilletCorner::Setback });
-        for set in sets {
-            match set.how {
-                EdgeRound::Ball(r) | EdgeRound::Chord(r) if !(r > 0.0) => return Err(bad("the size of a round must be above nothing")),
-                EdgeRound::Ball(r) => {
-                    let e: Vec<Shape> = set.edges.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-                    ask = ask.round(e, r);
-                }
-                EdgeRound::Chord(c) => {
-                    for e in &set.edges {
-                        // a ball between two planes whose normals are `turn` apart touches them
-                        // 2 r sin(turn / 2) from each other
-                        let turn = self.edge_turn(body, *e)?;
-                        ask = ask.round([self.shape(*e)?.clone()], c / (2.0 * (turn / 2.0).sin()));
-                    }
-                }
-                EdgeRound::Sides { near, far, rho } => {
-                    if !(near > 0.0 && far > 0.0) {
-                        return Err(bad("both distances of a round must be above nothing"));
-                    }
-                    let profile = rho.map_or(ogeom::fillet::RoundProfile::Elliptical, ogeom::fillet::RoundProfile::Conic);
-                    for (e, face) in self.same_side(body, &set.edges, set.flip)? {
-                        let (edge, face) = (self.shape(e)?.clone(), self.shape(face)?.clone());
-                        ask = ask.edge(edge, ogeom::fillet::BlendSection::RoundDistances { face, on_face: near, on_other: far, profile });
-                    }
-                }
-            }
-        }
-        let (s, fs, es) = self.body_faces_edges(body)?;
-        let built = match (ask.build(&mut self.model, &s, T), sets) {
-            (Ok(b), _) => b,
-            // a run with arcs in it takes two distances only as one, by laws that stay the same
-            (Err(e), [RoundSet { edges, how: EdgeRound::Sides { near, far, rho }, flip }]) if edges.len() > 1 => {
-                let profile = rho.map_or(ogeom::fillet::RoundProfile::Elliptical, ogeom::fillet::RoundProfile::Conic);
-                let same = |d: f64| ogeom::fillet::RadiusLaw::Linear { start: d, end: d };
-                let run = self.same_side(body, edges, *flip)?;
-                // the face that all of them share, on the one side or the other
-                let mut both: Vec<[FaceH; 2]> = Vec::new();
-                for (e, f) in &run {
-                    let other = self.edge_faces(body, *e)?.into_iter().find(|x| x != f);
-                    both.push([*f, other.unwrap_or(*f)]);
-                }
-                let Some(side) = (0..2).find(|i| both.iter().all(|b| b[*i] == both[0][*i])) else { return Err(err(e)) };
-                let (near, far) = if side == 0 { (near, far) } else { (far, near) };
-                let face = self.shape(both[0][side])?.clone();
-                let chain: Vec<Shape> = run.iter().map(|r| self.shape(r.0).cloned()).collect::<KResult<_>>()?;
-                let ask = ogeom::fillet::BlendRequest::new().chain(chain, ogeom::fillet::BlendSection::DistanceLaws { face, on_face: same(*near), on_other: same(*far), profile });
-                ask.build(&mut self.model, &s, T).map_err(|_| err(e))?
-            }
-            (Err(e), _) => return Err(err(e)),
-        };
-        let out = self.finish(built, &fs, &es)?;
         let edges: Vec<EdgeH> = sets.iter().flat_map(|s| s.edges.iter().copied()).collect();
-        self.without_rings(body, &edges, out)
+        match self.round_edges_once(body, sets, rolling) {
+            // (which side of two is which goes by all edges together)
+            Err(refused) if !sets.iter().any(|s| matches!(s.how, EdgeRound::Sides { .. })) => self.in_turn(body, &edges, refused, |k, b, run| {
+                let some = |s: &RoundSet| RoundSet { edges: s.edges.iter().filter_map(|e| run.iter().find(|r| r.0 == *e).map(|r| r.1)).collect(), ..s.clone() };
+                k.round_edges_once(b, &sets.iter().map(some).filter(|s| !s.edges.is_empty()).collect::<Vec<_>>(), rolling)
+            }),
+            made => made,
+        }
     }
 
     fn full_rounds(&mut self, body: BodyH, faces: &[FaceH], other: bool) -> KResult<OpOut> {

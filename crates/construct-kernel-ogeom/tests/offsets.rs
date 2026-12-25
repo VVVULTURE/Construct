@@ -1,0 +1,168 @@
+//! Offsets of two blocks that cross, against what an offset is: no point of it is nearer to the old
+//! skin than the distance, and what is missing is nearer, or lies by an edge, where corners are sharp.
+//! (Not against the two blocks made larger or smaller: a wall of one that is hidden in the other is
+//! none, and does not move.)
+use construct_geom::*;
+use construct_kernel_ogeom::OgeomSession;
+use glam::{DMat4, DVec3};
+
+fn blocks(k: &mut OgeomSession, turn: f64) -> BodyH {
+    let mut block = |x: f64, y: f64, z: f64| k.primitive(&Primitive::Box { dx: x, dy: y, dz: z }, &Frame3::WORLD).unwrap().body;
+    let (a, b) = (block(20.0, 12.0, 10.0), block(14.0, 8.0, 9.0));
+    let b = k.transform(b, &(DMat4::from_translation(DVec3::new(8.0, 5.0, -3.0)) * DMat4::from_rotation_z(turn.to_radians()))).unwrap().body;
+    k.boolean(a, b, BoolOp::Union).unwrap().body
+}
+
+/// The skin of a body with flat faces, which its triangles are exactly.
+struct Skin(Vec<[DVec3; 3]>);
+
+impl Skin {
+    fn of(k: &mut OgeomSession, b: BodyH) -> Option<Skin> {
+        let m = k.tessellate(b, Quality { chord: 0.1, angle: 0.5 }).ok()?;
+        let p = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+        Some(Skin(m.indices.chunks_exact(3).map(|t| [p(t[0]), p(t[1]), p(t[2])]).collect()))
+    }
+    /// By how often the skin goes round the point.
+    fn holds(&self, p: DVec3) -> bool {
+        let turns: f64 = self
+            .0
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|q| q - p);
+                let (x, y, z) = (a.length(), b.length(), c.length());
+                2.0 * a.dot(b.cross(c)).atan2(x * y * z + a.dot(b) * z + b.dot(c) * x + c.dot(a) * y)
+            })
+            .sum();
+        turns.abs() > 2.0 * std::f64::consts::PI
+    }
+    fn volume(&self) -> f64 {
+        self.0.iter().map(|t| t[0].dot(t[1].cross(t[2])) / 6.0).sum()
+    }
+    /// How far the skin is, and how far its edges are.
+    fn far(&self, p: DVec3, edges: &[(DVec3, DVec3)]) -> (f64, f64) {
+        let to_line = |a: DVec3, b: DVec3| { let l = b - a; (p - (a + l * ((p - a).dot(l) / l.length_squared()).clamp(0.0, 1.0))).length() };
+        let mut best = f64::MAX;
+        for [a, b, c] in &self.0 {
+            let n = (*b - *a).cross(*c - *a).normalize_or_zero();
+            let q = p - n * (p - *a).dot(n);
+            let on = [(a, b), (b, c), (c, a)].iter().all(|(a, b)| (**b - **a).cross(q - **a).dot(n) >= -1e-9);
+            best = best.min(if on { (p - q).length() } else { to_line(*a, *b).min(to_line(*b, *c)).min(to_line(*c, *a)) });
+        }
+        (best, edges.iter().map(|(a, b)| to_line(*a, *b)).fold(f64::MAX, f64::min))
+    }
+}
+
+#[test]
+fn an_offset_is_as_far_from_the_skin_as_it_says() {
+    let (mut wrong, mut refused, mut good) = (vec![], vec![], 0);
+    for turn in [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 65.0, 80.0] {
+        let mut k = OgeomSession::new();
+        let b = blocks(&mut k, turn);
+        let old = Skin::of(&mut k, b).unwrap();
+        let edges: Vec<(DVec3, DVec3)> = k.edges(b).unwrap().into_iter().map(|e| k.edge_info(e).unwrap()).map(|i| (i.start, i.end)).collect();
+        for d in [-0.05, -0.3, -0.7, -1.0, -1.5, -2.0, -2.5, 0.05, 0.3, 1.0, 2.0, 3.0] {
+            let o = match k.offset_body(b, d, false) {
+                Ok(o) => o.body,
+                Err(e) => {
+                    refused.push(format!("{turn} {d}: {e}"));
+                    continue;
+                }
+            };
+            let said = k.check(o).unwrap();
+            let Some(new) = Skin::of(&mut k, o) else {
+                wrong.push(format!("{turn} {d}: cannot be drawn, check {:?}", said.first()));
+                continue;
+            };
+            let mut s = 0u64;
+            let mut dice = || { s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407); (s >> 11) as f64 / (1u64 << 53) as f64 };
+            let (mut near, mut gone, mut all) = (0, 0, 0);
+            for _ in 0..12_000 {
+                let p = DVec3::new(-4.0 + 32.0 * dice(), -4.0 + 27.0 * dice(), -7.0 + 21.0 * dice());
+                let (far, edge) = old.far(p, &edges);
+                let (was, is) = (old.holds(p), new.holds(p));
+                all += usize::from(is);
+                let (inside, kept) = if d < 0.0 { (was, is) } else { (!was, !is) };
+                // moved inward what is left is looked at, outward what is still free
+                if kept && (!inside || far < d.abs() - 1e-4) {
+                    near += 1;
+                }
+                // (walls that meet at 50 degrees, the least here, have an edge that reaches out 2.4 times, and a corner more)
+                if inside && !kept && far > d.abs() + 1e-4 && edge > d.abs() * 3.5 {
+                    gone += 1;
+                }
+            }
+            if near + gone > 0 || !said.is_empty() {
+                wrong.push(format!("{turn} {d}: volume {:.3}, of {all} points {near} are too near and {gone} missing, check {:?}", k.mass(o).unwrap().volume, said.first().map(|t| t.chars().take(60).collect::<String>())));
+            } else {
+                good += 1;
+            }
+        }
+    }
+    println!("{good} right, {} refused, {} wrong", refused.len(), wrong.len());
+    refused.iter().for_each(|r| println!("refused {r}"));
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// What is made of a mirrored body is the mirror image of what is made of the body: circles run the
+/// other way round there, and arcs of them came out as the rest of the circle. (Rounding the edges
+/// that open up may be refused on the image where it works on the body: the blend engine does that.)
+#[test]
+fn a_mirrored_body_is_offset_hollowed_and_thickened_as_it_was() {
+    let at = |x: f64, y: f64, z: f64| Frame3 { origin: DVec3::new(x, y, z), ..Frame3::WORLD };
+    let wrong = std::sync::Mutex::new(vec![]);
+    let turns = [DVec3::new(-1.0, 1.0, 1.0), DVec3::new(1.0, -1.0, 1.0), DVec3::new(1.0, 1.0, -1.0)];
+    let one = |i: usize, (what, there, op): (Primitive, Frame3, BoolOp)| {
+        let mut k = OgeomSession::new();
+        let block = k.primitive(&Primitive::Box { dx: 24.0, dy: 20.0, dz: 6.2 }, &Frame3::WORLD).unwrap().body;
+        let tool = k.primitive(&what, &there).unwrap().body;
+        let whole = k.boolean(block, tool, op).unwrap().body;
+        // also with its circles in arcs, as a cut through their middle and a join leave them
+        let cut = k.primitive(&Primitive::Box { dx: 12.0, dy: 30.0, dz: 40.0 }, &at(0.0, -5.0, -10.0)).unwrap().body;
+        let (a, b) = (k.boolean(whole, cut, BoolOp::Intersect).unwrap().body, k.boolean(whole, cut, BoolOp::Subtract).unwrap().body);
+        let halves = k.boolean(a, b, BoolOp::Union).unwrap().body;
+        for (name, body) in [("whole", whole), ("in arcs", halves)] {
+            for turn in if std::env::var_os("CONSTRUCT_MANY").is_some() { &turns[..] } else { &turns[i % 3..=i % 3] } {
+                let image = k.transform(body, &DMat4::from_scale(*turn)).unwrap().body;
+                let faces = k.faces(body).unwrap();
+                let far = k.faces(image).unwrap();
+                let open = faces.iter().position(|f| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane)).unwrap();
+                let round = faces.iter().position(|f| k.face_info(*f).is_ok_and(|i| i.kind != SurfaceKind::Plane)).unwrap();
+                let mut both = |how: &str, make: &dyn Fn(&mut OgeomSession, BodyH, &[FaceH]) -> KResult<BodyH>| {
+                    let made = [(body, &faces), (image, &far)].map(|(b, f)| make(&mut k, b, f).map(|o| (k.mass(o).map(|m| m.volume).unwrap_or(f64::NAN), Skin::of(&mut k, o).map(|s| s.volume()).unwrap_or(f64::NAN), k.check(o).unwrap().len())));
+                    let same = match &made {
+                        [Ok(a), Ok(b)] => (a.0 - b.0).abs() < 1e-6 * a.0 && (a.1 - b.1).abs() < 1e-2 * a.1 && b.2 == a.2,
+                        [Err(_), Err(_)] => true,
+                        [Ok(_), Err(_)] => how.contains("rounded"),
+                        _ => false,
+                    };
+                    if !same {
+                        wrong.lock().unwrap().push(format!("{what:?} {op:?} {name} mirrored by {turn}, {how}: {:?} and {:?}", made[0], made[1]));
+                    }
+                };
+                for d in [-0.4, 0.4] {
+                    both(&format!("offset {d}"), &|k, b, _| Ok(k.offset_body(b, d, false)?.body));
+                    both(&format!("offset {d} rounded"), &|k, b, _| Ok(k.offset_body(b, d, true)?.body));
+                    both(&format!("hollowed {d}"), &|k, b, _| Ok(k.shell(b, &[], d)?.body));
+                    both(&format!("hollowed {d} open"), &|k, b, f| Ok(k.shell(b, &[f[open]], d)?.body));
+                    both(&format!("thickened {d}"), &|k, _, f| Ok(k.thicken(&[f[round]], d, false)?.body));
+                }
+            }
+        }
+    };
+    let all = [
+        (Primitive::Sphere { r: 3.4 }, at(12.0, 8.4, -0.2), BoolOp::Subtract),
+        (Primitive::Sphere { r: 4.0 }, at(12.0, 8.4, 5.0), BoolOp::Union),
+        (Primitive::Cylinder { r: 3.0, h: 10.0 }, at(12.0, 8.4, -2.0), BoolOp::Subtract),
+        (Primitive::Cylinder { r: 3.0, h: 10.0 }, at(1.0, 8.4, -2.0), BoolOp::Union),
+        (Primitive::Cone { r1: 4.0, r2: 2.0, h: 7.0 }, at(12.0, 8.4, 3.0), BoolOp::Union),
+        (Primitive::Torus { major: 5.0, minor: 1.5 }, at(12.0, 9.0, 6.2), BoolOp::Subtract),
+    ];
+    std::thread::scope(|s| {
+        for (i, a) in all.into_iter().enumerate() {
+            let one = &one;
+            s.spawn(move || one(i, a));
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}

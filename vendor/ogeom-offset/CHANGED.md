@@ -48,3 +48,13 @@ that starts at that circle would be (`assembled_with_seam`). Where the moved con
 (`end_consumed`), Shell and offset go through the solid without that end, as they do with rounds that vanish; past
 its tip a cone opens again, and the end was built there, with a body through itself. An opening at a narrow end that
 the walls close is refused by name.
+
+An offset or a hollowed body whose faces cross where a step narrower than the offset was is refused by the first way of
+making it (`right_side_out`), so that the slabs get their turn. It was handed out as it was. The test is
+`an_offset_is_as_far_from_the_skin_as_it_says` in `construct-kernel-ogeom/tests/offsets.rs`, which goes by what an
+offset is: no point of it nearer to the old skin than the distance, and nothing missing that is further.
+
+Circles of a mirrored body keep running the way they ran (`same_hand` in `shape.rs`, used there twice and in
+`thick.rs`). `Frame::new` makes right-handed frames only, so the arcs of a mirrored body, whose frames are left-handed,
+were rebuilt as the rest of their circles: offsets had wrong volumes that no check noticed, and hollowing was refused.
+The test is `a_mirrored_body_is_offset_hollowed_and_thickened_as_it_was` in `construct-kernel-ogeom/tests/offsets.rs`.
