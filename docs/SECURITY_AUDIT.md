@@ -27,8 +27,25 @@ the example and a GUI screenshot), and both ran correctly.
 * `construct-app.exe` adds the expected windowing and graphics DLLs: user32, gdi32, dxgi,
   opengl32, dwmapi, imm32, uxtheme, shell32/ole32 (file dialogs), uiautomationcore (accessibility)
   and setupapi.
-* Neither imports a networking library such as ws2_32, winhttp or wininet. Construct makes no
-  network connections.
+* Neither imports a networking library such as ws2_32, winhttp or wininet. Construct made no
+  network connections then.
+
+## Network, since 0.1.0.246 (not part of the audit above)
+
+The app makes one kind of connection (`crates/construct-app/src/update.rs`), with `ureq` and `rustls` and the root certificates
+that come with `webpki-roots`; the command line tool makes none.
+
+* At the start, unless switched off in Preferences, and from Help: the newest release of this project is asked for at
+  `api.github.com`. Nothing about the user, the computer or a design is sent beyond what any request has.
+* Only after the user presses Download: the file is fetched, over HTTPS alone, from this project's own releases on GitHub; any
+  other address in the answer is refused, and so is an answer without a size and a SHA-256 checksum.
+* The file goes to the Downloads folder under a temporary name, gets its own when size and checksum are right, never replaces a
+  file, and is deleted when they are not. The checksum is compared again right before the installer is started, which happens only
+  when the user presses Install now.
+* The releases are not signed: the checksum comes from GitHub as the file does, so it guards against a damaged file, and not
+  against somebody who has taken over the project's account there.
+
+New licences by this: ring (Apache-2.0 and ISC), rustls-webpki and untrusted (ISC), webpki-roots (CDLA-Permissive-2.0).
 
 ## Scripts
 

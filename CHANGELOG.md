@@ -336,14 +336,17 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Prints made by Lightest and by joining are lighter: only the places with too much stress get more material, and arches close in a ridge. Strips up to 2 mm wide count as bridged.
 * Joining bodies by a print: **"Print the places too"** makes the part hold them up in the printer. Without it, it says how much of them would hang.
 * Fixed: the weight told of smooth parts and solids was up to 5 % of the new part too much; joining for a print searched with places that were partly missing.
+* Printed parts stand on members as thick as asked for, not on hairs, and the thinnest place is measured on the finished part and said.
 * These searches for prints take about 1.3 to 2.8 times as long as before.
-* Places can be joined **without giving loads**: choose "I do not know: just connect them sensibly" and take one of four shapes. Nobody knows how strong such a part is, and it says so. **Early:** it takes a quarter of an hour or more for each shape, the shapes are often rough, and with coarse cells only two of the four come out.
+* Places can be joined **without giving loads**: choose "I do not know: just connect them sensibly" and take one of four shapes. Nobody knows how strong such a part is, and it says so. **Early:** it takes a quarter of an hour or more for each shape, the shapes are often rough, with coarse cells only two of the four come out, and for 3D prints the lighter ones can have pillars that end in the air: look at them before you take one.
 * Delete Face, and rounds beside free-form faces, no longer go on for minutes where a curve cannot be fitted any closer.
 * Draft on bodies with round or free-form faces is many times as fast: single steps on small bodies could take over a minute.
 * Fixed: in Simulation and Generative a text box lost the cursor after the first digit.
 * Construct looks for a newer version on GitHub when it starts, and downloads it into your Downloads folder **if you say so**. Its checksum has to match. It can be switched off under Edit > Preferences, and asked for under Help.
 * Fixed: Lightest left pieces floating beside the part, above all for a CNC tool. Whatever no support, load or region that has to stay is on is left out.
 * "Checking the finished shape" took minutes on one core. Strength studies of cells are now solved with coarser and coarser grids on all cores, to the same accuracy, and where a tool reaches is worked out faster, with the same result.
+* A body and its mirror image weigh the same: some with a ball in them were weighed only roughly.
+* Fixed: Delete Face, and Find Features, on several holes at once could fail when done again after an undo.
 * A cut or join whose tool only touches a flat face no longer leaves its outline there; it parted the face, and Draft, Shell and others refused it or took a part for the whole. Designs made before stay exactly as they are; make the step anew to be rid of the outline.
 * Designs with new cuts and joins cannot be opened by versions before this one; those say that a newer Construct made them.
 * Fixed, important: Shell on bodies with rounded edges could leave out parts of the wall (0.1.0.241, 0.1.0.243 and 0.1.0.244), with the warning "the hollow does not reach into a small bump". Look again at shells made with these versions that have this warning. It names the bump now, and comes only where there is one.

@@ -14,6 +14,12 @@ When Construct opens it shows a home screen with your recent designs. Pick one t
 A new document starts in the **DESIGN** workspace, which is where solid modelling happens. The other
 workspaces are listed further down.
 
+**Newer versions.** When Construct starts it asks GitHub whether there is a newer release, and if so shows it in the lower right
+corner. *Download* puts it into your Downloads folder and compares its checksum with the one GitHub gives; nothing is installed until
+you press *Install now* (Windows installer) or open the file yourself. *Skip it* says nothing until there is a version after that one.
+Help → *Check for updates…* asks at once, and Edit → Preferences switches the question at the start off. Nothing about you or your
+designs is sent.
+
 ## The three things you do most
 
 1. **Sketch.** Press `S`, then `Enter`. `S` opens the command search, where Sketch stands first, and
