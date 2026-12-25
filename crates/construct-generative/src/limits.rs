@@ -55,7 +55,7 @@ impl Model {
         if most == 0.0 {
             return Ok(Limit { value: 0.0, most, slope: vec![0.0; density.len()] });
         }
-        let value = most * (0..cells.len()).map(|e| (part(e) / most).powi(POWER)).sum::<f64>().powf(1.0 / f64::from(POWER));
+        let value = most * (0..cells.len()).map(|e| (part(e) / most).powi(POWER)).sum::<f64>().same_powf(1.0 / f64::from(POWER));
         let share = |e: usize| (part(e) / value).powi(POWER - 1);
         // the forces that would move the part as the figure asks
         let mut pull = vec![0.0; self.shape.len()];
@@ -95,7 +95,7 @@ impl Model {
         if most == 0.0 {
             return Ok(Limit { value: 0.0, most, slope: vec![0.0; density.len()] });
         }
-        let value = most * (0..cells.len()).map(|e| (part(e) / most).powi(POWER)).sum::<f64>().powf(1.0 / f64::from(POWER));
+        let value = most * (0..cells.len()).map(|e| (part(e) / most).powi(POWER)).sum::<f64>().same_powf(1.0 / f64::from(POWER));
         let share = |e: usize| (part(e) / value).powi(POWER - 1);
         let mut pull = vec![0.0; self.shape.len()];
         for e in (0..cells.len()).filter(|e| cells[*e] > 0.0) {
@@ -117,7 +117,7 @@ impl Model {
         if most == 0.0 {
             return Ok(Limit { value: 0.0, most, slope: vec![0.0; density.len()] });
         }
-        let value = most * moved.iter().map(|u| (u.length() / most).powi(POWER)).sum::<f64>().powf(1.0 / f64::from(POWER));
+        let value = most * moved.iter().map(|u| (u.length() / most).powi(POWER)).sum::<f64>().same_powf(1.0 / f64::from(POWER));
         let mut pull = vec![0.0; self.shape.len()];
         for (at, u) in nodes.iter().zip(&moved).filter(|(_, u)| **u != DVec3::ZERO) {
             let by = *u / u.length() * (u.length() / value).powi(POWER - 1) / allowed;
@@ -136,7 +136,7 @@ impl Model {
         if most <= 0.0 {
             return Limit { value: 0.0, most: 0.0, slope: vec![0.0; density.len()] };
         }
-        let value = most * full.iter().map(|v| (v / most).max(0.0).powi(POWER)).sum::<f64>().powf(1.0 / f64::from(POWER));
+        let value = most * full.iter().map(|v| (v / most).max(0.0).powi(POWER)).sum::<f64>().same_powf(1.0 / f64::from(POWER));
         let by: Vec<f64> = full.iter().map(|v| (v / value).max(0.0).powi(POWER - 1) / FULL).collect();
         Limit { value, most, slope: room.back(&by, &self.design) }
     }

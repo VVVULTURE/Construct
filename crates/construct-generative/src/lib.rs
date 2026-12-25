@@ -19,6 +19,7 @@ mod measure;
 mod milling;
 mod mma;
 mod printing;
+mod same;
 mod smooth;
 mod organic;
 mod solid;
@@ -39,6 +40,7 @@ pub use lightest::{Checked, Light, Lightest, Most, lightest, onward};
 use construct_fea::{GridCase, HOLD_ALL, Load, Material, Patch, SlidingSupport, TemperatureField, TopologyResult};
 use construct_mesh::TriMesh;
 use filter::{EVEN, Filter, THIN, step};
+use same::Same;
 use glam::DVec3;
 use rayon::prelude::*;
 use construct_fea::solver::{Shape, Solver};
@@ -647,7 +649,7 @@ impl Model {
             Aim::Worst => {
                 let v: Vec<f64> = compliance.iter().zip(&self.cases).map(|(v, c)| v * c.weight).collect();
                 let most = v.iter().copied().fold(0.0, f64::max);
-                let norm = most * v.iter().map(|v| (v / most).powi(8)).sum::<f64>().powf(0.125);
+                let norm = most * v.iter().map(|v| (v / most).powi(8)).sum::<f64>().same_powf(0.125);
                 (norm, v.iter().zip(&self.cases).map(|(v, c)| c.weight * (v / norm).powi(7)).collect())
             }
         };
@@ -746,7 +748,7 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
             break Why::Settled;
         }
         // the last steps have to be enough to come to full and empty
-        let hurry = since >= PAUSE[0] && s.steps - steps.min(s.steps) <= PAUSE[0] * (1 + (SHARP / sharp).log2().ceil() as usize);
+        let hurry = since >= PAUSE[0] && s.steps - steps.min(s.steps) <= PAUSE[0] * (1 + (SHARP / sharp).same_log2().ceil() as usize);
         if sharp < SHARP && (hurry || since >= PAUSE[1] || since >= PAUSE[0] && gain(1) < 0.01 && w.over < 1e-3 || change < 0.01) {
             let mut by = SHARPER;
             loop {

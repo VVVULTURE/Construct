@@ -806,6 +806,7 @@ dependencies = [
  "construct-form",
  "construct-mesh",
  "glam 0.34.3",
+ "libm",
  "nalgebra",
  "rayon",
 ]

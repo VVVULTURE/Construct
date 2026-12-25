@@ -11,4 +11,6 @@ construct-form.workspace = true
 construct-mesh.workspace = true
 glam.workspace = true
 nalgebra.workspace = true
+# powers and logarithms that are the same on every computer, which the system's own are not
+libm = "0.2.16"
 rayon = "1.12"

@@ -7,6 +7,7 @@
 //! of 0.507 of the radius round every place the thinned design needs, whatever the field; full
 //! members come out thicker, see `PLATE` in lib.rs.
 
+use super::same::Same;
 use rayon::prelude::*;
 
 /// Where the thinned design starts, and the design itself.
@@ -130,7 +131,7 @@ impl Filter {
 
 /// A smooth step from 0 to 1 at `at`, the sharper the larger `beta`, and its slope.
 pub fn step(v: f64, beta: f64, at: f64) -> (f64, f64) {
-    let all = (beta * at).tanh() + (beta * (1.0 - at)).tanh();
-    let t = (beta * (v - at)).tanh();
-    (((beta * at).tanh() + t) / all, beta * (1.0 - t * t) / all)
+    let all = (beta * at).same_tanh() + (beta * (1.0 - at)).same_tanh();
+    let t = (beta * (v - at)).same_tanh();
+    (((beta * at).same_tanh() + t) / all, beta * (1.0 - t * t) / all)
 }

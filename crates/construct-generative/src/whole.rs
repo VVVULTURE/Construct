@@ -247,7 +247,7 @@ fn without_crumbs(m: &TriMesh, least: f64, o: &Outcome) -> TriMesh {
             // the share of all directions the triangle takes up, seen from there (Van Oosterom and Strackee 1983)
             let [a, b, c] = [0, 1, 2].map(|i| at[t[i] as usize] - p);
             let (x, y, z) = (a.length(), b.length(), c.length());
-            *round.entry(of[t[0] as usize]).or_default() += 2.0 * a.dot(b.cross(c)).atan2(x * y * z + a.dot(b) * z + b.dot(c) * x + c.dot(a) * y);
+            *round.entry(of[t[0] as usize]).or_default() += 2.0 * a.dot(b.cross(c)).same_atan2(x * y * z + a.dot(b) * z + b.dot(c) * x + c.dot(a) * y);
         }
         if round.iter().any(|(piece, v)| *v > std::f64::consts::TAU && stays.contains(piece)) {
             stays.insert(*hollow);

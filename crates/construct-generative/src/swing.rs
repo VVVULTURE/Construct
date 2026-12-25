@@ -48,7 +48,7 @@ impl Model {
                     for at in all_nodes(self.dims) {
                         let t = (at[0] as f64 * 0.37 + at[1] as f64 * 0.61 + at[2] as f64 * 0.83) * (j + 1) as f64 * 0.1;
                         for a in 0..3 {
-                            v[self.shape.at(a, at)] = t.sin() + if a == j % 3 { 1.0 } else { 0.0 };
+                            v[self.shape.at(a, at)] = t.same_sin() + if a == j % 3 { 1.0 } else { 0.0 };
                         }
                     }
                     v
@@ -112,7 +112,7 @@ impl Model {
         // each mode has size 1 by the mass: its value goes with φ·(dK − λ dM)·φ
         let wanted = (2.0 * std::f64::consts::PI * asked).powi(2);
         let most = wanted / values[0];
-        let value = most * values.iter().take(MODES).map(|v| (values[0] / v).powi(POWER)).sum::<f64>().powf(1.0 / f64::from(POWER));
+        let value = most * values.iter().take(MODES).map(|v| (values[0] / v).powi(POWER)).sum::<f64>().same_powf(1.0 / f64::from(POWER));
         let mut slope = vec![0.0; density.len()];
         for (v, x) in values.iter().zip(&x).take(MODES) {
             let part = wanted / v;

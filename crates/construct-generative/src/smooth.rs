@@ -257,7 +257,7 @@ fn pad_distance(s: &Spot, p: DVec3) -> Option<f64> {
             let d = p - *at;
             let (up, out) = (d.dot(n).abs() - thick / 2.0, (d - n * d.dot(n)).length());
             let side = if *hole > 0.0 { (out - radius).max(hole - out) } else { out - radius };
-            Some(if up > 0.0 && side > 0.0 { up.hypot(side) } else { up.max(side) })
+            Some(if up > 0.0 && side > 0.0 { up.same_hypot(side) } else { up.max(side) })
         }
         Spot::Body(_) | Spot::Faces(_) => None,
     }
@@ -528,7 +528,7 @@ fn surface_field(j: &Join, q: &Joined, l: &Light, o: &Outcome, g: &Grid, with_pa
 /// was allowed: smoothing alone wears those places away.
 pub(crate) fn struts(field: &mut [f32], b: Build, o: &Outcome, g: &Grid) {
     let c = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
-    let far = b.overhang.to_radians().tan() + 1e-9;
+    let far = b.overhang.to_radians().same_tan() + 1e-9;
     let r = far as i64;
     let mut around: Vec<[i64; 2]> = (-r..=r).flat_map(|a| (-r..=r).map(move |b| [a, b])).filter(|[a, b]| ((a * a + b * b) as f64).sqrt() <= far).collect();
     around.sort_by_key(|[a, b]| a * a + b * b);
@@ -570,11 +570,11 @@ pub(crate) fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads:
     let step = [1, g.n[0], g.n[0] * g.n[1]];
     if let Some(b) = l.making.print {
         let (u, w) = ((b.axis + 1) % 3, (b.axis + 2) % 3);
-        let reach = b.overhang.to_radians().tan() as f32;
+        let reach = b.overhang.to_radians().same_tan() as f32;
         // the whole samples within reach and a ring at its end
         let r = (reach + 1e-4) as i64;
-        let whole = (-r..=r).flat_map(|x| (-r..=r).map(move |y| (x as f32, y as f32))).filter(|(x, y)| x.hypot(*y) <= reach + 1e-4);
-        let around: Vec<(f32, f32)> = whole.chain((0..16).map(|a| { let a = a as f32 * std::f32::consts::TAU / 16.0; (reach * a.cos(), reach * a.sin()) })).collect();
+        let whole = (-r..=r).flat_map(|x| (-r..=r).map(move |y| (x as f32, y as f32))).filter(|(x, y)| x.same_hypot(*y) <= reach + 1e-4);
+        let around: Vec<(f32, f32)> = whole.chain((0..16).map(|a| { let a = a as f32 * std::f32::consts::TAU / 16.0; (reach * a.same_cos(), reach * a.same_sin()) })).collect();
         // the first layer of the room is on the printer's bed
         let layers: Vec<usize> = if b.down { (0..g.n[b.axis]).rev().collect() } else { (0..g.n[b.axis]).collect() };
         let bed = layers.iter().position(|k| (0..g.n[u] * g.n[w]).any(|i| hold[k * step[b.axis] + i % g.n[u] * step[u] + i / g.n[u] * step[w]] < 0.0)).unwrap_or(0);
@@ -666,7 +666,7 @@ impl<'a> Leans<'a> {
     pub fn new(b: Build, o: &Outcome, fixed: &'a (dyn Fn(DVec3) -> bool + Sync)) -> Leans<'a> {
         let up = if b.down { -DVec3::AXES[b.axis] } else { DVec3::AXES[b.axis] };
         // (a little steeper, as what is stored is rounded; and upright walls can be so only to within a little)
-        Leans { up, flat: ((90.0 - b.overhang).min(85.0) + 0.2).to_radians().cos(), slope: (90.0 - b.overhang).min(85.0).to_radians().tan(), over: bed_of(b, o) + 0.02 * o.cell, fixed }
+        Leans { up, flat: ((90.0 - b.overhang).min(85.0) + 0.2).to_radians().same_cos(), slope: (90.0 - b.overhang).min(85.0).to_radians().same_tan(), over: bed_of(b, o) + 0.02 * o.cell, fixed }
     }
 
     /// Whether a triangle is too low, over the height from which that counts.

@@ -101,7 +101,7 @@ fn low_walls(m: &TriMesh, up: DVec3, over: f64, lowest: f64, held: &dyn Fn(DVec3
             continue;
         }
         // the angle of a wall from the bed is that of its normal from straight down
-        let angle = (-n.dot(up)).clamp(-1.0, 1.0).acos().to_degrees();
+        let angle = (-n.dot(up)).clamp(-1.0, 1.0).same_acos().to_degrees();
         if angle < lowest - 1e-3 && !held(at, n) {
             low.insert(t, angle);
         }
@@ -276,7 +276,7 @@ pub fn thinnest_place(mesh: &TriMesh, member: f64, not: &(dyn Fn(DVec3) -> bool 
     if !(size.is_finite() && size.min_element() > 0.0 && member > 0.0) {
         return None;
     }
-    let h = (member / 20.0).max((size.x * size.y * size.z / 8e6).cbrt());
+    let h = (member / 20.0).max((size.x * size.y * size.z / 8e6).same_cbrt());
     // (a little beside round numbers, on which corners like to lie)
     let from = lo - DVec3::new(0.4637, 0.5291, 0.4913) * h;
     let n = [0, 1, 2].map(|a| (size[a] / h) as usize + 3);
@@ -486,8 +486,8 @@ pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> 
     out.extend(with_places(j, q, l, o, false).filter(|_| hanging(o, l) == 0.0));
     if let Some(a) = l.making.plate {
         let along = DVec3::AXES[a];
-        let straight = STRAIGHT.to_radians().sin();
-        let bent = |s: &&Side| { let on = s.normal.dot(along).abs(); on > straight && on < STRAIGHT.to_radians().cos() };
+        let straight = STRAIGHT.to_radians().same_sin();
+        let bent = |s: &&Side| { let on = s.normal.dot(along).abs(); on > straight && on < STRAIGHT.to_radians().same_cos() };
         let off: f64 = all.iter().filter(bent).filter(|s| !placed(s.middle, 0.5 * o.cell) && !within(s.middle)).map(|s| s.area).sum();
         let axis = ["x", "y", "z"][a];
         out.push(keeps_or(off, whole, format!("All walls stand straight along {axis}."), format!("{off:.1} mm² of its walls ({:.1} %) do not stand straight along {axis}: the cut makes them so, and takes or leaves a little there.", 100.0 * off / whole.max(1e-9))));

@@ -4,6 +4,7 @@
 //! what its disc covers. A cell stays that no direction's tool takes. A direction goes from cell to cell by whole steps,
 //! so a tilted one is exact on the cells as well; what is only reached from between the directions given stays.
 
+use super::same::Same;
 use rayon::prelude::*;
 
 /// Largest and smallest with slopes, as norms of this power.
@@ -43,11 +44,11 @@ impl So {
         let new = of.clone().fold(self.most, f64::max);
         if new > 0.0 {
             // the sum so far by the new largest
-            self.sum = if self.most > 0.0 { self.sum * (self.most / new).powf(POWER) } else { 0.0 };
-            self.sum += of.map(|v| (v.max(0.0) / new).powf(POWER)).sum::<f64>();
+            self.sum = if self.most > 0.0 { self.sum * (self.most / new).same_powf(POWER) } else { 0.0 };
+            self.sum += of.map(|v| (v.max(0.0) / new).same_powf(POWER)).sum::<f64>();
         }
         self.most = new;
-        if new > 0.0 { new * self.sum.powf(1.0 / POWER) } else { 0.0 }
+        if new > 0.0 { new * self.sum.same_powf(1.0 / POWER) } else { 0.0 }
     }
 }
 
@@ -67,12 +68,12 @@ pub struct Milled {
 /// The `POWER`-norm of some values from 0 to about 1.
 fn largest(values: impl Iterator<Item = f64> + Clone) -> f64 {
     let most = values.clone().fold(0.0, f64::max);
-    if most <= 0.0 { 0.0 } else { most * values.map(|v| (v.max(0.0) / most).powf(POWER)).sum::<f64>().powf(1.0 / POWER) }
+    if most <= 0.0 { 0.0 } else { most * values.map(|v| (v.max(0.0) / most).same_powf(POWER)).sum::<f64>().same_powf(1.0 / POWER) }
 }
 
 /// The slope of [`largest`] by one of its values.
 fn share(v: f64, largest: f64) -> f64 {
-    if v <= 0.0 || largest <= 0.0 { 0.0 } else { (v / largest).powf(POWER - 1.0) }
+    if v <= 0.0 || largest <= 0.0 { 0.0 } else { (v / largest).same_powf(POWER - 1.0) }
 }
 
 /// The directions from which a tool comes that turns round an axis: every 22.5 or 26.6 degrees.

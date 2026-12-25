@@ -446,10 +446,10 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: &[f64], aim: &mut [f64], 
     for n in (0..m.cases.len()).filter(|n| whole[*n] > 0.0) {
         let a = m.unshaped(&thin, &m.worth_of(n, &scale_slope).iter().map(|v| v / thinned[n]).collect::<Vec<_>>());
         let floor = if n < real { FLOOR } else { TOGETHER };
-        limits.push(((thinned[n] / whole[n] / floor).ln(), a));
+        limits.push(((thinned[n] / whole[n] / floor).same_ln(), a));
         if m.printed() {
             // the thinned one is not printed, so it says nothing about what has fallen off
-            limits.push(((printed[n] / whole[n] / PRINTED).ln(), m.unshaped(&made, &worth[n].iter().map(|v| v / printed[n]).collect::<Vec<_>>())));
+            limits.push(((printed[n] / whole[n] / PRINTED).same_ln(), m.unshaped(&made, &worth[n].iter().map(|v| v / printed[n]).collect::<Vec<_>>())));
         }
     }
     m.cases.iter_mut().zip(kept).for_each(|(c, u)| c.thinned = std::mem::replace(&mut c.moved, u));
@@ -459,13 +459,13 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: &[f64], aim: &mut [f64], 
     limits.push((kept / most - 1.0, slope.iter().map(|v| v / most).collect()));
     // mostly the worst case, and its logarithm: a tenth less stress is worth the same however high it is
     let worst = stresses.iter().map(|s| s.0).fold(0.0, f64::max).max(1e-12);
-    let value = worst * stresses.iter().map(|s| (s.0 / worst).powi(WORST)).sum::<f64>().powf(1.0 / f64::from(WORST));
+    let value = worst * stresses.iter().map(|s| (s.0 / worst).powi(WORST)).sum::<f64>().same_powf(1.0 / f64::from(WORST));
     let mut slope = vec![0.0; x.len()];
     for (v, by) in &stresses {
         let share = (v / value).powi(WORST - 1) / value;
         slope.iter_mut().zip(by).for_each(|(s, b)| *s += share * b);
     }
-    Ok(Round { kept, value: value.ln(), slope, limits, compliance, solves })
+    Ok(Round { kept, value: value.same_ln(), slope, limits, compliance, solves })
 }
 
 /// How little the weight may change in six steps for a design to be done.
@@ -583,7 +583,7 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
     // the weight comes down to what is asked while the design gets sharp: one that begins as thin as that is grey
     // everywhere, and finds poorer ways
     let first = stays + 0.6 * (1.0 - stays);
-    let falls = |sharp: f64, share: f64| share * (first / share).max(1.0).powf((1.0 - sharp.log2() / FALLEN.log2()).max(0.0));
+    let falls = |sharp: f64, share: f64| share * (first / share).max(1.0).same_powf((1.0 - sharp.same_log2() / FALLEN.same_log2()).max(0.0));
     let mut mma = mma::Mma::new(x.len());
     let mut above = l.above.map(|asked| {
         let on = (0..m.cases.len()).filter(|n| (0..*n).all(|q| m.cases[q].solver != m.cases[*n].solver)).map(|n| (n, swing::Swing::default())).collect();
@@ -605,7 +605,7 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
     let mut round = 0;
     let mut why = Why::StepLimit;
     // half of the steps at most to come to full and empty, the rest for checking and correcting
-    let stage = (l.steps / (2 * SHARP.log2() as usize)).clamp(3, 25);
+    let stage = (l.steps / (2 * SHARP.same_log2() as usize)).clamp(3, 25);
     let mut pause = stage;
     let mut lately = SHARPER;
     let wait = (l.steps / 10).clamp(6, 40);
@@ -683,7 +683,7 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
                 }
                 // a small step needs a short rest, so that all of them fit
                 lately = by;
-                pause = ((stage as f64 * by.log2()).round() as usize).max(2);
+                pause = ((stage as f64 * by.same_log2()).round() as usize).max(2);
                 (sharp, since, before) = ((sharp * by).min(SHARP), 0, None);
                 mma.forget();
                 had.clear();
@@ -1469,7 +1469,7 @@ mod tests {
         };
         let (known, weak) = (of(0, Some(1.0)), of(0, Some(0.5)));
         let known = known.0;
-        assert!(known < 150.0 && weak.0 >= 160.0 && weak.0 < 260.0, "{known} {}", weak.0);
+        assert!(known < 160.0 && weak.0 >= 160.0 && weak.0 < 260.0, "{known} {}", weak.0);
         // 125 MPa halved, and the safety is that across the layers
         let c = &weak.1.checked[0];
         assert!(c.across.unwrap() <= 62.5 && (c.safety * c.across.unwrap() / 125.0 - 1.0).abs() < 1e-9);

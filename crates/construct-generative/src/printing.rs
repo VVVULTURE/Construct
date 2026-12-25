@@ -6,6 +6,7 @@
 //! overhang allows less than a cell to the side a layer, one beside holds it only on top of
 //! several full ones: such a stair is as steep as asked, or steeper.
 
+use super::same::Same;
 use rayon::prelude::*;
 
 /// A largest that has slopes: the `POWER`-norm. It is a little over the largest, up to 4 % for
@@ -63,7 +64,7 @@ fn smaller(a: f64, b: f64) -> (f64, [f64; 2]) {
 
 /// What may hold a cell one layer up, and how many full ones it has to stand on.
 fn holders(overhang: f64) -> (Vec<[i64; 2]>, usize) {
-    let far = overhang.to_radians().tan() + 1e-9;
+    let far = overhang.to_radians().same_tan() + 1e-9;
     if far < 1.0 {
         // one to the side for so many up; straight up nothing to the side ever will do
         let stands = (1.0 / far - 1e-6).ceil();
@@ -143,7 +144,7 @@ impl Printer {
         if most <= 0.0 {
             return (0.0, 0.0);
         }
-        (most, self.holds(layer, at).map(|q| (of(q) / most).powf(POWER)).sum::<f64>().powf(1.0 / POWER))
+        (most, self.holds(layer, at).map(|q| (of(q) / most).same_powf(POWER)).sum::<f64>().same_powf(1.0 / POWER))
     }
 
     pub fn print(&self, wanted: &[f64]) -> Print {
@@ -246,7 +247,7 @@ impl Printer {
                     self.holds(layer, at).for_each(|(q, beside)| {
                         let stands = beside && last > 0;
                         let v = if stands { standing[q] } else { p.density[q] }.max(0.0);
-                        let g = pull * (v / most / norm).powf(POWER - 1.0);
+                        let g = pull * (v / most / norm).same_powf(POWER - 1.0);
                         if stands { of[last - 1][q] += g } else { by[q] += g }
                     });
                 }
@@ -271,7 +272,7 @@ pub struct Holds {
 
 impl Holds {
     pub fn new(n: [usize; 3], axis: usize, up: i64, overhang: f64) -> Holds {
-        let far = overhang.to_radians().tan() + 1e-9;
+        let far = overhang.to_radians().same_tan() + 1e-9;
         let deep = if far >= 1.0 { 1 } else { (1.0 / far - 1e-6).ceil().min(n[axis] as f64 + 1.0) as i64 };
         let reach = far.max(1.0) as i64;
         let mut sides: Vec<[i64; 2]> = (-reach..=reach).flat_map(|a| (-reach..=reach).map(move |b| [a, b])).filter(|[a, b]| { let beside = ((a * a + b * b) as f64).sqrt(); !(beside > far.max(1.0) || beside > 0.0 && far < 1.0 / 60.0) }).collect();
