@@ -45,6 +45,8 @@ pub(super) struct TriesUi {
     pictures: std::collections::HashMap<String, Picture>,
     /// Which kept outcomes are up to date, at a state of the design.
     fresh: Option<((u64, String), Vec<bool>)>,
+    /// What those of older versions have to say, at the same state.
+    older: Vec<Option<construct_io::generative::Older>>,
 }
 
 /// The outcome whose shape is being made to be added.
@@ -423,6 +425,7 @@ impl App {
         let now = (self.design_hash(), format!("{:?}{}", self.doc.joins, all.iter().map(|o| o.stamp.as_str()).collect::<String>()));
         if t.fresh.as_ref().is_none_or(|f| f.0 != now) {
             let Some(sc) = self.scene.clone() else { return };
+            t.older = all.iter().map(|o| construct_io::generative::older(&sc, &self.doc, o)).collect();
             t.fresh = Some((now, all.iter().map(|o| o.failed.is_empty() && stamp_now(&sc, &self.doc, o).as_ref() == Some(&o.stamp)).collect()));
         }
         let fresh = t.fresh.as_ref().map(|f| f.1.clone()).unwrap_or_default();
@@ -488,7 +491,16 @@ impl App {
                 };
                 ui.label(words).on_hover_text(o.asked());
                 let (col, said) = if o.unloaded && o.holds { (NEED, o.result()) } else if o.holds { (if o.verdict() == Verdict::Holds && !o.supports { DONE } else { NEED }, o.result()) } else if o.pieces > 1 { (BAD, format!("does not hold: it is in {} pieces", o.pieces)) } else { (BAD, "the limits are not met".into()) };
-                ui.colored_label(col, said);
+                // (what is told of an older one goes before whether it holds)
+                let older = t.older.get(i).cloned().flatten();
+                if let Some(a) = older.as_ref().filter(|a| a.useless) {
+                    ui.colored_label(BAD, &a.said);
+                } else {
+                    ui.colored_label(col, said);
+                }
+                if let Some(a) = older.filter(|a| !a.useless) {
+                    ui.colored_label(NEED, a.said);
+                }
                 for m in &o.process {
                     ui.colored_label(if o.process_off { NEED } else { DONE }, m);
                 }

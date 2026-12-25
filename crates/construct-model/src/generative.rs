@@ -3,6 +3,10 @@
 use crate::{BodyId, FaceRef, FeatureId};
 use serde::{Deserialize, Serialize};
 
+fn first(way: &u32) -> bool {
+    *way == 0
+}
+
 fn no(b: &bool) -> bool {
     !b
 }
@@ -605,6 +609,9 @@ pub struct JoinOutcome {
     pub process: Vec<String>,
     #[serde(skip_serializing_if = "no")]
     pub process_off: bool,
+    /// Which way its smooth shape is made from its cells: 0 as up to version 0.1.0.240, 1 since. Its figures are of the shape it had.
+    #[serde(skip_serializing_if = "first")]
+    pub smoothing: u32,
     /// It is printed, and something of it hangs in the air.
     #[serde(skip_serializing_if = "no")]
     pub supports: bool,

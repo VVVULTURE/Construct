@@ -242,9 +242,18 @@ fn pad_distance(s: &Spot, p: DVec3) -> Option<f64> {
     }
 }
 
+/// How the smooth surface of a print is made. What was kept is made again the way it was made then, as its figures are of that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Smoothing {
+    /// As up to version 0.1.0.240: dents in leaning sides are cut off, and arches end in a flat strip.
+    First,
+    /// Dents are filled from beneath, and arches close in a ridge.
+    Ridged,
+}
+
 /// The smooth surface of what [`lightest`] found for a [`join`], made so many mm fuller than its cells.
-pub fn smooth_mesh(j: &Join, q: &Joined, l: &Light, o: &Outcome, fuller: f64, thicker: &[Thicker]) -> Result<TriMesh, String> {
-    Ok(shaper(j, q, l, o, true)?(fuller, thicker)?.mesh)
+pub fn smooth_mesh(j: &Join, q: &Joined, l: &Light, o: &Outcome, fuller: f64, thicker: &[Thicker], how: Smoothing) -> Result<TriMesh, String> {
+    Ok(shaper(j, q, l, o, true, how)?(fuller, thicker)?.mesh)
 }
 
 /// The surface as it was found.
@@ -257,7 +266,7 @@ pub(crate) type Shaper<'a> = Box<dyn Fn(f64, &[Thicker]) -> Result<Shape, String
 
 /// Makes the smooth surface for any fullness in mm, with the pads of points in it or without them: then
 /// it reaches into them as it does into bodies.
-pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcome, with_pads: bool) -> Result<Shaper<'a>, String> {
+pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcome, with_pads: bool, how: Smoothing) -> Result<Shaper<'a>, String> {
     if o.field.len() != o.solid.len() {
         return Err("the design was kept without what a smooth shape is made from".into());
     }
@@ -328,7 +337,7 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
         let (pads, bodies) = if with_pads { (&pads, &bodies) } else { (&none, &both) };
         let make = |exact: &Exact, hold: &[f32]| {
             let mut field: Vec<f32> = (0..g.count()).into_par_iter().map(|e| (free[e] - there[e]).min(pads[e]).max(hold[e])).collect();
-            made(&mut field, l, &g, bodies, pads, hold);
+            made(&mut field, l, &g, bodies, pads, hold, how);
             let (raw, _, hollows) = from_field(&field, g.o, g.step, g.n);
             // where corners put right would fold the surface, in the crease beside a pad, they are only
             // kept out of where nothing may be
@@ -338,7 +347,7 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
                 exact.correct(&mut mesh, g.step, &folds, with_pads);
                 let found = crossings(&mesh, g.step);
                 if found.is_empty() || folds.len() > 1000 || found.iter().all(|p| folds.contains(p)) {
-                    if let (Some(b), true) = (l.making.print, found.is_empty()) {
+                    if let (Some(b), true) = (l.making.print, found.is_empty() && how == Smoothing::Ridged) {
                         ridges(&mut mesh, &Leans::new(b, o, &|p| placed_near(q, o, p)), o.cell, g.step);
                     }
                     return Shape { mesh, hollows };
@@ -433,7 +442,7 @@ pub(crate) fn volume_with(j: &Join, mesh: &TriMesh, step: f64) -> f64 {
 
 /// Smooths what [`lightest`] found for a [`join`], and works its figures out again.
 pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -> Result<Smooth, String> {
-    let shape = shaper(j, q, l, o, true)?;
+    let shape = shaper(j, q, l, o, true, Smoothing::Ridged)?;
     let placed: Vec<bool> = (0..o.solid.len()).map(|e| q.places.iter().any(|p| p[e])).collect();
     let volume_of = |mesh: &TriMesh| volume_with(j, mesh, o.cell / 10.0);
     let made = strengthen(j, q, l, o, &shape, &|s| (&s.mesh, volume_of(&s.mesh)), stop)?;
@@ -536,7 +545,7 @@ pub(crate) fn struts(field: &mut [f32], b: Build, o: &Outcome, g: &Grid) {
 /// Smoothing rounds what a printer or a tool needs as it is. This takes away what leans out further than
 /// is printed without support, and fills what no tool gets to. `bodies` holds up and is in the way as well,
 /// and pads stay where they are, even if they begin above the bed.
-pub(crate) fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads: &[f32], hold: &[f32]) {
+pub(crate) fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads: &[f32], hold: &[f32], how: Smoothing) {
     let step = [1, g.n[0], g.n[0] * g.n[1]];
     if let Some(b) = l.making.print {
         let (u, w) = ((b.axis + 1) % 3, (b.axis + 2) % 3);
@@ -566,7 +575,7 @@ pub(crate) fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads:
         };
         // A leaning side comes out wavy, and all over a place that is a little too low would fall. So from the top down each
         // layer first gets beneath it what is further in than it may reach out: that fills those places, and ends by itself.
-        for k in layers[bed..].windows(2).rev() {
+        for k in layers[bed..].windows(2).rev().filter(|_| how == Smoothing::Ridged) {
             let under: Vec<f32> = (0..g.n[u] * g.n[w])
                 .into_par_iter()
                 .map(|i| {
@@ -1443,7 +1452,7 @@ pub(crate) mod tests {
         let mill = |sides: Vec<(usize, bool)>, hold: &[f32]| {
             let j = join_of(vec![], DVec3::ZERO);
             let mut f = shape.clone();
-            made(&mut f, &Light { making: Making { mill: Some(Milling::sides(&sides, 0.0)), ..Default::default() }, ..light(&j, 1) }, &g, &none, &none, hold);
+            made(&mut f, &Light { making: Making { mill: Some(Milling::sides(&sides, 0.0)), ..Default::default() }, ..light(&j, 1) }, &g, &none, &none, hold, Smoothing::Ridged);
             f.iter().filter(|v| **v < 0.0).count() as f64 * 0.125
         };
         // half the ball over a cylinder of its size down to the lowest sample

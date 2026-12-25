@@ -705,6 +705,48 @@ fn a_print_from_60_degrees_is_light() {
     a_print_is_light("60", 110.0);
 }
 
+/// Results of searches that were kept with the program of e41c093 (0.1.0.240) open with the shape they had, to which their figures
+/// belong, and say what their search lacked. New ones keep the new shape.
+#[test]
+fn kept_results_open_as_they_were() {
+    let open = |n: &str| {
+        let doc = construct_io::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(n)).unwrap();
+        let sc = scene(&doc);
+        (doc, sc)
+    };
+    let sizes = |m: &construct_mesh::TriMesh| { let a = construct_mesh::analyse(m, 45.0); (a.volume, a.area) };
+    let (doc, sc) = open("kept-by-0.1.0.240.construct");
+    let o = &doc.outcomes[0];
+    assert!(o.smoothing == 0 && (o.mass - 91.54).abs() < 0.01 && construct_io::generative::stamp_now(&sc, &doc, o).as_ref() == Some(&o.stamp));
+    let was = construct_io::generative::outcome_mesh(&sc, &doc, o).unwrap();
+    assert!((sizes(&was).0 - 5252.9).abs() < 0.1 && (sizes(&was).1 - 4013.5).abs() < 0.1 && was.triangle_count() == 22186, "{:?} {}", sizes(&was), was.triangle_count());
+    // its places are bodies: they are whole in the finished part, and no cells of them are kept to count
+    assert_eq!(construct_io::generative::older(&sc, &doc, o), None);
+    // marked as new, it is made the new way, and stays so when it is saved
+    let new = JoinOutcome { smoothing: 1, ..o.clone() };
+    let now = construct_io::generative::outcome_mesh(&sc, &doc, &new).unwrap();
+    assert!((sizes(&now).0 - 5266.0).abs() < 0.1 && (sizes(&now).1 - 4070.2).abs() < 0.1, "{:?}", sizes(&now));
+    let text = serde_json::to_string(&new).unwrap();
+    assert!(text.contains("smoothing") && !serde_json::to_string(o).unwrap().contains("smoothing") && serde_json::from_str::<JoinOutcome>(&text).unwrap() == new);
+    // pads on points: of the foot's 200 cells the search had 37, of the top's 188
+    let (doc, sc) = open("pads-by-0.1.0.240.construct");
+    let o = &doc.outcomes[0];
+    let a = construct_io::generative::older(&sc, &doc, o).unwrap();
+    assert!(!a.useless && a.said.contains("lacked 82 % of foot, 6 % of top") && a.said.contains("The finished part has all of it"), "{}", a.said);
+    // and it has: both pads are whole in it
+    let (_, q, _) = construct_io::generative::join_study(&sc, &doc, &doc.joins[0]).unwrap();
+    let there = construct_fea::cells_inside(&construct_io::generative::outcome_mesh(&sc, &doc, o).unwrap(), q.origin, q.problem.cell, q.dims);
+    assert!(q.places.iter().all(|p| p.iter().zip(&there).all(|(p, t)| !p || *t)));
+    // one that was left in cells has not, and must not be used
+    let cells = JoinOutcome { smooth: None, ..o.clone() };
+    let a = construct_io::generative::older(&sc, &doc, &cells).unwrap();
+    assert!(a.useless && a.said.contains("82 % of foot, 6 % of top hangs in the air and is MISSING"), "{}", a.said);
+    // when what it was made from is gone, nothing can be counted
+    let gone = JoinOutcome { stamp: "0".into(), ..cells.clone() };
+    assert!(construct_io::generative::older(&sc, &doc, &gone).unwrap().said.contains("Work it out again before you use it"));
+    assert_eq!(construct_io::generative::older(&sc, &doc, &JoinOutcome { smoothing: 1, ..cells }), None);
+}
+
 /// Nobody says what it has to carry: four shapes to choose from, stiff every way, and no word of how strong they are.
 fn joined_without_loads(cell: &str, steps: u32, which: &[usize]) {
     let (mut doc, _, _, _) = tie();

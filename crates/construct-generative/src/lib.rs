@@ -29,7 +29,7 @@ pub use making::{Build, Making, Milling};
 pub use measure::{Measured, hanging, measure, measure_cells, other_ways_up, places_hang, with_places};
 pub use milling::{all_round, round, unreached};
 pub use printing::unheld;
-pub use smooth::{Smooth, Thicker, smooth, smooth_mesh, stress_of};
+pub use smooth::{Smoothing, Smooth, Thicker, smooth, smooth_mesh, stress_of};
 pub use whole::{measure_part, smooth_part};
 pub use organic::{ACROSS, Organic, organic};
 pub use solid::{OTHERS, Solid, solid};

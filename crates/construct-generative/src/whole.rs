@@ -127,7 +127,7 @@ impl<'a> Shaper<'a> {
         // what stays is there in full, whether anything is beneath it or not
         let mut field: Vec<f32> = before.iter().zip(&self.stays).zip(&self.hold).map(|((a, s), b)| a.min(*s).max(*b)).collect();
         let none = vec![f32::INFINITY; g.count()];
-        made(&mut field, self.l, g, &none, &self.stays, &self.hold);
+        made(&mut field, self.l, g, &none, &self.stays, &self.hold, Smoothing::Ridged);
         // the design by itself: as it was where the printer or the tool changed nothing
         let design: Vec<f32> = before.iter().zip(&self.hold).zip(&field).map(|((a, h), f)| if (a.max(*h) - f).abs() < 1e-6 { *a } else { *f }).collect();
         let (raw, faces) = faces_round(&field, g, 1, 0.0);

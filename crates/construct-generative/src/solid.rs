@@ -369,7 +369,7 @@ pub fn solid(j: &Join, q: &Joined, l: &Light, o: &Outcome, not: usize, stop: &At
     }
     let g = Grid::round(o.origin, o.cell, o.dims);
     let exact = Exact::new(j, &g, o.cell);
-    let shape = shaper(j, q, l, o, false)?;
+    let shape = shaper(j, q, l, o, false, Smoothing::Ridged)?;
     let places: Vec<bool> = (0..o.solid.len()).map(|e| q.places.iter().any(|p| p[e])).collect();
     let placed = |p: DVec3| {
         let at = ((p - o.origin) / o.cell).floor();

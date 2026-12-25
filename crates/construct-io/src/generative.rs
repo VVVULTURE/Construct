@@ -1,7 +1,7 @@
 //! From the studies in a design that make a shape to what construct-generative works out.
 
 use construct_fea::Patch;
-use construct_generative::{Progress, Why, Build, Clear, Heat, Join, JoinCase, Joined, Light, Lightest, Smooth, Solid, Making, Milling, Most, Place, Push, Room, Spot};
+use construct_generative::{Progress, Why, Build, Clear, Heat, Join, JoinCase, Joined, Light, Lightest, Smooth, Smoothing, Solid, Making, Milling, Most, Place, Push, Room, Spot};
 use construct_mesh::TriMesh;
 use construct_model::command::Command;
 use construct_model::engine::{Scene, SceneBody, SceneBodyKind};
@@ -457,6 +457,7 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
         Ok((j, r, shape, smooth, measured)) => {
             o.process_off = measured.iter().any(|m| !m.keeps);
             o.supports = measured.iter().any(|m| m.supports);
+            o.smoothing = 1;
             o.process = measured.into_iter().map(|m| m.said).collect();
             let a = &r.outcome;
             (o.holds, o.settled, o.steps, o.pieces) = (r.holds, a.why == Why::Settled, a.steps, a.pieces);
@@ -502,7 +503,34 @@ pub fn time_a_step(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize,
 pub fn outcome_mesh(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<TriMesh, String> {
     let Some(how) = &o.smooth else { return outcome_cells(o).ok_or_else(|| "its shape cannot be read".into()) };
     let (_, j, q, light, found) = again(scene, doc, o)?;
-    construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller, &how.thicker.iter().map(|t| construct_generative::Thicker { at: DVec3::new(t[0], t[1], t[2]), by: t[3] }).collect::<Vec<_>>())
+    construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller, &how.thicker.iter().map(|t| construct_generative::Thicker { at: DVec3::new(t[0], t[1], t[2]), by: t[3] }).collect::<Vec<_>>(), if o.smoothing == 0 { Smoothing::First } else { Smoothing::Ridged })
+}
+
+/// What an outcome of an older version has to say, and whether it must not be used as it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Older {
+    pub said: String,
+    pub useless: bool,
+}
+
+/// Up to version 0.1.0.240 a print's search lost cells of its places that hang in the air. How much of a pad is missing is counted
+/// in the cells that were kept; of bodies no cells are kept. A smooth part has its pads and bodies whole all the same, and its
+/// figures are of that; one that is left in cells has not, and the figures are of what is left.
+pub fn older(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Option<Older> {
+    if o.smoothing != 0 || !o.failed.is_empty() || !matches!(o.wishes.made, Made::Printed { .. }) {
+        return None;
+    }
+    let lost = again(scene, doc, o).ok().map(|(_, j, q, _, found)| {
+        let own = j.places.iter().zip(&q.places).zip(&q.bodies).filter(|p| !*p.1);
+        own.map(|((p, cells), _)| (p.name.clone(), cells.iter().filter(|c| **c).count(), cells.iter().zip(&found.solid).filter(|c| *c.0 && !*c.1).count())).filter(|p| p.2 > 0).map(|(n, all, gone)| format!("{:.0} % of {n}", 100.0 * gone as f64 / all as f64)).collect::<Vec<_>>()
+    });
+    let which = lost.as_ref().filter(|l| !l.is_empty()).map(|l| l.join(", "));
+    Some(match (&o.smooth, which) {
+        (Some(_), Some(w)) => Older { said: format!("Worked out with an older version, whose search went by a print that lacked {w}. The finished part has all of it, and its figures are of that part. Worked out again it may get lighter."), useless: false },
+        (Some(_), None) => return None,
+        (None, Some(w)) => Older { said: format!("Worked out with an older version: {w} hangs in the air and is MISSING from this shape, and its figures are of what is left. Work it out again before you use it."), useless: true },
+        (None, None) => Older { said: "Worked out with an older version, which could lose parts of places that hang in the air, and then its figures are not those of your part. Work it out again before you use it.".into(), useless: true },
+    })
 }
 
 /// The stress in an outcome's new part `m`, see [`construct_generative::stress_of`].
@@ -514,7 +542,11 @@ pub fn outcome_stress(scene: &Scene, doc: &Document, o: &JoinOutcome, m: &TriMes
 /// The new part of an outcome as a solid, see [`into_solid`]. Takes seconds.
 pub fn outcome_solid(scene: &Scene, doc: &Document, o: &JoinOutcome, keep: bool, stop: &AtomicBool, look: &dyn Fn(&Document) -> Scene) -> Result<SolidPart, String> {
     let (s, j, q, light, found) = again(scene, doc, o)?;
-    into_solid(scene, doc, (&s, &j, &q, &light), &found, keep, stop, look)
+    let mut p = into_solid(scene, doc, (&s, &j, &q, &light), &found, keep, stop, look)?;
+    if let Some(o) = older(scene, doc, o) {
+        p.measured.insert(0, construct_generative::Measured { said: o.said, off: 0.0, keeps: !o.useless, supports: false });
+    }
+    Ok(p)
 }
 
 /// A new part as steps of a design, which were tried on it.
