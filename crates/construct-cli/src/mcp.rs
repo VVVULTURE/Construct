@@ -344,7 +344,7 @@ impl Server {
                     let what = format!("{}. {}: {}, {}, {}", i + 1, o.study, if o.material.is_empty() { "own material" } else { &o.material }, made_words(&o.wishes.made), o.wishes.member);
                     out += &match o.worst() {
                         _ if !o.failed.is_empty() => format!("{what}: no shape: {}\n", o.failed),
-                        Some((s, m)) => format!("{what}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}\n", o.mass, o.verdict().words()),
+                        Some((s, m)) => format!("{what}, {}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}\n", o.asked(), o.mass, o.verdict().words()),
                         None => format!("{what}: does not carry its loads\n"),
                     };
                 }
@@ -532,7 +532,7 @@ fn tools() -> Vec<Value> {
             &[],
         ),
         tool("run_topology", "Topology optimisation of the first study's body: keeps volume_fraction of it where it stiffens the part most under the study's supports and loads; optionally writes the shape as STL (a new file).", json!({ "volume_fraction": { "type": "number" }, "iterations": { "type": "integer" }, "shape_stl": { "type": "string" } }), &["volume_fraction"]),
-        tool("run_generative", "Make the lightest new part between the places of the document's join studies (add them with set_joins), for every material, way of making and thickness a study says to try. Keeps the outcomes with the document. Takes from seconds to many minutes.", json!({ "study": { "type": "string", "description": "one study by name; without it all" }, "solid": { "type": "boolean", "description": "add the best one that holds to the timeline as a solid joined with its places" } }), &[]),
+        tool("run_generative", "Make the lightest new part between the places of the document's join studies (add them with set_joins), for every material, way of making and thickness a study says to try. With `weighs` (g) or `fills` (% of the full room) in its wishes and an empty `safety` it is the strongest part of no more than that. A case can have `rise` (K warmer than when it was joined; held places stand still) and `yields`, the yield stress in MPa at that temperature: without it that of room temperature is taken, which is too high when it is hot. Keeps the outcomes with the document. Takes from seconds to many minutes.", json!({ "study": { "type": "string", "description": "one study by name; without it all" }, "solid": { "type": "boolean", "description": "add the best one that holds to the timeline as a solid joined with its places" } }), &[]),
         tool("run_buckling", "Linear buckling load factors of the first study (its loads times the factor buckle the part), lowest first.", json!({ "count": { "type": "integer" } }), &[]),
         tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(

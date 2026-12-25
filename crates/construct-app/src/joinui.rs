@@ -1,6 +1,6 @@
 //! The panel of the Generative workspace: a part between chosen places, from nothing. Places are picked
 //! in the view before or after the button that adds them.
-use super::light::{Effort, Finished, Num, Work, thickness_for, wishes_missing, wishes_ui};
+use super::light::{Effort, Finished, Num, Work, maybe, thickness_for, warm_ui, wishes_missing, wishes_ui};
 use super::sim::{NEED, Step, amount_field, mark, material_combo, step, three_fields};
 use super::*;
 use construct_generative::Lightest;
@@ -94,6 +94,12 @@ fn missing(s: &JoinStudy, there: &dyn Fn(BodyId) -> bool, cell: Option<f64>, num
         let amounts = c.acts.iter().flat_map(|a| a.force.iter().chain(&a.moment).flatten()).chain(c.gravity.iter().flatten());
         if amounts.chain(c.acts.iter().map(|a| &a.pressure)).any(|t| !none(t) && num(t, Dim::NONE).is_none()) || c.acts.iter().flat_map(|a| a.at.iter().flatten()).any(|t| !none(t) && len(t).is_none()) {
             out.push((2, "enter the amounts of the loads"));
+        }
+        if !none(&c.rise) && num(&c.rise, Dim::NONE).is_none() {
+            out.push((2, "enter how much warmer it is"));
+        }
+        if !none(&c.yields) && !num(&c.yields, Dim::NONE).is_some_and(|y| y > 0.0) {
+            out.push((2, "enter the yield stress at that temperature, or leave it empty"));
         }
     }
     if s.clear.iter().any(|c| !there(c.body)) {
@@ -292,7 +298,7 @@ impl App {
                     // what is held stays held as a rule
                     let mut c = s.cases.get(l.case).cloned().unwrap_or_default();
                     c.name = format!("Load case {}", s.cases.len() + 1);
-                    c.gravity = None;
+                    (c.gravity, c.rise, c.yields) = (None, String::new(), String::new());
                     c.acts.iter_mut().for_each(|a| *a = JoinAct { place: a.place, hold: a.hold, ..Default::default() });
                     s.cases.push(c);
                     l.case = s.cases.len() - 1;
@@ -339,6 +345,13 @@ impl App {
             }
             ui.separator();
             three_maybe(ui, "join-weight", "own weight", "m/s²", &mut c.gravity, ["0", "0", "-9.81"]);
+            maybe(ui, "join-warm", "warmer than when it was joined, by", &mut c.rise, "50", "K");
+            if c.rise.trim().is_empty() {
+                c.yields.clear();
+            } else {
+                warm_ui(ui, "join-yields", &mut c.yields);
+                ui.label(RichText::new("All of it gets as warm. Places that are held stand still and do not grow, and the new part is pressed against them; all others grow with it. If what holds them gets warm as well, enter only how much warmer the part is. Below 0 is colder.").weak().small());
+            }
         });
         // nothing is said of a place that is neither held nor pushed
         s.cases.iter_mut().for_each(|c| c.acts.retain(|a| *a != JoinAct { place: a.place, ..Default::default() }));
@@ -628,9 +641,65 @@ mod tests {
         assert_eq!(with(&|s| s.cases[0].acts[0].hold = [false; 3]), [2]);
         assert_eq!(with(&|s| s.cases[0].acts[1].force = None), [2]);
         assert_eq!(with(&|s| s.cases[0].acts[1].force = Some(["0", "0", "x"].map(String::from))), [2]);
+        // heat alone asks for no part, and its numbers have to be numbers
+        assert_eq!(with(&|s| (s.cases[0].rise, s.cases[0].acts[1].force) = ("50".into(), None)), [2]);
+        let warm = |t: &str, y: &str| with(&|s| (s.cases[0].rise, s.cases[0].yields) = (t.into(), y.into()));
+        assert_eq!([warm("50", ""), warm("-50", "180"), warm("hot", ""), warm("50", "0")], [vec![], vec![], vec![2], vec![2]]);
         assert_eq!(with(&|s| s.clear = vec![JoinClear { body: b(3), distance: "-1".into() }]), [3]);
         assert_eq!(with(&|s| s.room = JoinRoom::Body(b(9))), [4]);
         assert_eq!(with(&|s| s.wishes.safety.clear()), [5]);
+    }
+
+    /// Warm, and the strongest for its weight, by clicks from a study to its answer.
+    #[test]
+    fn a_warm_strong_part_is_asked_for_by_clicks() {
+        use super::super::logic::Run;
+        let mut r = Run::new();
+        r.size = egui::vec2(1800.0, 3000.0);
+        for x in ["0", "30"] {
+            let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "5".into(), y: "15".into(), z: "15".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x, "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+            r.a.apply(Command::AddFeature { name: None, kind, index: None });
+        }
+        r.shown();
+        let ids: Vec<BodyId> = r.a.scene.as_ref().unwrap().bodies.iter().map(|b| b.id).collect();
+        let mut s = fresh(&[]);
+        add_bodies(&mut s, &[(ids[0], "A".into()), (ids[1], "B".into())]);
+        act(&mut s.cases[0], 0).hold = [true; 3];
+        act(&mut s.cases[0], 1).force = Some(["1000", "0", "0"].map(String::from));
+        (s.cell, s.room, s.wishes.member, s.wishes.steps) = ("2.5 mm".into(), JoinRoom::Round("2.5 mm".into()), "5 mm".into(), 15);
+        r.a.apply(Command::SetJoins { joins: vec![s] });
+        r.a.set_space(Space::Generative);
+        let click = |r: &mut Run, name: &str| {
+            (0..12).for_each(|_| r.frame(vec![]));
+            r.click(name);
+            r.frame(vec![]);
+        };
+        let draft = |r: &Run| r.a.sim.join.draft.clone().unwrap();
+        click(&mut r, "join-warm");
+        assert_eq!(draft(&r).cases[0].rise, "50");
+        click(&mut r, "join-yields");
+        r.frame(vec![egui::Event::Text("180".into())]);
+        click(&mut r, "light-strongest");
+        assert_eq!((draft(&r).wishes.safety.as_str(), draft(&r).wishes.fills.as_str()), ("", "30"));
+        // emptied by the change to grams it waits for a number, and does not go back to a safety factor
+        click(&mut r, "light-weighs-g");
+        (0..3).for_each(|_| r.frame(vec![]));
+        assert!(!draft(&r).wishes.strongest() && draft(&r).wishes.safety.is_empty());
+        click(&mut r, "light-weighs");
+        r.frame(vec![egui::Event::Text("35".into())]);
+        assert_eq!((draft(&r).wishes.weighs.as_str(), draft(&r).cases[0].yields.as_str()), ("35", "180"));
+        click(&mut r, "join-save");
+        assert!(r.a.doc.joins[0] == draft(&r) && r.a.doc.joins[0].cases[0].rise == "50");
+        // and back to the lightest, which has its safety factor again
+        click(&mut r, "light-lightest");
+        assert_eq!((draft(&r).wishes.safety.as_str(), draft(&r).wishes.strongest()), ("2", false));
+        click(&mut r, "join-warm");
+        assert!(draft(&r).cases[0].rise.is_empty() && draft(&r).cases[0].yields.is_empty());
+        // the answer says what was asked for
+        let sc = r.a.scene.clone().unwrap();
+        let o = construct_io::generative::work_out(&sc, &r.a.doc, &r.a.doc.joins[0], 0, &Default::default(), &mut |_| true).unwrap();
+        println!("{} | {} {:.1} g {:?}", o.asked(), o.failed, o.mass, o.cases);
+        assert!(o.asked().starts_with("the strongest of no more than 35 g; Load case 1 50 K warmer, which alone makes ") && o.mass <= 35.0);
     }
 
     /// The loads stay with their places when one before them goes.

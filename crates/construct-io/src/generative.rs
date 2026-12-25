@@ -1,7 +1,7 @@
 //! From the studies in a design that make a shape to what construct-generative works out.
 
 use construct_fea::Patch;
-use construct_generative::{Progress, Why, Build, Clear, Join, JoinCase, Joined, Light, Lightest, Smooth, Solid, Making, Milling, Place, Push, Room, Spot};
+use construct_generative::{Progress, Why, Build, Clear, Heat, Join, JoinCase, Joined, Light, Lightest, Smooth, Solid, Making, Milling, Most, Place, Push, Room, Spot};
 use construct_mesh::TriMesh;
 use construct_model::command::Command;
 use construct_model::engine::{Scene, SceneBody, SceneBodyKind};
@@ -38,6 +38,11 @@ pub struct Wished {
     pub moves: Option<f64>,
 }
 
+/// The yield stress at a temperature (MPa), if one is given.
+pub fn yields(scene: &Scene, t: &str) -> Result<Option<f64>, String> {
+    Numbers(scene).maybe("the yield stress when it is warm", t, Dim::NONE)
+}
+
 /// Works out the numbers of some wishes.
 pub fn wishes(scene: &Scene, w: &Wishes) -> Result<Wished, String> {
     let n = Numbers(scene);
@@ -49,8 +54,15 @@ pub fn wishes(scene: &Scene, w: &Wishes) -> Result<Wished, String> {
         Made::Milled { from, radius } => making.mill = Some(Milling { sides: from.iter().map(side).collect(), radius: n.maybe("the tool radius", radius, Dim::LENGTH)?.unwrap_or(0.0) }),
         Made::Plate { axis } => making.plate = Some(*axis as usize),
     }
+    let weighs = match (n.maybe("the most it may weigh", &w.weighs, Dim::NONE)?, n.maybe("the share of the room", &w.fills, Dim::NONE)?) {
+        (Some(_), Some(_)) => return Err("the most it may weigh is given twice: in grams and as a share of the room".into()),
+        (Some(g), None) => Some(Most::Grams(g)),
+        (None, Some(s)) => Some(Most::Share(s / 100.0)),
+        (None, None) => None,
+    };
     let light = Light {
-        safety: n.of("the safety factor", &w.safety, Dim::NONE)?,
+        weighs,
+        safety: if weighs.is_some() { 0.0 } else { n.of("the safety factor", &w.safety, Dim::NONE)? },
         still: vec![],
         still_in: vec![],
         above: n.maybe("the lowest natural frequency", &w.above, Dim::NONE)?,
@@ -144,7 +156,9 @@ fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), 
         }
         // m/s² there, mm/s² here
         let gravity = c.gravity.as_ref().map(|g| n.three("the weight", g, Dim::NONE)).transpose()?.map(|g| g * 1000.0);
-        cases.push(JoinCase { name, held, pushes, gravity });
+        let yield_strength = n.maybe("the yield stress when it is warm", &c.yields, Dim::NONE)?;
+        let heat = n.maybe("how much warmer it is", &c.rise, Dim::NONE)?.filter(|t| *t != 0.0).map(|t| Heat { rise: construct_fea::TemperatureField::Uniform(t), yield_strength });
+        cases.push(JoinCase { name, held, pushes, gravity, heat });
     }
     // what a place lies against is in the way as well
     let mut clear: Vec<Clear> = Vec::new();
@@ -188,7 +202,9 @@ pub fn stamp(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<String, Str
     let (j, w) = read(scene, doc, s)?;
     // FNV-1a, 64 bit
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for b in format!("{j:?}{:?}{:?}", w.light, w.moves).bytes() {
+    // what came later is left out where it is not used: the stamps in older files stay what they are
+    let all = format!("{j:?}{:?}{:?}", w.light, w.moves).replace(", heat: None", "").replace(", weighs: None", "");
+    for b in all.bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
     Ok(format!("{h:016x}"))
@@ -201,9 +217,10 @@ pub fn stamp_now(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Option<Strin
     stamp(scene, doc, &JoinStudy { material: o.material.clone(), wishes: o.wishes.clone(), tries: Default::default(), ..s.clone() }).ok()
 }
 
-fn figures(checked: &[construct_generative::Checked]) -> Vec<CaseFigures> {
+fn figures(j: &Join, checked: &[construct_generative::Checked]) -> Vec<CaseFigures> {
+    let rise = |c: &JoinCase| match c.heat.as_ref()?.rise { construct_fea::TemperatureField::Uniform(t) => Some(t), _ => None };
     let there = |v: f64| v.is_finite().then_some(v);
-    checked.iter().map(|c| CaseFigures { name: c.name.clone(), stress: there(c.stress), safety: there(c.stress).and(there(c.safety)), movement: there(c.stress).and(there(c.movement)), frequency: c.frequency }).collect()
+    checked.iter().zip(&j.cases).map(|(c, of)| CaseFigures { rise: rise(of), heat_alone: c.heat_alone,  name: c.name.clone(), stress: there(c.stress), safety: there(c.stress).and(there(c.safety)), movement: there(c.stress).and(there(c.movement)), frequency: c.frequency }).collect()
 }
 
 /// The least safety of a smooth part by the study with cells half as large.
@@ -257,10 +274,10 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
             o.mass = o.volume * j.material.density / 1000.0;
             o.thinnest = a.thinnest(j.member);
             o.hanging = construct_generative::unheld(&a.solid, a.dims, 2, 1, 45.0).len();
-            o.cases = figures(&r.checked);
+            o.cases = figures(&j, &r.checked);
             o.shape = Some(shape);
             if let Some(s) = smooth {
-                (o.mass, o.volume, o.holds, o.cases) = (s.mass, s.volume, s.holds, figures(&s.checked));
+                (o.mass, o.volume, o.holds, o.cases) = (s.mass, s.volume, s.holds, figures(&j, &s.checked));
                 o.smooth = Some(Smoothed { fuller: s.fuller, off: s.off, finer: least_safety(&s), finer_holds: s.finer_holds });
             }
         }

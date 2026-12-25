@@ -43,6 +43,9 @@ pub struct JoinCase {
     pub pushes: Vec<(usize, Push)>,
     /// The acceleration that gives the part its weight (mm/s²).
     pub gravity: Option<DVec3>,
+    /// How much warmer everything is than when it was joined. The new part and the places grow with it, but for those that
+    /// are held: they stand still, as what they belong to is taken not to give way.
+    pub heat: Option<Heat>,
 }
 
 /// Something nothing of the new part may come nearer than this (mm).
@@ -352,7 +355,10 @@ pub fn join(j: &Join) -> Result<Joined, String> {
         if c.held.iter().all(|h| h.1 == 0) {
             return Err(format!("load case {}: nothing is held", c.name));
         }
-        if c.pushes.is_empty() && c.gravity.is_none() {
+        if let Some(Heat { rise: TemperatureField::Nodes { .. }, .. }) = c.heat {
+            return Err(format!("load case {}: a join takes one temperature for all of it", c.name));
+        }
+        if c.pushes.is_empty() && c.gravity.is_none() && c.heat.is_none() {
             return Err(format!("load case {}: nothing pushes on it", c.name));
         }
     }
@@ -489,7 +495,7 @@ pub fn join(j: &Join) -> Result<Joined, String> {
             loads.push(Load::Gravity { acceleration: a });
         }
         let sliding = c.held.iter().filter(|h| h.1 != 0).map(|(i, h)| SlidingSupport::within(meshes[*i].clone(), *h)).collect();
-        cases.push(Case { name: c.name.clone(), weight: 1.0, fixed: vec![], sliding, loads });
+        cases.push(Case { name: c.name.clone(), weight: 1.0, fixed: vec![], sliding, loads, heat: c.heat.clone() });
     }
     // where one place alone is held, what is pushed can only be carried by joining it to that one;
     // of the groups that makes, one place of each is pulled at with the first held, a little, so
@@ -521,6 +527,7 @@ pub fn join(j: &Join) -> Result<Joined, String> {
                 Load::Within { body: meshes[i].clone(), force: DVec3::new(side, 1.0, -side) * pull, at: middle, moment: DVec3::ZERO }
             })
             .collect(),
+        heat: None,
     });
     let problem = Problem { part: g.mesh(&may), material: j.material, cell: j.cell, cases, solid: meshes, empty: vec![], together: together.into_iter().collect() };
     // the problem's own grid begins where its room does
@@ -545,7 +552,7 @@ mod tests {
     }
 
     fn pull(held: &[usize], pushes: Vec<(usize, Push)>) -> JoinCase {
-        JoinCase { name: "pull".into(), held: held.iter().map(|h| (*h, HOLD_ALL)).collect(), pushes, gravity: None }
+        JoinCase { name: "pull".into(), held: held.iter().map(|h| (*h, HOLD_ALL)).collect(), pushes, gravity: None, heat: None }
     }
 
     /// Two plates 40 mm apart, as in samples/tie.
@@ -562,7 +569,7 @@ mod tests {
     }
 
     fn light(j: &Join, steps: usize) -> Light {
-        Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
+        Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
     }
 
     /// Runs it and looks at what has to be so in every result: one piece, all places whole,

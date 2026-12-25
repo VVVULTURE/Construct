@@ -11,8 +11,14 @@ fn no(b: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Wishes {
-    /// The yield stress over the highest stress allowed.
+    /// The yield stress over the highest stress allowed. Not asked for where the strongest part is.
     pub safety: String,
+    /// The strongest part that weighs no more than this (g), or than this share of its full room (%), in the place of the
+    /// lightest that is safe.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub weighs: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub fills: String,
     /// Smallest and largest thickness.
     pub member: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -31,7 +37,7 @@ pub struct Wishes {
 
 impl Default for Wishes {
     fn default() -> Self {
-        Wishes { safety: "2".into(), member: String::new(), thickest: String::new(), moves: String::new(), above: String::new(), mirror: [false; 3], made: Made::Any, steps: 150 }
+        Wishes { safety: "2".into(), weighs: String::new(), fills: String::new(), member: String::new(), thickest: String::new(), moves: String::new(), above: String::new(), mirror: [false; 3], made: Made::Any, steps: 150 }
     }
 }
 
@@ -69,6 +75,9 @@ pub struct LightestStudy {
     /// It has to hold in all stress studies, not only in the first.
     #[serde(skip_serializing_if = "no")]
     pub all: bool,
+    /// The yield stress at the temperatures of the studies that have one (MPa); empty for the material's own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub yields: String,
 }
 
 /// Where a point is.
@@ -133,6 +142,12 @@ pub struct JoinLoads {
     /// The part's own weight, by this acceleration (m/s²).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gravity: Option<[String; 3]>,
+    /// How much warmer all of it is than when it was joined (K), and the yield stress at that temperature (MPa) if it is
+    /// known; empty for the material's own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rise: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub yields: String,
 }
 
 /// A body the new part stays clear of, and by how much.
@@ -179,8 +194,13 @@ pub struct JoinStudy {
 }
 
 impl Wishes {
+    /// Whether the strongest part for a weight is asked for, and not the lightest that is safe.
+    pub fn strongest(&self) -> bool {
+        !self.weighs.trim().is_empty() || !self.fills.trim().is_empty()
+    }
+
     pub fn expressions(&mut self) -> Vec<&mut String> {
-        let mut t = vec![&mut self.safety, &mut self.member, &mut self.thickest, &mut self.moves, &mut self.above];
+        let mut t = vec![&mut self.safety, &mut self.weighs, &mut self.fills, &mut self.member, &mut self.thickest, &mut self.moves, &mut self.above];
         match &mut self.made {
             Made::Printed { overhang, .. } => t.push(overhang),
             Made::Milled { radius, .. } => t.push(radius),
@@ -212,6 +232,7 @@ impl JoinStudy {
                 t.push(&mut a.pressure);
             }
             t.extend(c.gravity.iter_mut().flatten());
+            t.extend([&mut c.rise, &mut c.yields]);
         }
         t.extend(self.clear.iter_mut().map(|c| &mut c.distance));
         if let JoinRoom::Round(m) = &mut self.room {
@@ -317,6 +338,11 @@ pub struct CaseFigures {
     /// The lowest natural frequency (Hz), where one was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frequency: Option<f64>,
+    /// How much warmer it was (K), and the highest stress of that alone (MPa).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rise: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heat_alone: Option<f64>,
 }
 
 /// Which cells of a box are filled, written short: lengths of empty and full runs in turn.
@@ -478,6 +504,28 @@ pub struct JoinOutcome {
 }
 
 impl JoinOutcome {
+    /// What was asked for beside the limits all have: how strong or how light, and how warm it was. With what the
+    /// temperature alone does.
+    pub fn asked(&self) -> String {
+        let w = &self.wishes;
+        let mut out = if !w.weighs.trim().is_empty() {
+            format!("the strongest of no more than {} g", w.weighs.trim())
+        } else if !w.fills.trim().is_empty() {
+            format!("the strongest of no more than {} % of its full room", w.fills.trim())
+        } else {
+            format!("the lightest with a safety of {}", w.safety.trim())
+        };
+        for c in &self.cases {
+            if let Some(t) = c.rise {
+                out += &format!("; {} {} K {}", c.name, t.abs(), if t < 0.0 { "colder" } else { "warmer" });
+                if let Some(h) = c.heat_alone {
+                    out += &format!(", which alone makes {h:.1} MPa");
+                }
+            }
+        }
+        out
+    }
+
     pub fn verdict(&self) -> Verdict {
         Verdict::new(self.holds, self.smooth.as_ref().and_then(|s| s.finer_holds))
     }

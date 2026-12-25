@@ -1,12 +1,13 @@
-//! `construct stress … --lightest S`: the least material that keeps a safety factor.
+//! `construct stress … --lightest S`: the least material that keeps a safety factor; `--strongest W`: the highest
+//! safety factor for a weight.
 
 use crate::opt;
-use construct_generative::{Build, Light, Milling, Making, Problem, Why, lightest};
+use construct_generative::{Build, Light, Milling, Making, Most, Problem, Why, lightest};
 use construct_model::engine::Scene;
 use construct_model::{BodyId, Document, FaceRef, StressStudy};
 
-/// The options with a value that only `--lightest` and `--optimize … --member` know.
-const VALUED: [&str; 12] = ["--thickest", "--mill", "--above", "--print", "--lightest", "--member", "--still", "--mirror", "--plate", "--solid", "--empty", "--threads"];
+/// The options with a value that only `--lightest`, `--strongest` and `--optimize … --member` know.
+const VALUED: [&str; 14] = ["--strongest", "--yield-at", "--thickest", "--mill", "--above", "--print", "--lightest", "--member", "--still", "--mirror", "--plate", "--solid", "--empty", "--threads"];
 
 pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy]) -> Result<(), String> {
     let (p, l) = read(args, scene, doc, studies)?;
@@ -33,7 +34,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
 /// Says what came out.
 pub fn tell(r: &construct_generative::Lightest, l: &Light) {
     let o = &r.outcome;
-    let why = if o.why == Why::Settled { "settled" } else { "stopped at the limit; more --iterations may make it lighter" };
+    let why = if o.why == Why::Settled { "settled" } else { "stopped at the limit; more --iterations may make it better" };
     println!("{:.2} g, {:.1}% of the room; {} cells, {} steps ({why}), {} piece{}", r.mass, o.kept * 100.0, o.density.len(), o.steps, o.pieces, if o.pieces == 1 { "" } else { "s" });
     println!("the finished shape in an ordinary stress study with the same cells:");
     for c in &r.checked {
@@ -41,7 +42,11 @@ pub fn tell(r: &construct_generative::Lightest, l: &Light) {
             println!("  {}: it does not carry this", c.name);
             continue;
         }
-        println!("  {}: highest stress {:.1} MPa, safety {:.2} of {}, moves up to {:.4} mm", c.name, c.stress, c.safety, l.safety, c.movement);
+        let of = if l.weighs.is_some() { String::new() } else { format!(" of {}", l.safety) };
+        println!("  {}: highest stress {:.1} MPa, safety {:.2}{of}, moves up to {:.4} mm", c.name, c.stress, c.safety, c.movement);
+        if let Some(h) = c.heat_alone {
+            println!("    the temperature alone makes {h:.1} MPa of that");
+        }
         if let (Some(f), Some(above)) = (c.frequency, l.above) {
             println!("    lowest natural frequency {f:.0} Hz, asked for {above} or more");
         }
@@ -69,7 +74,7 @@ pub fn tell(r: &construct_generative::Lightest, l: &Light) {
 
 fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy]) -> Result<(Problem, Light), String> {
     if let Some(f) = ["--optimize", "--worst", "--modes", "--buckling"].iter().find(|f| args.iter().any(|a| a == *f)) {
-        return Err(format!("{f} and --lightest are two different questions: ask one at a time"));
+        return Err(format!("{f} and the search for a part are two different questions: ask one at a time"));
     }
     if let Some(f) = VALUED.iter().find(|f| args.iter().any(|a| a == *f) && opt(args, f).is_none_or(|v| v.starts_with("--"))) {
         return Err(format!("{f} needs a value after it"));
@@ -108,18 +113,35 @@ fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy])
         let faces: Vec<FaceRef> = faces.split(',').map(|n| FaceRef { body, name: n.trim().into(), hint: None }).collect();
         still.push((construct_io::faces_of(scene, body, &faces)?, most.parse().map_err(|_| format!("--still needs a distance in mm, not {most}"))?));
     }
+    let weighs = match opt(args, "--strongest") {
+        Some(_) if args.iter().any(|a| a == "--lightest") => return Err("--lightest and --strongest are two different questions: ask one at a time".into()),
+        Some(v) => {
+            let (t, share) = v.strip_suffix('%').map_or((&v[..], false), |t| (t, true));
+            let n: f64 = t.trim().parse().map_err(|_| format!("--strongest needs the most it may weigh, 120 for grams or 40% of the full room, not {v}"))?;
+            Some(if share { Most::Share(n / 100.0) } else { Most::Grams(n) })
+        }
+        None => None,
+    };
     let l = Light {
-        safety: number("--lightest")?.ok_or("--lightest needs a safety factor, e.g. 2")?,
+        safety: if weighs.is_some() { 0.0 } else { number("--lightest")?.ok_or("--lightest needs a safety factor, e.g. 2")? },
+        weighs,
         still,
         still_in: vec![],
         above: number("--above")?,
         making,
-        member: number("--member")?.ok_or("--lightest needs --member, the smallest member size in mm")?,
+        member: number("--member")?.ok_or("--lightest and --strongest need --member, the smallest member size in mm")?,
         thickest: number("--thickest")?,
         steps: count("--iterations", 150)?,
         threads: count("--threads", 0)?,
     };
-    Ok((construct_io::optimisation(scene, doc, studies, &bodies("--solid")?, &bodies("--empty")?)?, l))
+    let mut p = construct_io::optimisation(scene, doc, studies, &bodies("--solid")?, &bodies("--empty")?)?;
+    if let Some(y) = number("--yield-at")? {
+        if p.cases.iter().all(|c| c.heat.is_none()) {
+            return Err("--yield-at is the yield stress at a study's temperature, and none of them has one".into());
+        }
+        p.cases.iter_mut().filter_map(|c| c.heat.as_mut()).for_each(|h| h.yield_strength = Some(y));
+    }
+    Ok((p, l))
 }
 
 #[cfg(test)]
@@ -148,6 +170,13 @@ mod tests {
         assert_eq!(get("--lightest 2 --member 4 --print z").unwrap().1.making.print, Some(Build { axis: 2, down: false, overhang: 45.0 }));
         let l = get("--lightest 2 --member 4 --mill +z,-x=1.5 --thickest 12").unwrap().1;
         assert_eq!((l.making.mill, l.thickest), (Some(Milling { sides: vec![(2, true), (0, false)], radius: 1.5 }), Some(12.0)));
+        assert_eq!(get("--strongest 40 --member 4").unwrap().1.weighs, Some(Most::Grams(40.0)));
+        assert_eq!(get("--strongest 35% --member 4").unwrap().1.weighs, Some(Most::Share(0.35)));
+        // a study's temperature is a load as well
+        let warm = StressStudy { delta_t: "60".into(), ..st.clone() };
+        let line: Vec<String> = "--lightest 2 --member 4 --yield-at 180".split(' ').map(String::from).collect();
+        let p = read(&line, &scene, &doc, &[warm, st.clone()]).unwrap().0;
+        assert_eq!(p.cases.iter().map(|c| c.heat.as_ref().map(|h| (h.rise.clone(), h.yield_strength))).collect::<Vec<_>>(), [Some((construct_fea::TemperatureField::Uniform(60.0), Some(180.0))), None]);
         for (line, said) in [
             ("--lightest 2", "--member"),
             ("--lightest --member 4", "--lightest needs a value"),
@@ -162,6 +191,10 @@ mod tests {
             ("--lightest 2 --member 4 --still nowhere=1", "not on the body"),
             ("--lightest 2 --member 4 --iterations -3", "needs a count"),
             ("--lightest 2 --member 4 --optimize 0.3", "one at a time"),
+            ("--lightest 2 --strongest 40 --member 4", "one at a time"),
+            ("--strongest heavy --member 4", "40% of the full room"),
+            ("--strongest 40", "--member"),
+            ("--lightest 2 --member 4 --yield-at 180", "none of them has one"),
         ] {
             let e = get(line).err().unwrap_or_else(|| panic!("{line} was taken"));
             assert!(e.contains(said), "{line}: {e}");

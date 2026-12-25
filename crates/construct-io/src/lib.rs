@@ -1040,14 +1040,11 @@ pub fn optimisation(scene: &Scene, doc: &Document, studies: &[construct_model::S
     let mut out: Option<construct_generative::Problem> = None;
     for st in studies {
         let (s, part) = fea_setup(scene, doc, st)?;
-        if s.temperature.is_some() {
-            return Err(format!("{}: heat cannot be a load here: leave the temperature out", st.name));
-        }
         let p = out.get_or_insert_with(|| construct_generative::Problem { part, material: s.material, cell: s.cell, cases: vec![], solid: vec![], empty: vec![], together: vec![] });
         if st.body != studies[0].body || s.material != p.material || s.cell != p.cell {
             return Err(format!("{} and {} have to be about the same body, material and cell size to be optimised together", studies[0].name, st.name));
         }
-        p.cases.push(construct_generative::Case { name: st.name.clone(), weight: 1.0, fixed: s.fixed, sliding: s.sliding, loads: s.loads });
+        p.cases.push(construct_generative::Case { name: st.name.clone(), weight: 1.0, fixed: s.fixed, sliding: s.sliding, loads: s.loads, heat: s.temperature.map(|rise| construct_generative::Heat { rise, yield_strength: None }) });
     }
     let mut p = out.ok_or("there is no stress study to optimise for")?;
     for (to, bodies) in [(&mut p.solid, solid), (&mut p.empty, empty)] {

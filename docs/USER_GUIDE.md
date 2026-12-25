@@ -311,6 +311,16 @@ typed point), say which are held and what pushes on the others, which bodies to 
 and how thick it must be and how it will be made. A run takes minutes. Under *Compare several* it does the
 same for other materials and thicknesses, and shows the outcomes side by side. Click an outcome's picture or its dot in the chart to see it in the view. *Add the shape* puts it in the design as a mesh, *Add as a solid* as a form you can edit, joined with its places; check the final part again by a strength study.
 
+Ask for the **Lightest that holds** with a safety factor, or for the **Strongest for its weight**: the highest safety
+factor that was found for so many grams, or for a share of the full room. Below a safety of 1 it is said not to hold.
+The same choice is in Simulation under *Lightest*.
+
+Tick **warmer than when it was joined** if it gets hot or cold in use. All of it gets as warm; places that are held stand
+still and do not grow, so the new part is pressed against them. More material does not help against that: when the
+temperature alone is too much, it says so. The figures of the materials are those of room temperature, and warm they are
+weaker: look up the yield stress at that temperature and enter it. In *Lightest* the temperature of the Strength tab
+counts; one from a heat study is that of the whole part, and the lighter one gets warm in another way.
+
 ## Components
 
 A component is a part or an assembly: bodies that belong together, move together and count as one part.

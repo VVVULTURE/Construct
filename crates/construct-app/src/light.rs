@@ -42,8 +42,12 @@ pub(super) fn wishes_missing(w: &Wishes, first: u8, cell: Option<f64>, num: Num)
     let mut out = Vec::new();
     let above = |t: &str, d: Dim| num(t, d).is_some_and(|v| v > 0.0);
     let asked = |t: &str| !t.trim().is_empty();
-    if !above(&w.safety, Dim::NONE) {
-        out.push((first, "enter a safety factor above 0"));
+    if asked(&w.weighs) && !above(&w.weighs, Dim::NONE) {
+        out.push((first, "enter the most it may weigh"));
+    } else if asked(&w.fills) && !num(&w.fills, Dim::NONE).is_some_and(|s| s > 0.0 && s <= 100.0) {
+        out.push((first, "enter how much of its room it may fill, up to 100 %"));
+    } else if !w.strongest() && !above(&w.safety, Dim::NONE) {
+        out.push((first, if asked(&w.safety) { "enter a safety factor above 0" } else { "enter a safety factor above 0, or the most it may weigh" }));
     }
     let member = num(&w.member, Dim::LENGTH).filter(|m| *m > 0.0);
     if member.is_none() {
@@ -89,8 +93,20 @@ pub(super) fn wishes_missing(w: &Wishes, first: u8, cell: Option<f64>, num: Num)
     out
 }
 
+/// The yield stress at a temperature, and what is not known without it.
+pub(super) fn warm_ui(ui: &mut egui::Ui, key: &str, yields: &mut String) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Yield stress at that temperature");
+        let r = amount_field(ui, yields, 50.0);
+        mark(ui, key, &r);
+        ui.label("MPa");
+    });
+    let said = if yields.trim().is_empty() { "The material's figures are those of room temperature, and warm it is weaker: look the figure up and enter it. Empty, that of room temperature is taken, and the part can be too weak." } else { "All other figures of the material stay those of room temperature." };
+    ui.label(RichText::new(said).color(NEED).small());
+}
+
 /// An optional amount: a tick, and the amount when it is ticked.
-fn maybe(ui: &mut egui::Ui, key: &str, label: &str, text: &mut String, first: &str, unit: &str) {
+pub(super) fn maybe(ui: &mut egui::Ui, key: &str, label: &str, text: &mut String, first: &str, unit: &str) {
     ui.horizontal(|ui| {
         // an empty text is not asked for; one being typed anew stays open
         let id = ui.scope_id().with(key);
@@ -115,12 +131,47 @@ pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &
     let state = |n: u8| missing.iter().find(|m| m.0 == n).map_or(Step::Done, |m| Step::Need(m.1));
     let mut typed = false;
     step(ui, first, "How strong?", state(first), |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Safety factor");
-            let r = amount_field(ui, &mut w.safety, 50.0);
-            mark(ui, "light-safety", &r);
+        // emptied while it is being typed, the weight is still what is asked for: no safety factor stands there then
+        let now = w.strongest() || w.safety.is_empty();
+        let mut to = now;
+        ui.horizontal_wrapped(|ui| {
+            let r = ui.radio_value(&mut to, false, "Lightest that holds");
+            mark(ui, "light-lightest", &r);
+            let r = ui.radio_value(&mut to, true, "Strongest for its weight");
+            mark(ui, "light-strongest", &r);
         });
-        ui.label(RichText::new("2 means it could take twice the stress before it bends for good.").weak().small());
+        if to != now {
+            (w.weighs, w.fills) = (String::new(), String::new());
+            if to { (w.safety, w.fills) = (String::new(), "30".into()) } else { w.safety = "2".into() }
+        }
+        if to {
+            let grams = !w.weighs.is_empty() || ui.data(|d| d.get_temp::<bool>(egui::Id::new("light-grams"))).unwrap_or(false) && w.fills.is_empty();
+            let mut in_grams = grams;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("It may weigh no more than");
+                let r = amount_field(ui, if grams { &mut w.weighs } else { &mut w.fills }, 50.0);
+                mark(ui, "light-weighs", &r);
+                let r = ui.selectable_value(&mut in_grams, true, "g");
+                mark(ui, "light-weighs-g", &r);
+                ui.selectable_value(&mut in_grams, false, "% of its full room");
+            });
+            if in_grams != grams {
+                ui.data_mut(|d| d.insert_temp(egui::Id::new("light-grams"), in_grams));
+                (w.weighs, w.fills) = (String::new(), String::new());
+            }
+            ui.label(RichText::new("With all that has to stay. It gets the highest safety factor that was found for that weight, over all load cases; read below whether that is enough.").weak().small());
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Safety factor");
+                let r = amount_field(ui, &mut w.safety, 50.0);
+                mark(ui, "light-safety", &r);
+                // (emptied, it is still the lightest that is asked for)
+                if w.safety.is_empty() {
+                    w.safety = " ".into();
+                }
+            });
+            ui.label(RichText::new("2 means it could take twice the stress before it bends for good.").weak().small());
+        }
     });
     step(ui, first + 1, "How thick?", state(first + 1), |ui| {
         ui.horizontal(|ui| {
@@ -432,7 +483,7 @@ impl<Q: Clone + PartialEq> Work<Q> {
         let r = &f.light;
         let (col, text) = match f.unsure {
             Some(t) if r.holds => (NEED, t),
-            _ => verdict(r),
+            _ => verdict(r, &f.asked),
         };
         ui.colored_label(col, RichText::new(text).strong().size(15.0));
         for a in advice(r, &f.asked) {
@@ -448,6 +499,9 @@ impl<Q: Clone + PartialEq> Work<Q> {
             let name = if r.checked.len() > 1 { format!("{}: ", c.name) } else { String::new() };
             if c.stress.is_finite() {
                 rows.push((format!("{name}Highest stress"), format!("{:.1} MPa, safety {:.2}", c.stress, c.safety)));
+                if let Some(h) = c.heat_alone {
+                    rows.push((format!("{name}The temperature alone"), format!("{h:.1} MPa")));
+                }
                 rows.push((format!("{name}Moves at most"), format!("{:.4} mm", c.movement)));
             }
             if let Some(f) = c.frequency {
@@ -495,8 +549,10 @@ pub(super) fn thickness_for(cell: f64) -> String {
 }
 
 /// Whether the answer holds, in one line.
-fn verdict(r: &Lightest) -> (Color32, &'static str) {
-    if r.holds {
+fn verdict(r: &Lightest, asked: &Light) -> (Color32, &'static str) {
+    if r.holds && asked.weighs.is_some() {
+        (DONE, "The strongest that was found for its weight: read its safety")
+    } else if r.holds {
         (DONE, "It holds, with the safety asked for")
     } else if r.checked.iter().any(|c| !c.stress.is_finite()) {
         (BAD, "It does not hold: this shape does not carry its loads")
@@ -511,8 +567,11 @@ fn advice(r: &Lightest, asked: &Light) -> Vec<String> {
     if !r.holds {
         let most: Vec<f64> = asked.still.iter().map(|s| s.1).chain(asked.still_in.iter().map(|s| s.1)).collect();
         for c in &r.checked {
-            if c.safety < asked.safety {
-                out.push(format!("{}: safety {:.2} where {} was asked for.", c.name, c.safety, asked.safety));
+            if c.safety < asked.asks() {
+                out.push(if asked.weighs.is_some() { format!("{}: safety {:.2}. Below 1 it bends for good: allow more weight.", c.name, c.safety) } else { format!("{}: safety {:.2} where {} was asked for.", c.name, c.safety, asked.safety) });
+            }
+            if let Some(h) = c.heat_alone.filter(|h| *h * asked.asks() > c.safety * c.stress) {
+                out.push(format!("{}: the temperature alone makes {h:.0} MPa, more than is allowed. No amount of material helps against that: let it grow somewhere, or keep it cooler.", c.name));
             }
             if let Some((far, most)) = c.still.iter().zip(&most).find(|(a, b)| a > b) {
                 out.push(format!("{}: a loaded place moves {far:.4} mm where {most} mm were allowed.", c.name));
@@ -582,6 +641,17 @@ impl App {
         });
         // other bodies can mark what stays and what has to be clear
         let others: Vec<(BodyId, String)> = self.scene.iter().flat_map(|s| &s.bodies).filter(|b| Some(b.id) != st.as_ref().map(|s| s.body) && matches!(b.kind, SceneBodyKind::Solid { .. })).map(|b| (b.id, b.name.clone())).collect();
+        // a temperature in the Strength tab is a load as any other
+        let hot = |s: &StressStudy| s.thermal.is_some() || !s.delta_t.trim().is_empty() && num(&s.delta_t, Dim::NONE) != Some(0.0);
+        let warm = st.as_ref().is_some_and(hot) || ask.all && self.doc.studies.iter().skip(1).any(hot);
+        if warm {
+            warm_ui(ui, "light-yields", &mut ask.yields);
+            if st.as_ref().is_some_and(|s| s.thermal.is_some()) {
+                ui.label(RichText::new("The temperatures are those of the whole part. With less material it gets warm in another way: work out the temperatures of the new part again.").color(NEED).small());
+            }
+        } else {
+            ask.yields.clear();
+        }
         let LightestStudy { wishes, solid, empty, .. } = &mut ask;
         l.by_hand |= wishes_ui(ui, wishes, 2, &missing, "loaded faces", &EFFORT, |ui| {
             for (id, name) in &others {
@@ -620,7 +690,9 @@ impl App {
                 if a.all {
                     studies.extend(doc.studies.iter().skip(1).cloned());
                 }
-                let p = construct_io::optimisation(sc, doc, &studies, &a.solid, &a.empty)?;
+                let mut p = construct_io::optimisation(sc, doc, &studies, &a.solid, &a.empty)?;
+                let yields = construct_io::generative::yields(sc, &a.yields)?;
+                p.cases.iter_mut().filter_map(|c| c.heat.as_mut()).for_each(|h| h.yield_strength = yields);
                 let mut w = construct_io::generative::wishes(sc, &a.wishes)?;
                 if let Some(most) = w.moves {
                     for l in &st.loads {
@@ -694,6 +766,10 @@ mod tests {
         assert_eq!((steps(&a, Some(4.0 / 1.5)), steps(&a, Some(3.0))), (vec![], vec![3]));
         let with = |f: &dyn Fn(&mut Wishes)| { let mut w = a.clone(); f(&mut w); steps(&w, None) };
         assert_eq!(with(&|w| w.safety = "0".into()), [2]);
+        // the strongest needs no safety factor, but the weight
+        let strong = |g: &str, p: &str| with(&|w| (w.safety, w.weighs, w.fills) = (String::new(), g.into(), p.into()));
+        assert_eq!([strong("50", ""), strong("", "30"), strong("", "100")], [none.clone(), none.clone(), none.clone()]);
+        assert_eq!([strong("", ""), strong("0", ""), strong("x", ""), strong("", "101"), strong("", "0")], [[2], [2], [2], [2], [2]]);
         assert_eq!(with(&|w| w.member.clear()), [3]);
         assert_eq!((with(&|w| w.thickest = "5.9".into()), with(&|w| w.thickest = "6".into())), (vec![3], none.clone()));
         let milled = |from: &[usize]| Made::Milled { from: from.iter().map(|i| way(*i)).collect(), radius: String::new() };

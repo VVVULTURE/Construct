@@ -39,6 +39,8 @@ pub struct Smooth {
 
 /// Samples for each cell, along an edge.
 pub(crate) const FINE: usize = 2;
+/// The same for one that may only weigh so much: thinner, while it is too heavy.
+const THINNER: [f64; 5] = [0.0, -0.05, -0.1, -0.2, -0.3];
 /// How much fuller it is made, one after the other, while it misses a limit (cells).
 pub(crate) const FULLER: [f64; 7] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.45];
 /// An edge between corners on a round surface may be this far off it (mm).
@@ -226,14 +228,21 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
 pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -> Result<Smooth, String> {
     let shape = shaper(j, q, l, o, true)?;
     let placed: Vec<bool> = (0..o.solid.len()).map(|e| q.places.iter().any(|p| p[e])).collect();
+    // what is a body counts by its exact shape, of the new part what is beside that
+    let exactly: f64 = j.places.iter().map(|p| if let Spot::Body(m) = &p.spot { construct_mesh::analyse(m, 45.0).volume } else { 0.0 }).sum();
+    let volume_of = |mesh: &TriMesh| {
+        let (_, all, bodies) = filled(j, q, o, mesh, 2);
+        exactly + all.iter().zip(&bodies).filter(|(a, b)| **a && !**b).count() as f64 * (o.cell / 2.0).powi(3)
+    };
     let mut last = None;
-    for by in FULLER {
+    let ways: &[f64] = if l.weighs.is_some() { &THINNER } else { &FULLER };
+    for by in ways {
         if stop.load(Relaxed) {
             return Err(construct_fea::STOPPED.into());
         }
         let Shape { mesh, hollows, .. } = shape(by * o.cell)?;
         let checked = study(j, q, l, o, &mesh, 1)?;
-        let holds = keeps(l, &checked);
+        let holds = keeps(l, &checked) && l.weighs.is_none_or(|w| volume_of(&mesh) <= w.grams(o.part.iter().filter(|p| **p).count() as f64 * o.cell.powi(3)) * if matches!(w, Most::Grams(_)) { 1000.0 / j.material.density } else { 1.0 });
         last = Some((mesh, by * o.cell, hollows, checked, holds));
         if holds {
             break;
@@ -245,11 +254,7 @@ pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -
     }
     let crossings = crossings(&mesh, o.cell / FINE as f64).len();
     let finer = if o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(j, q, l, o, &mesh, 2)?) } else { None };
-    // what is a body counts by its exact shape, of the new part what is beside that
-    let (_, all, bodies) = filled(j, q, o, &mesh, 2);
-    let new = all.iter().zip(&bodies).filter(|(a, b)| **a && !**b).count() as f64 * (o.cell / 2.0).powi(3);
-    let exactly: f64 = j.places.iter().map(|p| if let Spot::Body(m) = &p.spot { construct_mesh::analyse(m, 45.0).volume } else { 0.0 }).sum();
-    let volume = exactly + new;
+    let volume = volume_of(&mesh);
     Ok(Smooth { off: furthest(&mesh, o, &placed), mesh, fuller, volume, mass: volume * j.material.density / 1000.0, hollows, crossings, checked, finer_holds: finer.as_ref().map(|f| keeps(l, f)), finer, holds })
 }
 
@@ -797,7 +802,7 @@ pub(crate) fn filled(j: &Join, q: &Joined, o: &Outcome, mesh: &TriMesh, parts: u
 
 /// Whether figures keep the limits.
 pub(crate) fn keeps(l: &Light, checked: &[Checked]) -> bool {
-    checked.iter().all(|c| c.safety >= l.safety && c.still.iter().zip(&l.still_in).all(|(a, s)| *a <= s.1) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)))
+    checked.iter().all(|c| c.safety >= l.asks() && c.still.iter().zip(&l.still_in).all(|(a, s)| *a <= s.1) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)))
 }
 
 /// The stress in the new part `mesh` with its places, everywhere the highest of all load cases, from the
@@ -808,7 +813,7 @@ pub fn stress_of(j: &Join, q: &Joined, o: &Outcome, mesh: &TriMesh) -> Result<co
     let mut worst: Option<construct_fea::Field> = None;
     for c in &q.problem.cases {
         let mut study = construct_fea::Study::new(j.material, cells.cell);
-        (study.fixed, study.sliding, study.loads) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone());
+        (study.fixed, study.sliding, study.loads, study.temperature) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone(), c.heat.as_ref().map(|h| h.rise.clone()));
         let f = construct_fea::Field::stress(&construct_fea::solve(&shape, &study)?);
         match &mut worst {
             // the same cells for every case, so the same corners
@@ -829,11 +834,15 @@ pub(crate) fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh
     let mut checked = Vec::new();
     for c in &q.problem.cases {
         let mut study = construct_fea::Study::new(j.material, cells.cell);
-        (study.fixed, study.sliding, study.loads) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone());
+        (study.fixed, study.sliding, study.loads, study.temperature) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone(), c.heat.as_ref().map(|h| h.rise.clone()));
         // in pieces it cannot be studied, and does not hold
         let Ok(r) = construct_fea::solve(&shape, &study) else {
-            checked.push(Checked { name: c.name.clone(), stress: f64::INFINITY, movement: f64::INFINITY, safety: 0.0, still: vec![f64::INFINITY; l.still_in.len()], frequency: l.above.map(|_| 0.0) });
+            checked.push(Checked { name: c.name.clone(), stress: f64::INFINITY, movement: f64::INFINITY, safety: 0.0, heat_alone: None, still: vec![f64::INFINITY; l.still_in.len()], frequency: l.above.map(|_| 0.0) });
             continue;
+        };
+        let heat_alone = match &study.temperature {
+            Some(_) => construct_fea::solve(&shape, &construct_fea::Study { loads: vec![], ..study }).ok().map(|r| r.max_von_mises),
+            None => None,
         };
         let frequency = match l.above {
             Some(_) => Some(construct_fea::modes(&shape, &j.material, cells.cell, &c.fixed, &c.sliding, 1)?.frequencies[0]),
@@ -847,7 +856,7 @@ pub(crate) fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh
                 (0..r.nodes.len()).filter(|n| { let p = r.node_position(*n); p.cmpge(lo - 1e-6).all() && p.cmple(hi + 1e-6).all() }).map(|n| r.displacement[n].length()).reduce(f64::max).unwrap_or(f64::INFINITY)
             })
             .collect();
-        checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety: j.material.yield_strength / r.max_von_mises, still, frequency });
+        checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety: c.yields(&j.material) / r.max_von_mises, heat_alone, still, frequency });
     }
     Ok(checked)
 }
@@ -864,11 +873,11 @@ pub(crate) mod tests {
 
     pub fn join_of(places: Vec<Place>, f: DVec3) -> Join {
         let last = places.len().saturating_sub(1);
-        Join { places, cases: vec![JoinCase { name: "a".into(), held: (0..last).map(|i| (i, HOLD_ALL)).collect(), pushes: vec![(last, Push::Force { force: f, at: None, moment: DVec3::ZERO })], gravity: None }], clear: vec![], room: Room::Round(5.0), material: STEEL, cell: 2.5, member: 5.0 }
+        Join { places, cases: vec![JoinCase { name: "a".into(), held: (0..last).map(|i| (i, HOLD_ALL)).collect(), pushes: vec![(last, Push::Force { force: f, at: None, moment: DVec3::ZERO })], gravity: None, heat: None }], clear: vec![], room: Room::Round(5.0), material: STEEL, cell: 2.5, member: 5.0 }
     }
 
     pub fn light(j: &Join, steps: usize) -> Light {
-        Light { safety: 2.0, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
+        Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
     }
 
     /// Joins, smooths, and looks at what has to be so of every smooth part.

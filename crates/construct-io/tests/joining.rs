@@ -30,7 +30,7 @@ fn tie() -> (Document, History, BodyId, BodyId) {
     let study = JoinStudy {
         name: "Tie".into(),
         places: vec![JoinPlace { name: "left".into(), spot: JoinSpot::Body(a) }, JoinPlace { name: "right".into(), spot: JoinSpot::Body(b) }],
-        cases: vec![JoinLoads { name: "pull".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("10000", "0", "0")), ..Default::default() }], gravity: None }],
+        cases: vec![JoinLoads { name: "pull".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("10000", "0", "0")), ..Default::default() }], gravity: None, ..Default::default() }],
         room: JoinRoom::Round("5".into()),
         cell: "gap / 16".into(),
         wishes: Wishes { member: "5 mm".into(), steps: 40, ..Default::default() },
@@ -371,7 +371,7 @@ fn pads_are_exact(axis: u8, steps: u32) {
     let study = JoinStudy {
         name: "Pads".into(),
         places: vec![disc("one", ["1", "2", "3"]), disc("two", ["41", "7", "5"])],
-        cases: vec![JoinLoads { name: "a".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("300", "0", "-300")), ..Default::default() }], gravity: None }],
+        cases: vec![JoinLoads { name: "a".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("300", "0", "-300")), ..Default::default() }], gravity: None, ..Default::default() }],
         room: JoinRoom::Round("5".into()),
         cell: "3".into(),
         wishes: Wishes { member: "6 mm".into(), steps, ..Default::default() },
@@ -458,7 +458,7 @@ fn many_parts_become_solids() {
         let last = places.len() - 1;
         let mut acts: Vec<JoinAct> = (0..last).map(|place| JoinAct { place, hold: [true; 3], ..Default::default() }).collect();
         acts.push(JoinAct { place: last, force: Some(three("150", "0", "-300")), ..Default::default() });
-        let study = JoinStudy { name: "Many".into(), places, cases: vec![JoinLoads { name: "a".into(), acts, gravity: None }], room: JoinRoom::Round("4".into()), cell: "2.5".into(), wishes: Wishes { member: "5 mm".into(), steps: 40, ..Default::default() }, ..Default::default() };
+        let study = JoinStudy { name: "Many".into(), places, cases: vec![JoinLoads { name: "a".into(), acts, gravity: None, ..Default::default() }], room: JoinRoom::Round("4".into()), cell: "2.5".into(), wishes: Wishes { member: "5 mm".into(), steps: 40, ..Default::default() }, ..Default::default() };
         h.apply(&mut doc, &Command::SetJoins { joins: vec![study.clone()] }).unwrap();
         let sc = scene(&doc);
         let (j, q, l) = construct_io::generative::join_study(&sc, &doc, &study).unwrap();
@@ -474,4 +474,54 @@ fn many_parts_become_solids() {
     }
     println!("{one} one solid, {} apart, none {none:?}", apart.len());
     assert!(one >= 16, "{apart:?} {none:?}");
+}
+
+/// An outcome is out of date when its study has another stamp. This is the one version 0.1.0 made of the same design
+/// before studies could have a temperature or a weight; and those have stamps of their own.
+#[test]
+fn the_stamp_of_an_older_design_stays() {
+    let (doc, _, _, _) = tie();
+    let of = |f: &dyn Fn(&mut JoinStudy)| { let mut d = doc.clone(); f(&mut d.joins[0]); construct_io::generative::stamp(&scene(&d), &d, &d.joins[0]).unwrap() };
+    assert_eq!(of(&|_| ()), "47db435cf395e684");
+    // no warmer is no temperature
+    assert_eq!(of(&|s| s.cases[0].rise = "0".into()), "47db435cf395e684");
+    let all = [of(&|_| ()), of(&|s| s.cases[0].rise = "60".into()), of(&|s| (s.cases[0].rise, s.cases[0].yields) = ("60".into(), "200".into())), of(&|s| s.wishes.weighs = "60".into()), of(&|s| s.wishes.fills = "60".into())];
+    assert!((0..5).all(|i| (0..i).all(|k| all[i] != all[k])), "{all:?}");
+}
+
+/// Warmer, and the strongest for its weight: asked for in the file and by expressions, kept with the outcome.
+#[test]
+fn a_join_is_asked_to_be_warm_or_strong() {
+    let (mut doc, _, a, _) = tie();
+    let base = JoinStudy { cell: "5".into(), wishes: Wishes { member: "8 mm".into(), steps: 25, ..Default::default() }, ..doc.joins[0].clone() };
+    let mut run = |f: &dyn Fn(&mut JoinStudy)| {
+        let mut s = base.clone();
+        f(&mut s);
+        doc.joins = vec![s.clone()];
+        // the way through a file
+        let text = serde_json::to_string(&doc.joins[0]).unwrap();
+        assert_eq!(serde_json::from_str::<JoinStudy>(&text).unwrap(), s);
+        (construct_io::generative::work_out(&scene(&doc), &doc, &s, 0, &Default::default(), &mut |_| true).unwrap(), text)
+    };
+    let (cold, text) = run(&|_| ());
+    assert!(!["weighs", "fills", "rise", "yields"].iter().any(|w| text.contains(w)) && cold.cases[0].rise.is_none() && cold.cases[0].heat_alone.is_none());
+    // what is held stands still, so the new part is pressed where it lies against it
+    let (warm, _) = run(&|s| s.cases[0].rise = "gap / 2 mm".into());
+    println!("{:?} {:?}", cold.cases, warm.cases);
+    assert_eq!(warm.cases[0].rise, Some(20.0));
+    assert!(warm.cases[0].heat_alone.is_some_and(|h| h > 1.0 && h < 200_000.0 * 12e-6 * 20.0 / 0.7));
+    // a yield stress of its own counts in its place
+    let (weak, _) = run(&|s| (s.cases[0].rise, s.cases[0].yields) = ("20".into(), "125".into()));
+    let c = &weak.cases[0];
+    assert!((c.safety.unwrap() * c.stress.unwrap() / 125.0 - 1.0).abs() < 1e-9);
+    // the strongest: no safety factor is needed, and it is no heavier than asked
+    let full = 60.0 * 30.0 * 30.0 * 7.85e-3;
+    for (how, most) in [("g", 90.0), ("%", 0.25 * full)] {
+        let (o, _) = run(&|s| { s.wishes.safety.clear(); if how == "g" { s.wishes.weighs = "90".into() } else { s.wishes.fills = "25".into() } });
+        println!("{how}: {:.1} of {most:.1} g, {} {:?} {:?}", o.mass, o.failed, o.worst(), o.verdict());
+        assert!(o.failed.is_empty() && o.holds && o.mass <= most && o.mass > 0.85 * most, "{o:?}");
+    }
+    let (o, _) = run(&|s| (s.wishes.weighs, s.wishes.fills) = ("90".into(), "25".into()));
+    assert!(o.failed.contains("given twice"));
+    assert!(doc.joins[0].places.iter().any(|p| p.spot == JoinSpot::Body(a)));
 }

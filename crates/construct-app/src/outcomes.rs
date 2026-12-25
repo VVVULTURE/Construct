@@ -142,6 +142,7 @@ pub(super) fn compared(a: &JoinOutcome, b: &JoinOutcome) -> Vec<(&'static str, [
     let (x, y) = (a.verdict(), b.verdict());
     vec![
         ("result", [a, b].map(|o| if shape(o) { o.verdict().words().into() } else { "no shape".into() }), if x == y { None } else { Some(usize::from(y > x)) }),
+        ("asked for", [a, b].map(|o| o.asked()), None),
         row("weight", &|o| shape(o).then_some(o.mass), 2, " g", true),
         row("safety", &|o| o.worst().map(|w| w.0), 2, "", false),
         row("safety, finer", &|o| o.smooth.as_ref()?.finer, 2, "", false),

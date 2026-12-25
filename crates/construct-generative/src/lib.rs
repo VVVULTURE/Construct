@@ -31,9 +31,9 @@ pub use smooth::{Smooth, smooth, smooth_mesh, stress_of};
 pub use organic::{ACROSS, Organic, organic};
 pub use solid::{OTHERS, Solid, solid};
 pub use join::{Clear, Join, JoinCase, Joined, Place, Push, Room, Spot, extent_of, join};
-pub use lightest::{Checked, Light, Lightest, lightest};
+pub use lightest::{Checked, Light, Lightest, Most, lightest};
 
-use construct_fea::{GridCase, HOLD_ALL, Load, Material, Patch, SlidingSupport, TopologyResult};
+use construct_fea::{GridCase, HOLD_ALL, Load, Material, Patch, SlidingSupport, TemperatureField, TopologyResult};
 use construct_mesh::TriMesh;
 use filter::{EVEN, Filter, THIN, step};
 use glam::DVec3;
@@ -52,6 +52,29 @@ pub struct Case {
     pub sliding: Vec<SlidingSupport>,
     /// Gravity is the weight of what is left of the part.
     pub loads: Vec<Load>,
+    /// How warm the part is while they act; none: as it was made.
+    pub heat: Option<Heat>,
+}
+
+/// A rise over the temperature the part is free of stress at. What is held cannot grow, and that loads it.
+///
+/// The heat's load is taken with the same share of a cell's density as its stiffness, as such a load that hangs on the
+/// design needs an interpolation whose slope does not vanish where a cell is empty: Gao and Zhang, Topology optimization
+/// involving thermo-elastic stress loads, Struct. Multidisc. Optim. 42 (2010), for the "thermal stress coefficient" and
+/// for RAMP over SIMP. That it is limited by its stresses, and not made as stiff as can be, follows Deaton and Grandhi,
+/// Stress-based design of thermal structures via topology optimization, Struct. Multidisc. Optim. 53 (2016).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heat {
+    pub rise: TemperatureField,
+    /// The yield stress at that temperature (MPa), if it is known; else the material's own is taken.
+    pub yield_strength: Option<f64>,
+}
+
+impl Case {
+    /// The stress this case yields at (MPa).
+    pub fn yields(&self, m: &Material) -> f64 {
+        self.heat.as_ref().and_then(|h| h.yield_strength).unwrap_or(m.yield_strength)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -207,6 +230,18 @@ impl Outcome {
         self.why != Why::Stopped && self.compliance.iter().zip(&self.whole).all(|(c, w)| *c < 1000.0 * w)
     }
 
+    /// The temperatures of the room as a study of the finished shape alone counts its nodes: from where that begins.
+    fn rise_in(&self, h: &Heat) -> TemperatureField {
+        let TemperatureField::Nodes { nodes, temperature, reference } = &h.rise else { return h.rise.clone() };
+        let mut first = self.dims;
+        for e in (0..self.solid.len()).filter(|e| self.solid[*e]) {
+            let at = [e % self.dims[0], e / self.dims[0] % self.dims[1], e / self.dims[0] / self.dims[1]];
+            (0..3).for_each(|a| first[a] = first[a].min(at[a]));
+        }
+        let (nodes, temperature) = nodes.iter().zip(temperature).filter(|(n, _)| (0..3).all(|a| n[a] >= first[a])).map(|(n, t)| (std::array::from_fn(|a| n[a] - first[a]), *t)).unzip();
+        TemperatureField::Nodes { nodes, temperature, reference: *reference }
+    }
+
     /// The outside of the finished cells as a closed mesh.
     pub fn shape(&self) -> TriMesh {
         shape_of(self.origin, self.cell, self.dims, &self.solid)
@@ -322,6 +357,8 @@ struct Loaded {
     force: Vec<f64>,
     /// The weight each node of a full cell carries (N).
     own: DVec3,
+    /// How much warmer each cell is (K), if the case has a temperature.
+    warm: Option<Vec<f64>>,
     moved: Vec<f64>,
     /// The thinned design's movements, and what last answered the pull of the stresses: the next
     /// step's are near them.
@@ -344,6 +381,10 @@ struct Model {
     keep: f64,
     /// The stress in a full cell from its corners' movements.
     stress: Box<[[f64; 24]; 6]>,
+    /// What a full cell pushes its corners with when it is 1 K warmer and cannot grow (N/K).
+    grow: [f64; 24],
+    /// The temperatures are left out for now: the design has to carry its loads without them as well.
+    cold: bool,
     /// The group of each cell that has to be like others, if any do.
     groups: Option<Vec<u32>>,
     maker: Option<making::Maker>,
@@ -382,8 +423,19 @@ fn check(p: &Problem, s: &Settings) -> Result<(), String> {
         if !(c.weight > 0.0 && c.weight.is_finite()) {
             return Err(format!("load case {}: its weight must be more than 0", c.name));
         }
-        if c.loads.is_empty() {
+        if c.loads.is_empty() && c.heat.is_none() {
             return Err(format!("load case {} has no load", c.name));
+        }
+        if let Some(h) = &c.heat {
+            if !(p.material.expansion > 0.0 && p.material.expansion.is_finite()) {
+                return Err("the material needs a thermal expansion for a load case with a temperature".into());
+            }
+            if h.yield_strength.is_some_and(|y| !(y > 0.0 && y.is_finite())) {
+                return Err(format!("load case {}: the yield stress at its temperature must be more than 0", c.name));
+            }
+            if match &h.rise { TemperatureField::Uniform(t) => !t.is_finite(), TemperatureField::Nodes { nodes, temperature, reference } => nodes.len() != temperature.len() || !reference.is_finite() || temperature.iter().any(|t| !t.is_finite()) } {
+                return Err(format!("load case {}: its temperatures are no numbers, or not one for each node", c.name));
+            }
         }
         if c.loads.iter().any(|l| matches!(l, Load::Gravity { .. })) && !(p.material.density > 0.0) {
             return Err("the material needs a density for its own weight".into());
@@ -497,15 +549,25 @@ impl Model {
             });
             let mut force = vec![0.0; shape.len()];
             all_nodes(dims).for_each(|n| (0..3).for_each(|a| force[shape.at(a, n)] = g.force[node(n)][a]));
-            if g.gravity == DVec3::ZERO && force.iter().all(|f| *f == 0.0) {
+            if c.heat.is_none() && g.gravity == DVec3::ZERO && force.iter().all(|f| *f == 0.0) {
                 return Err(format!("load case {} pulls nowhere: its loads are 0", c.name));
             }
-            if g.gravity == DVec3::ZERO && g.hold.iter().zip(&g.force).all(|(h, f)| (0..3).all(|a| h >> a & 1 == 1 || f[a] == 0.0)) {
+            if c.heat.is_none() && g.gravity == DVec3::ZERO && g.hold.iter().zip(&g.force).all(|(h, f)| (0..3).all(|a| h >> a & 1 == 1 || f[a] == 0.0)) {
                 return Err(format!("load case {}: its loads act only on what is held, so nothing has to carry them", c.name));
             }
-            cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, moved: vec![0.0; shape.len()], thinned: vec![], back: vec![] });
+            let warm = match c.heat.as_ref().map(|h| &h.rise) {
+                None => None,
+                Some(TemperatureField::Uniform(t)) => Some(vec![*t; cells.len()]),
+                Some(TemperatureField::Nodes { nodes, temperature, reference }) => {
+                    let at: std::collections::HashMap<[usize; 3], f64> = nodes.iter().copied().zip(temperature.iter().map(|t| t - reference)).collect();
+                    let of = |e: usize| corners(e).iter().map(|n| at.get(n).copied()).sum::<Option<f64>>().map(|s| s / 8.0);
+                    let warm: Option<Vec<f64>> = (0..cells.len()).map(|e| if cells[e] == Cell::Off { Some(0.0) } else { of(e) }).collect();
+                    Some(warm.ok_or_else(|| format!("load case {}: its temperatures are those of another part or cell size", c.name))?)
+                }
+            };
+            cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, warm, moved: vec![0.0; shape.len()], thinned: vec![], back: vec![] });
         }
-        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), groups: None, maker: None }, origin))
+        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), grow: std::array::from_fn(|q| p.material.expansion * p.cell.powi(3) * (0..3).map(|r| g.stress[r][q]).sum::<f64>()), cold: false, groups: None, maker: None }, origin))
     }
 
     fn corner_rows(&self, e: usize) -> [[usize; 3]; 8] {
@@ -537,6 +599,11 @@ impl Model {
             if own != DVec3::ZERO {
                 for e in (0..density.len()).filter(|e| density[*e] != 0.0) {
                     self.corner_rows(e).iter().for_each(|r| (0..3).for_each(|a| f[r[a]] += density[e] * own[a]));
+                }
+            }
+            if let Some(warm) = self.cases[n].warm.as_ref().filter(|_| !self.cold) {
+                for e in (0..warm.len()).filter(|e| warm[*e] != 0.0 && scale[*e] != 0.0) {
+                    self.corner_rows(e).iter().enumerate().for_each(|(q, r)| (0..3).for_each(|a| f[r[a]] += scale[e] * warm[e] * self.grow[3 * q + a]));
                 }
             }
             let c = &mut self.cases[n];
@@ -617,6 +684,10 @@ fn pieces(there: &[bool], [nx, ny, nz]: [usize; 3]) -> (Vec<u32>, usize) {
 /// Finds the design. `on` hears of every step; it and `stop`, which may be set at any time, end
 /// the run early, with the design as it is by then.
 pub fn optimise(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Outcome, String> {
+    if let Some(c) = p.cases.iter().find(|c| c.heat.is_some()) {
+        // the stiffest part is not the one that bears heat best: it only gets pressed the harder
+        return Err(format!("load case {}: a temperature needs a search with a safety factor; the stiffest shape for a share of the material does not take one", c.name));
+    }
     let pool = rayon::ThreadPoolBuilder::new().num_threads(s.threads).build().map_err(|e| format!("no threads to work on: {e}"))?;
     pool.install(|| run(p, s, stop, on))
 }

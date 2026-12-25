@@ -126,7 +126,12 @@ impl Model {
         Ok((0..density.len())
             .map(|e| {
                 let weight = if c.own == DVec3::ZERO || self.cells[e] == Cell::Off { 0.0 } else { self.corner_rows(e).iter().map(|r| (0..3).map(|a| back[r[a]] * c.own[a]).sum::<f64>()).sum() };
-                weight - scale_slope[e] * a * b * (plus[e] - minus[e]) / 4.0
+                // the heat's load hangs on the density like the stiffness
+                let heat = match c.warm.as_ref().filter(|_| !self.cold).map(|w| w[e]) {
+                    Some(t) if t != 0.0 => scale_slope[e] * t * self.corner_rows(e).iter().enumerate().map(|(q, r)| (0..3).map(|a| back[r[a]] * self.grow[3 * q + a]).sum::<f64>()).sum::<f64>(),
+                    _ => 0.0,
+                };
+                weight + heat - scale_slope[e] * a * b * (plus[e] - minus[e]) / 4.0
             })
             .collect())
     }
@@ -161,7 +166,12 @@ mod tests {
         let mut heavy = arm(size, 1.0, &[v(20.0, 5.0, -60.0)]);
         heavy.cases[0].loads.push(Load::Gravity { acceleration: v(1e6, 0.0, -9.81e6) });
         let stop = AtomicBool::new(false);
-        for p in [arm(size, 1.0, &[v(20.0, 5.0, -60.0)]), heavy] {
+        // warmer at one end, held at the other, and pressed as well
+        let mut warm = heavy.clone();
+        let nodes: Vec<[usize; 3]> = all_nodes([12, 6, 8]).collect();
+        let temperature = nodes.iter().map(|n| 30.0 + 8.0 * n[0] as f64 - 3.0 * n[2] as f64).collect();
+        warm.cases[0].heat = Some(Heat { rise: TemperatureField::Nodes { nodes, temperature, reference: 20.0 }, yield_strength: None });
+        for p in [arm(size, 1.0, &[v(20.0, 5.0, -60.0)]), heavy, warm] {
             let (mut m, _) = Model::new(&p, &Settings { member: 1.5, keep: 0.6, ..Default::default() }).unwrap();
             let x: Vec<f64> = (0..m.cells.len()).map(|e| if m.design[e] { 0.05 + 0.9 * ((e * 37 % 101) as f64 / 101.0) } else { 1.0 }).collect();
             let far: Vec<[usize; 3]> = (0..7).map(|j| [12, j, 3]).collect();
@@ -182,7 +192,9 @@ mod tests {
                     x[e] += by;
                     of(&mut m, &x).value
                 };
-                let by = (at(1e-5) - at(-1e-5)) / 2e-5;
+                // (heat strains more than the limit sees, so what the solver leaves over is larger beside it)
+                let w = if p.cases[0].heat.is_some() { 3e-4 } else { 1e-5 };
+                let by = (at(w) - at(-w)) / (2.0 * w);
                 assert!((by - l.slope[e]).abs() < 1e-4 * l.slope[e].abs().max(0.01 * largest), "cell {e}: {by} by differences, {}", l.slope[e]);
             }
             }

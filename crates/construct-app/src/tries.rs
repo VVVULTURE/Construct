@@ -475,7 +475,7 @@ impl App {
                     Some((s, m)) => format!("{:.2} g   safety {s:.2}   moves {m:.4} mm", o.mass),
                     None => format!("{:.2} g", o.mass),
                 };
-                ui.label(words);
+                ui.label(words).on_hover_text(o.asked());
                 let (col, said) = if o.holds { (if o.verdict() == Verdict::Holds { DONE } else { NEED }, o.verdict().words().to_string()) } else if o.pieces > 1 { (BAD, format!("does not hold: it is in {} pieces", o.pieces)) } else { (BAD, "the limits are not met".into()) };
                 ui.colored_label(col, said);
                 if !fresh.get(i).copied().unwrap_or(false) {

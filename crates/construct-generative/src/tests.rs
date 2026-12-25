@@ -22,7 +22,7 @@ pub fn v(x: f64, y: f64, z: f64) -> DVec3 {
 pub const STEEL: Material = Material { youngs: 200_000.0, poisson: 0.29, yield_strength: 250.0, density: 7.85, conductivity: 50.0, expansion: 12e-6 };
 
 fn case(name: &str, fixed: Vec<Patch>, loads: Vec<Load>) -> Case {
-    Case { name: name.into(), weight: 1.0, fixed, sliding: vec![], loads }
+    Case { name: name.into(), weight: 1.0, fixed, sliding: vec![], loads, heat: None }
 }
 
 /// A block held at x = 0 with a force on its other end.

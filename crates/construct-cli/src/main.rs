@@ -65,6 +65,9 @@ USAGE:
                   (one outline through the plate) [--print +z=45] (nothing
                   leans more than 45 degrees from the way up without something beneath) [--mill +z,-z=3] (straight tools of 3 mm
                   radius from these sides reach every pocket) [--thickest MM] [--iterations N] [--solid ..] [--empty ..] [--threads N] [--shape out.stl]
+                  --strongest G or P%  in its place finds the highest safety factor of a part that weighs no more than G grams, or
+                  P per cent of its full room; all else as with --lightest. A temperature of a study counts in both;
+                  [--yield-at MPA] is the yield stress at it, else that of room temperature is taken
   construct generative <file.construct> [--study NAME] [--check] [--iterations N] [--threads N] [--shape out.stl [--cells]] [--solid out.construct [--keep-places]] [--overwrite]   the lightest part
                   between the places of the design's join studies, from nothing (--check only says whether all is there; `construct join` is the same);
                   --all [--csv out.csv] [--keep out.construct] works out every combination a study says to try and compares them
@@ -1225,12 +1228,12 @@ fn main() -> ExitCode {
                 println!("wrote {out}");
                 return Ok(ExitCode::SUCCESS);
             }
-            if args.iter().any(|a| a == "--lightest") {
+            if args.iter().any(|a| a == "--lightest" || a == "--strongest") {
                 lightest::run(&args, &scene, &doc, &studies)?;
                 return Ok(ExitCode::SUCCESS);
             }
-            if let Some(f) = ["--above", "--mill", "--thickest", "--still", "--mirror", "--plate", "--print"].iter().find(|f| args.iter().any(|a| a == *f)) {
-                return Err(format!("{f} goes with --lightest"));
+            if let Some(f) = ["--yield-at", "--above", "--mill", "--thickest", "--still", "--mirror", "--plate", "--print"].iter().find(|f| args.iter().any(|a| a == *f)) {
+                return Err(format!("{f} goes with --lightest or --strongest"));
             }
             if let Some(v) = opt(&args, "--optimize") {
                 let vf: f64 = v.parse::<f64>().map_err(|_| "--optimize needs a volume fraction, e.g. 0.4")?;

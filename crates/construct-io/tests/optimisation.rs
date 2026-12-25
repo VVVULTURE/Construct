@@ -59,6 +59,8 @@ fn studies_and_bodies_make_an_optimisation() {
     assert!(no(&other, &[]).contains("cell size"));
     let mut hot = doc.studies.clone();
     hot[1].delta_t = "50".into();
-    assert!(no(&hot, &[]).contains("temperature"));
+    // its temperature is a load of its case alone
+    let warm = construct_io::optimisation(&scene, &doc, &hot, &[], &[]).unwrap();
+    assert_eq!(warm.cases.iter().map(|c| c.heat.as_ref().map(|h| h.rise.clone())).collect::<Vec<_>>(), [None, Some(construct_fea::TemperatureField::Uniform(50.0))]);
     assert!(no(&doc.studies, &[BodyId(FeatureId(99), 0)]).contains("not in the model"));
 }
