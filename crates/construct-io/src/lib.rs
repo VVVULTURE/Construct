@@ -511,6 +511,8 @@ pub struct BomRow {
     pub volume: f64,
     /// Of one, grams (when the material is set).
     pub mass_g: Option<f64>,
+    /// Whether volume and mass are not exact.
+    pub about: bool,
     /// None for a part that is not modelled.
     pub bodies: Vec<BodyId>,
     /// Centroid of the first body.
@@ -528,6 +530,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         volume: f64,
         area: f64,
         mass: Option<f64>,
+        about: bool,
         centroid: glam::DVec3,
         sig: Vec<(String, i64, i64)>,
         props: Vec<(String, Vec<String>)>,
@@ -538,7 +541,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
     };
     let mut units: Vec<Unit> = Vec::new();
     let mut push = |name: String, number: &str, own: &[construct_model::Property], ids: Vec<BodyId>| {
-        let mut u = Unit { name, bodies: vec![], material: String::new(), volume: 0.0, area: 0.0, mass: Some(0.0), centroid: glam::DVec3::ZERO, sig: vec![], props: vec![], meshes: vec![] };
+        let mut u = Unit { name, bodies: vec![], material: String::new(), volume: 0.0, area: 0.0, mass: Some(0.0), about: false, centroid: glam::DVec3::ZERO, sig: vec![], props: vec![], meshes: vec![] };
         let mut mats: Vec<String> = Vec::new();
         for id in ids {
             let Some(m) = solid(id) else { continue };
@@ -551,6 +554,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
                 u.centroid = m.centroid;
             }
             u.volume += m.volume;
+            u.about |= m.about;
             u.area += m.area;
             u.bodies.push(id);
             u.meshes.extend(scene.body(id).map(|b| b.mesh.clone()));
@@ -612,6 +616,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
         };
         if let Some(i) = sigs.iter().position(close) {
             rows[i].qty += 1;
+            rows[i].about |= u.about;
             rows[i].bodies.extend(u.bodies);
             continue;
         }
@@ -623,6 +628,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
             qty: 1,
             volume: u.volume,
             mass_g: u.mass,
+            about: u.about,
             bodies: u.bodies,
             centroid: u.centroid,
             properties,
@@ -637,6 +643,7 @@ pub fn bom(scene: &Scene, doc: &Document) -> Vec<BomRow> {
             qty: p.qty,
             volume: 0.0,
             mass_g: p.mass_g,
+            about: false,
             bodies: vec![],
             centroid: glam::DVec3::ZERO,
             properties: p.properties.iter().filter(|p| p.listed).map(|p| (p.name.clone(), p.value.clone())).collect(),
@@ -651,6 +658,11 @@ pub fn bom_csv(rows: &[BomRow]) -> String {
     // a column for each property there is
     let names = construct_drawing::property_names(rows.iter().map(|r| &r.properties[..]));
     let mut o = String::from("item,name,material,qty,volume_mm3,mass_g,bodies");
+    // (the figures stay numbers: a column says which are not exact, where there are any)
+    let some = rows.iter().any(|r| r.about);
+    if some {
+        o += ",figures";
+    }
     names.iter().for_each(|n| o += &format!(",{}", q(n)));
     o.push('\n');
     for r in rows {
@@ -664,6 +676,9 @@ pub fn bom_csv(rows: &[BomRow]) -> String {
             r.mass_g.map(|m| format!("{m:.4}")).unwrap_or_default(),
             q(&r.bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(" "))
         );
+        if some {
+            o += if r.about { ",about" } else { ",exact" };
+        }
         for n in &names {
             o += &format!(",{}", q(construct_drawing::property(&r.properties, n)));
         }

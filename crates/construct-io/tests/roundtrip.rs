@@ -1211,6 +1211,18 @@ fn bill_of_materials_groups_identical_parts_and_fills_the_drawing() {
     let csv = construct_io::bom_csv(&rows);
     assert_eq!(csv.lines().count(), 4);
     assert!(csv.lines().nth(2).unwrap().starts_with("2,"));
+    // a figure that is not exact is called so, in the list and in the drawing's table
+    let mut near = scene.clone();
+    for b in near.bodies.iter_mut().filter(|b| b.id == BodyId(p2, 0)) {
+        if let construct_model::engine::SceneBodyKind::Solid { mass: Some(m), .. } = &mut b.kind {
+            m.about = true;
+        }
+    }
+    let about = construct_io::bom(&near, &doc);
+    assert_eq!(about.iter().map(|r| r.about).collect::<Vec<_>>(), [false, true, false]);
+    let lines: Vec<String> = construct_io::bom_csv(&about).lines().map(String::from).collect();
+    assert!(lines[0].ends_with(",bodies,figures") && lines[1].ends_with(",exact") && lines[2].ends_with(",about"), "{lines:?}");
+    assert!(!csv.contains("figures"));
     // two of the same shape from different vendors are two lines, with a column for what is told
     let prop = |n: &str, v: &str, listed| Property { name: n.into(), value: v.into(), listed };
     let mut told = doc.clone();

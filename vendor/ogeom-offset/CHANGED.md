@@ -72,3 +72,7 @@ An edge whose two faces stay, but whose corner is taken along by the third face 
 the new corner (`ended_at` in `src/shape.rs`). It kept its old end, the corner was called as blurred as the gap was wide,
 and the check found nothing: a wall drafted beside a cone gave 3996.97 for 3557.21. The test is
 `a_leaned_wall_takes_the_ends_of_curved_edges_along` in `construct-kernel-ogeom/tests/moving.rs`.
+
+A hole that moves off the face it is in is refused (`src/shape.rs`, through `stray_hole`). A ball sticking out of a block's
+side and top left a chip in the hollow, or cut it twice. The test is `a_hole_does_not_leave_its_wall` in
+`construct-kernel-ogeom/tests/offsets.rs`.

@@ -647,6 +647,8 @@ fn words(l: &mut rhai::Engine, at: &Rc<RefCell<Work>>) {
     word!("edges", |w, b: D| -> Array { w.edges(&b) });
     word!("volume", |w, b: D| -> f64 { Ok(w.mass(&b)?.volume / w.unit().powi(3)) });
     word!("area", |w, b: D| -> f64 { Ok(w.mass(&b)?.area / w.unit().powi(2)) });
+    // whether volume, area and centre are exact sums, or measured on a fine mesh
+    word!("exact", |w, b: D| -> bool { Ok(!w.mass(&b)?.about) });
     word!("centre", |w, b: D| -> D { dynamic((w.mass(&b)?.centroid / w.unit()).to_array()) });
     word!("bounds", |w, b: D| -> D {
         let h = one(&b, "a body").and_then(|b| w.handle(b))?;

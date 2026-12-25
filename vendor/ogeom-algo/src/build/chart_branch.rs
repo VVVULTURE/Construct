@@ -259,6 +259,11 @@ pub fn closed_at_poles(
     // Each junction: whether the images meet there, or which pole run
     // closes it.
     let mut runs: Vec<Option<(Shape, Point2, Point2)>> = Vec::with_capacity(edges.len());
+    // Construct: whether two images stand whole periods apart: one place.
+    let turns = |gap: f64, periodic: bool, period: f64| -> f64 {
+        if periodic { (gap / period).round() * period } else { 0.0 }
+    };
+    let mut turned = false;
     for (i, edge) in edges.iter().enumerate() {
         let j = (i + 1) % edges.len();
         // A miss that small is fitting slop between images that meet, and
@@ -286,10 +291,41 @@ pub fn closed_at_poles(
             return Ok(edges.to_vec());
         };
         let (from, to) = on_rows(from, to);
+        let folded = Point2::new(
+            to.x - turns(to.x - from.x, geometry.is_periodic_u(), ub - ua),
+            to.y - turns(to.y - from.y, geometry.is_periodic_v(), vb - va),
+        );
+        if arriving.node() == leaving.node()
+            && from.distance(folded) <= span * 1e-6
+            && !collapses(from, to)
+        {
+            turned = true;
+            runs.push(None);
+            continue;
+        }
         if arriving.node() != leaving.node() || !collapses(from, to) {
             return Ok(edges.to_vec());
         }
         runs.push(Some((arriving, from, to)));
+    }
+    // Construct: with images whole periods off their neighbours, a run is
+    // known where it is the only one: the outline laid out without the jumps
+    // closes with it. The caller moves the images together.
+    if turned {
+        let mut open = runs.iter_mut().flatten();
+        let (Some((_, from, to)), None) = (open.next(), open.next()) else {
+            return Ok(edges.to_vec());
+        };
+        let (mut x, mut y) = (from.x, from.y);
+        for (start, end) in &ends {
+            x -= end.x - start.x;
+            y -= end.y - start.y;
+        }
+        let (_, across) = on_rows(*from, Point2::new(x, y));
+        if from.distance(across) <= span * 1e-3 || !collapses(*from, across) {
+            return Ok(edges.to_vec());
+        }
+        *to = across;
     }
     let mut out = Vec::with_capacity(edges.len() + 2);
     for (edge, run) in edges.iter().zip(runs) {

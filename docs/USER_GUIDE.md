@@ -419,7 +419,7 @@ Numbers are in the unit of the design, and angles in degrees. Wherever a size go
 | `fillet(edges, r)`, `chamfer(edges, d)`, `shell(body, open_faces, t)` | change a body |
 | `shift(body, [x, y, z])`, `turn(body, "Z", angle)`, `rename(body, name)` | move, turn, name |
 | `bodies()`, `faces(body)`, `edges(body)` | lists to look through |
-| `volume(body)`, `area(body)`, `centre(body)`, `bounds(body)`, `overlap(a, b)` | measure |
+| `volume(body)`, `area(body)`, `centre(body)`, `bounds(body)`, `overlap(a, b)` | measure; `exact(body)` is false where the first three come from a fine mesh |
 | `feature(kind, #{...})`, `command(#{cmd: ...})`, `body(feature)`, `remove(feature)` | anything else, with the fields it has in a design's file |
 | `print(...)` | say something in the window |
 

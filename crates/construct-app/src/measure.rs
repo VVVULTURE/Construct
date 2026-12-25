@@ -59,7 +59,7 @@ impl App {
                 v
             }
             Size::Face(f) => {
-                let mut v = vec![("Area", area(f.area))];
+                let mut v = vec![("Area", format!("{}{}", construct_geom::about(f.about), area(f.area)))];
                 match (f.kind, f.axis) {
                     (SurfaceKind::Plane, _) => v.push(("Faces", axis_text(f.normal))),
                     (SurfaceKind::Cylinder | SurfaceKind::Sphere, Some((c, d, r))) => {
@@ -74,7 +74,7 @@ impl App {
             }
             Size::Body(Some(m)) => {
                 let d = m.bbox_max - m.bbox_min;
-                vec![("Volume", format!("{} {}³", plain(m.volume / u.factor().powi(3)), u.symbol())), ("Area", area(m.area)), ("Box", format!("{} × {} × {}", plain(d.x / u.factor()), plain(d.y / u.factor()), self.len_text(d.z)))]
+                vec![("Volume", format!("{}{} {}³", construct_geom::about(m.about), plain(m.volume / u.factor().powi(3)), u.symbol())), ("Area", format!("{}{}", construct_geom::about(m.about), area(m.area))), ("Box", format!("{} × {} × {}", plain(d.x / u.factor()), plain(d.y / u.factor()), self.len_text(d.z)))]
             }
             Size::Body(None) => vec![],
         }

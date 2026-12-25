@@ -176,6 +176,7 @@ fn what_fails_leaves_nothing_and_says_where() {
     h.apply(&mut d, &command::Command::AddFeature { name: None, index: None, kind: FeatureKind::Extrude { sketch, profiles: vec![], extent: Extent::Distance("1".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None } }).unwrap();
     assert!(engine().recompute(&d).errors() > 0);
     assert_eq!(run_on(&d, "print(volume(block(1, 2, 3)));").unwrap().printed, ["6.0"]);
+    assert_eq!(run_on(&d, "print(exact(ball(3)));").unwrap().printed, ["true"]);
 }
 
 /// Nothing outside of the design can be reached, and nothing takes the machine down.

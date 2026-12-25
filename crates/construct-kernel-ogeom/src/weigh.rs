@@ -104,5 +104,6 @@ pub fn weigh(of: &Patchwork) -> Option<MassProps> {
         bbox_min: -DVec3::new(reach[3], reach[4], reach[5]),
         bbox_max: DVec3::new(reach[0], reach[1], reach[2]),
         inertia: [[s.y + s.z, -m.z, -m.y], [-m.z, s.x + s.z, -m.x], [-m.y, -m.x, s.x + s.y]],
+        about: false,
     })
 }

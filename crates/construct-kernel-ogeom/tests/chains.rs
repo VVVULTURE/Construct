@@ -328,6 +328,10 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
             wrong.push((!said.is_empty(), format!("{told}: {no:?}, check {:?}, after {did:?}", said.first().map(|t| t.chars().take(110).collect::<String>()))));
             break;
         }
+        if k.mass(o).is_ok_and(|m| m.about) {
+            let which: Vec<String> = k.faces(o).unwrap().into_iter().filter_map(|f| k.face_info(f).ok()).filter(|i| i.about).map(|i| format!("{:?} at {:.2}", i.kind, i.point)).collect();
+            println!("CHAIN about: {told} after {did:?}: {which:?}");
+        }
         did.push(told);
         b = o;
         if did.len() == 4 {

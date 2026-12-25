@@ -2702,6 +2702,14 @@ fn rebuilt_in(
                 "the offset cannot close a face it rebuilt: {why}"
             );
         }
+        // Construct: a hole whose rim moved off its face is no hole of it any
+        // more; what is bounded like that has a wall where there is none.
+        if ogeom_algo::stray_hole(model, &built, tol)?.is_some() {
+            ogeom_bail!(
+                Construction,
+                "a hole moves off the face it is in: the faces run through each other there"
+            );
+        }
         if prep.fit_deviation > tol.confusion() {
             model.widen(
                 &built,

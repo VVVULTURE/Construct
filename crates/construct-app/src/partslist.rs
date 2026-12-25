@@ -53,7 +53,7 @@ impl App {
                         }
                         ui.label(&r.material);
                         ui.label(r.qty.to_string());
-                        ui.label(r.mass_g.map(|m| format!("{m:.2}")).unwrap_or_default());
+                        ui.label(r.mass_g.map(|m| format!("{}{m:.2}", construct_geom::about(r.about))).unwrap_or_default());
                         for n in &names {
                             ui.label(construct_drawing::property(&r.properties, n));
                         }
@@ -65,7 +65,7 @@ impl App {
             let blank = rows.iter().filter(|r| r.mass_g.is_none()).count();
             let left = if blank > 0 { format!(" ({blank} of the rows without a mass)") } else { String::new() };
             ui.horizontal(|ui| {
-                ui.label(format!("{} pieces, {known:.2} g{left}", rows.iter().map(|r| u64::from(r.qty)).sum::<u64>())).on_hover_text("Hidden bodies are not counted");
+                ui.label(format!("{} pieces, {}{known:.2} g{left}", rows.iter().map(|r| u64::from(r.qty)).sum::<u64>(), construct_geom::about(rows.iter().any(|r| r.about && r.mass_g.is_some())))).on_hover_text("Hidden bodies are not counted");
                 let b = ui.button("Save as CSV…");
                 marks.push(("parts-csv".into(), b.rect));
                 csv = b.clicked();

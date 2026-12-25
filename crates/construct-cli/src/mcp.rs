@@ -288,8 +288,8 @@ impl Server {
                     o += &match s {
                         Size::Corner(p) => format!("point {p}\n"),
                         Size::Edge(e) => format!("edge {:?}: length {:.6} mm, {} to {}{}\n", e.kind, e.length, e.start, e.end, e.circle.map(|(c, n, r)| format!(", radius {r:.6}, centre {c}, axis {n}")).unwrap_or_default()),
-                        Size::Face(f) => format!("face {:?}: area {:.6} mm2, normal {}{}\n", f.kind, f.area, f.normal, f.axis.map(|(c, n, r)| format!(", radius {r:.6}, axis through {c} along {n}")).unwrap_or_default()),
-                        Size::Body(b) => b.as_ref().map(|b| format!("body: volume {:.6} mm3, area {:.6} mm2\n", b.volume, b.area)).unwrap_or_default(),
+                        Size::Face(f) => format!("face {:?}: area {}{:.6} mm2, normal {}{}\n", f.kind, construct_geom::about(f.about), f.area, f.normal, f.axis.map(|(c, n, r)| format!(", radius {r:.6}, axis through {c} along {n}")).unwrap_or_default()),
+                        Size::Body(b) => b.as_ref().map(|b| format!("body: volume {0}{1:.6} mm3, area {0}{2:.6} mm2\n", construct_geom::about(b.about), b.volume, b.area)).unwrap_or_default(),
                     };
                 }
                 if let Some((d, p, q)) = m.gap {
@@ -573,11 +573,12 @@ pub fn summary(doc: &Document, scene: &Scene) -> String {
         match &b.kind {
             SceneBodyKind::Solid { mass: Some(m), .. } => {
                 let mat = doc.body_materials.get(&b.id).and_then(|n| doc.material(n));
+                let about = construct_geom::about(m.about);
                 o += &format!(
-                    "body {} {:?}: volume {:.4} mm3, area {:.4} mm2, centroid ({:.3}, {:.3}, {:.3}), box ({:.3}, {:.3}, {:.3})-({:.3}, {:.3}, {:.3}){}\n",
+                    "body {} {:?}: volume {about}{:.4} mm3, area {about}{:.4} mm2, centroid {about}({:.3}, {:.3}, {:.3}), box ({:.3}, {:.3}, {:.3})-({:.3}, {:.3}, {:.3}){}\n",
                     b.id, b.name, m.volume, m.area, m.centroid.x, m.centroid.y, m.centroid.z,
                     m.bbox_min.x, m.bbox_min.y, m.bbox_min.z, m.bbox_max.x, m.bbox_max.y, m.bbox_max.z,
-                    mat.map(|mt| format!(", {} {:.3} g", mt.name, construct_model::material::mass_g(m.volume, mt.density))).unwrap_or_default()
+                    mat.map(|mt| format!(", {} {about}{:.3} g", mt.name, construct_model::material::mass_g(m.volume, mt.density))).unwrap_or_default()
                 );
                 o += &format!("  faces: {}\n", b.face_names.join(" "));
             }

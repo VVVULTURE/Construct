@@ -234,6 +234,8 @@ pub struct FeatureStatus {
 pub struct CellInfo {
     pub centroid: DVec3,
     pub volume: f64,
+    /// Whether these are not exact.
+    pub about: bool,
     /// Inside a tool body (false: an empty pocket the tools and planes close off).
     pub inside: bool,
 }
@@ -254,7 +256,7 @@ struct CacheEntry {
 pub enum SceneBodyKind {
     Solid { h: BodyH, mass: Option<MassProps> },
     /// A surface body: faces with open edges, no volume.
-    Sheet { h: BodyH, area: f64 },
+    Sheet { h: BodyH, area: f64, about: bool },
     Mesh,
 }
 
@@ -880,7 +882,7 @@ impl Engine {
                 name,
                 visible,
                 kind: if self.kernel.is_sheet(b.h) {
-                    SceneBodyKind::Sheet { h: b.h, area: mass.as_ref().map(|m| m.area).unwrap_or(0.0) }
+                    SceneBodyKind::Sheet { h: b.h, area: mass.as_ref().map(|m| m.area).unwrap_or(0.0), about: mass.as_ref().is_some_and(|m| m.about) }
                 } else {
                     SceneBodyKind::Solid { h: b.h, mass }
                 },
@@ -3311,7 +3313,7 @@ impl Engine {
                 if m.volume <= 1e-9 {
                     continue;
                 }
-                found.push((c, CellInfo { centroid: m.centroid, volume: m.volume, inside: is_in }));
+                found.push((c, CellInfo { centroid: m.centroid, volume: m.volume, about: m.about, inside: is_in }));
             }
         }
         let key = |v: f64| (v * 1e4).round() as i64;

@@ -111,17 +111,68 @@ pub fn chart_crossings(
             .filter(|p| *p > 0.0 && p.is_finite()),
     ];
     let placement = face.transform(model.datums())?;
-    let stored = face.oriented(Orientation::Forward);
+    let Some(walked) = walk(model, face, data.surface, periods, tol)? else {
+        return Ok(Vec::new());
+    };
 
-    let mut walked: Vec<Walked<'_>> = Vec::new();
+    // The period moves each pair is asked at.
+    let moves = moves(periods);
+    let offset = |m: [i64; 2]| {
+        #[allow(clippy::cast_precision_loss, reason = "one period either way")]
+        Vector2::new(
+            periods[0].map_or(0.0, |p| p * m[0] as f64),
+            periods[1].map_or(0.0, |p| p * m[1] as f64),
+        )
+    };
+    let boxes: Vec<(Point2, Point2)> = walked.iter().map(|e| bounds(&e.samples)).collect();
+
+    let mut found: Vec<ChartCrossing> = Vec::new();
+    for a in 0..walked.len() {
+        if !walked[a].drawn {
+            continue;
+        }
+        for b in a + 1..walked.len() {
+            if !walked[b].drawn || walked[a].node == walked[b].node {
+                continue;
+            }
+            for &m in &moves {
+                let by = offset(m);
+                let (lo, hi) = (boxes[b].0 + by, boxes[b].1 + by);
+                if lo.x > boxes[a].1.x
+                    || hi.x < boxes[a].0.x
+                    || lo.y > boxes[a].1.y
+                    || hi.y < boxes[a].0.y
+                {
+                    continue;
+                }
+                found.extend(pair_crossings(
+                    &walked[a], &walked[b], by, m, surface, &placement, tol,
+                )?);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The edges of a face as its wires walk them, or `None` where one has no
+/// pcurve on the face's surface.
+fn walk<'m>(
+    model: &'m Model,
+    face: &Shape,
+    on: ogeom_topo::SurfaceId,
+    periods: [Option<f64>; 2],
+    tol: Tolerances,
+) -> OgeomResult<Option<Vec<Walked<'m>>>> {
+    let stored = face.oriented(Orientation::Forward);
+    let mut walked: Vec<Walked<'m>> = Vec::new();
     for (w, wire) in model.ordered_children_of(&stored)?.into_iter().enumerate() {
         let mut last: Option<Point2> = None;
         for (i, edge) in model.ordered_children_of(&wire)?.into_iter().enumerate() {
             let Some(edge_data) = model.node(&edge).and_then(|n| n.data().as_edge()) else {
-                return Ok(Vec::new());
+                return Ok(None);
             };
             let reversed = edge.orientation() == Orientation::Reversed;
-            let (id, range) = match edge_data.pcurve_for(data.surface, edge.location()) {
+            let (id, range) = match edge_data.pcurve_for(on, edge.location()) {
                 Some(EdgeRepr::PCurve { curve, range, .. }) => (*curve, *range),
                 Some(EdgeRepr::Seam {
                     forward,
@@ -129,7 +180,7 @@ pub fn chart_crossings(
                     range,
                     ..
                 }) => (if reversed { *back } else { *forward }, *range),
-                _ => return Ok(Vec::new()),
+                _ => return Ok(None),
             };
             let Some(pcurve) = model.geometry().pcurve(id) else {
                 ogeom_bail!(Dangling, "an edge names geometry not in this model");
@@ -205,7 +256,11 @@ pub fn chart_crossings(
         }
     }
 
-    // The period moves each pair is asked at.
+    Ok(Some(walked))
+}
+
+/// No period, and one period either way along each axis that closes.
+fn moves(periods: [Option<f64>; 2]) -> Vec<[i64; 2]> {
     let mut moves: Vec<[i64; 2]> = vec![[0, 0]];
     for (axis, period) in periods.iter().enumerate() {
         if period.is_some() {
@@ -220,41 +275,151 @@ pub fn chart_crossings(
             moves.extend(more);
         }
     }
-    let offset = |m: [i64; 2]| {
-        #[allow(clippy::cast_precision_loss, reason = "one period either way")]
-        Vector2::new(
-            periods[0].map_or(0.0, |p| p * m[0] as f64),
-            periods[1].map_or(0.0, |p| p * m[1] as f64),
-        )
-    };
-    let boxes: Vec<(Point2, Point2)> = walked.iter().map(|e| bounds(&e.samples)).collect();
+    moves
+}
 
-    let mut found: Vec<ChartCrossing> = Vec::new();
-    for a in 0..walked.len() {
-        if !walked[a].drawn {
-            continue;
-        }
-        for b in a + 1..walked.len() {
-            if !walked[b].drawn || walked[a].node == walked[b].node {
-                continue;
-            }
-            for &m in &moves {
-                let by = offset(m);
-                let (lo, hi) = (boxes[b].0 + by, boxes[b].1 + by);
-                if lo.x > boxes[a].1.x
-                    || hi.x < boxes[a].0.x
-                    || lo.y > boxes[a].1.y
-                    || hi.y < boxes[a].0.y
-                {
-                    continue;
-                }
-                found.extend(pair_crossings(
-                    &walked[a], &walked[b], by, m, surface, &placement, tol,
-                )?);
-            }
+/// Construct: a point of a hole of `face` that lies wholly outside the
+/// face's outer boundary, or inside another of its holes, or `None`. A wall
+/// whose hole a neighbour's move carried off it is bounded like that: no
+/// two edges cross, each is used twice, and there is a face where there is
+/// no wall. A face whose boundary goes round a closed chart is not asked.
+///
+/// # Errors
+///
+/// As [`chart_crossings`].
+pub fn stray_hole(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<Option<Point>> {
+    let Some(data) = model.node(face).and_then(|n| n.data().as_face()) else {
+        ogeom_bail!(Dangling, "face is not in this model");
+    };
+    if model.children_of(face)?.len() < 2 {
+        return Ok(None);
+    }
+    let Some(surface) = model.geometry().surface(data.surface) else {
+        ogeom_bail!(Dangling, "face names a surface not in this model");
+    };
+    let ((u0, u1), (v0, v1)) = surface.domain();
+    let periods = [
+        (surface.is_periodic_u() || surface.is_closed_u(tol))
+            .then_some(u1 - u0)
+            .filter(|p| *p > 0.0 && p.is_finite()),
+        (surface.is_periodic_v() || surface.is_closed_v(tol))
+            .then_some(v1 - v0)
+            .filter(|p| *p > 0.0 && p.is_finite()),
+    ];
+    let Some(walked) = walk(model, face, data.surface, periods, tol)? else {
+        return Ok(None);
+    };
+    let wires = walked.iter().map(|e| e.wire + 1).max().unwrap_or(0);
+    let mut rings: Vec<Vec<Point2>> = vec![Vec::new(); wires];
+    for edge in &walked {
+        let points = edge.samples.iter().map(|s| s.1);
+        if edge.reversed {
+            rings[edge.wire].extend(points.rev());
+        } else {
+            rings[edge.wire].extend(points);
         }
     }
-    Ok(found)
+    let size = |ring: &[Point2]| {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in ring {
+            lo = [lo[0].min(p.x), lo[1].min(p.y)];
+            hi = [hi[0].max(p.x), hi[1].max(p.y)];
+        }
+        (hi[0] - lo[0]).max(hi[1] - lo[1])
+    };
+    for ring in &rings {
+        let (Some(first), Some(last)) = (ring.first(), ring.last()) else {
+            return Ok(None);
+        };
+        if first.distance(*last) > 0.01 * size(ring) {
+            return Ok(None);
+        }
+    }
+    let area = |ring: &[Point2]| {
+        let o = ring[0];
+        (1..ring.len())
+            .map(|i| {
+                let (a, b) = (ring[i - 1] - o, ring[i] - o);
+                a.x * b.y - a.y * b.x
+            })
+            .sum::<f64>()
+            .abs()
+    };
+    let within = |ring: &[Point2], p: Point2| {
+        let mut inside = false;
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+                inside = !inside;
+            }
+        }
+        inside
+    };
+    let off = |ring: &[Point2], p: Point2| {
+        let mut best = f64::INFINITY;
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            let along = b - a;
+            let square = along.dot(along);
+            let t = if square > 0.0 {
+                ((p - a).dot(along) / square).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            best = best.min(p.distance(a + along * t));
+        }
+        best
+    };
+    let areas: Vec<f64> = rings.iter().map(|r| area(r)).collect();
+    let Some(outer) = (0..wires).max_by(|a, b| areas[*a].total_cmp(&areas[*b])) else {
+        return Ok(None);
+    };
+    let all = moves(periods);
+    // Whether every point of one ring is on the side asked for of another,
+    // and some of them well so.
+    let every = |ring: &[Point2], of: &[Point2], inside: bool, m: [i64; 2]| {
+        #[allow(clippy::cast_precision_loss, reason = "one period either way")]
+        let by = Vector2::new(
+            periods[0].map_or(0.0, |p| p * m[0] as f64),
+            periods[1].map_or(0.0, |p| p * m[1] as f64),
+        );
+        let slack = 1e-3 * size(ring);
+        let mut well = false;
+        for p in ring {
+            let p = *p + by;
+            let near = off(of, p) <= slack;
+            if !near && within(of, p) != inside {
+                return false;
+            }
+            well |= !near;
+        }
+        well
+    };
+    for (i, ring) in rings.iter().enumerate() {
+        if i == outer {
+            continue;
+        }
+        let gone = all.iter().all(|m| every(ring, &rings[outer], false, *m));
+        let doubled = (0..wires).any(|j| {
+            j != i
+                && j != outer
+                && areas[j] > areas[i]
+                && all.iter().any(|m| every(ring, &rings[j], true, *m))
+        });
+        if gone || doubled {
+            let p = ring[ring.len() / 2];
+            let (mut u, mut v) = (p.x, p.y);
+            if let Some(period) = periods[0] {
+                u = u0 + (u - u0).rem_euclid(period);
+            }
+            if let Some(period) = periods[1] {
+                v = v0 + (v - v0).rem_euclid(period);
+            }
+            let at = surface.point_at(u.clamp(u0, u1), v.clamp(v0, v1), tol)?;
+            return Ok(Some(face.transform(model.datums())?.apply(at)));
+        }
+    }
+    Ok(None)
 }
 
 /// The box of a polyline's points.

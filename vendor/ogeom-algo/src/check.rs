@@ -1457,6 +1457,18 @@ fn check_face(
                 .into(),
         );
     }
+    if let Some(at) = crate::stray_hole(model, face, tol)? {
+        found.note(
+            Severity::Broken,
+            face,
+            ShapeType::Face,
+            format!(
+                "a hole of it lies outside the face or in another hole, at \
+                 ({:.6}, {:.6}, {:.6})",
+                at.x, at.y, at.z
+            ),
+        );
+    }
     for crossing in crate::chart_crossings(model, face, tol)? {
         let at = crossing.at;
         let [(wa, ea), (wb, eb)] = crossing.edges;

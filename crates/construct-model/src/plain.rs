@@ -7,6 +7,12 @@ const KERNEL: &str = "the kernel could not perform the operation: ";
 /// The sorts of failure the kernel tells apart, which say nothing about the design.
 const SORTS: [&str; 10] = ["construction failed: ", "not done: ", "domain error: ", "out of range: ", "dimension mismatch: ", "null object: ", "dangling reference: ", "numeric failure: ", "invariant violated: ", "not implemented: "];
 
+/// What it says of corners, and what helps there.
+const HELP: [(&str, &str); 2] = [
+    ("a corner's faces are too nearly parallel", "at one corner two faces run nearly along each other, and where it goes cannot be told. Do this before the step that made that corner, or leave out the face beside it"),
+    ("the moved faces no longer meet at a corner", "it pulls the faces apart at a corner they share. Take a smaller size or angle, or pick the faces around that corner too"),
+];
+
 /// A message as it is shown, if it has something of the kernel's own in it. `cannot` says what
 /// was not possible.
 pub(crate) fn plain(text: &str, cannot: &str) -> Option<String> {
@@ -17,6 +23,9 @@ pub(crate) fn plain(text: &str, cannot: &str) -> Option<String> {
     // (it says no more than that; what is left to do is to go without that edge)
     if said.starts_with("the blend engine builds no ") {
         return Some(format!("{before}{cannot}: at least one of them cannot be done, mostly where a curved face meets another at a slant. Try them one by one, and leave that one out"));
+    }
+    if let Some((_, help)) = HELP.iter().find(|h| said.starts_with(h.0)) {
+        return Some(format!("{before}{cannot}: {help}"));
     }
     let said = match said.split_once(" check: [Problem {") {
         // a result it made and found bad: the first thing that is wrong with it
@@ -85,6 +94,14 @@ mod tests {
             (
                 "the kernel could not perform the operation: construction failed: the blend engine builds no chamfer of this kind here: the edge's faces, its seat or the request lie outside what it chamfers; see docs/CAPABILITIES.md",
                 "no: at least one of them cannot be done, mostly where a curved face meets another at a slant. Try them one by one, and leave that one out",
+            ),
+            (
+                "the kernel could not perform the operation: construction failed: a corner's faces are too nearly parallel to re-solve",
+                "no: at one corner two faces run nearly along each other, and where it goes cannot be told. Do this before the step that made that corner, or leave out the face beside it",
+            ),
+            (
+                "the kernel could not perform the operation: construction failed: the moved faces no longer meet at a corner they shared; the edit pulls them apart there",
+                "no: it pulls the faces apart at a corner they share. Take a smaller size or angle, or pick the faces around that corner too",
             ),
             ("the kernel could not perform the operation: off by 1.5e-7 at 0.0004, not 12.", "no: off by 1.5e-7 at 0.0004, not 12."),
             ("the kernel could not perform the operation: a { x: b", "no: a { x: b"),

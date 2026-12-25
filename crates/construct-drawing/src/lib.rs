@@ -363,6 +363,9 @@ pub struct PartRow {
     pub qty: u32,
     /// Mass of one, in grams.
     pub mass_g: Option<f64>,
+    /// Whether that is not exact.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub about: bool,
     /// More about it, each a column of the list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<(String, String)>,
@@ -408,7 +411,7 @@ impl Column {
             Column::Name => p.name.clone(),
             Column::Material => p.material.clone(),
             Column::Quantity => p.qty.to_string(),
-            Column::Mass => p.mass_g.map(|m| pointed(spec, &format!("{m:.1}"))).unwrap_or_default(),
+            Column::Mass => p.mass_g.map(|m| pointed(spec, &format!("{}{m:.1}", if p.about { "about " } else { "" }))).unwrap_or_default(),
             Column::Property(n) => property(&p.properties, n).to_string(),
         }
     }
@@ -432,7 +435,7 @@ pub fn columns(chosen: &[Column], parts: &[PartRow]) -> Vec<Column> {
 /// How many of `rows` rows of a parts list a sheet takes that has nothing but the list.
 pub fn rows_alone(spec: &Spec, rows: usize) -> usize {
     // how high a row is does not hang on what it says
-    let row = PartRow { item: 0, name: String::new(), material: String::new(), qty: 0, mass_g: None, properties: vec![] };
+    let row = PartRow { item: 0, name: String::new(), material: String::new(), qty: 0, mass_g: None, about: false, properties: vec![] };
     let mut sheet = Spec { list_alone: true, ..spec.clone() };
     let mut takes = |n: usize| {
         sheet.parts.resize(n, row.clone());
@@ -1489,7 +1492,7 @@ mod tests {
         // a parts list and a balloon: the table sits on the title block, the balloon's leader
         // starts at the projected point
         let spec = Spec {
-            parts: vec![PartRow { item: 1, name: "Bracket".into(), material: "Steel".into(), qty: 2, mass_g: Some(12.5), properties: vec![] }],
+            parts: vec![PartRow { item: 1, name: "Bracket".into(), material: "Steel".into(), qty: 2, mass_g: Some(12.5), about: false, properties: vec![] }],
             balloons: vec![Balloon { id: 0, item: 1, view: ViewKind::Iso, at: glam::DVec3::ZERO, offset: None }],
             ..Spec::default()
         };

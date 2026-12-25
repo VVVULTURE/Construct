@@ -81,3 +81,11 @@ and refused every rim of a bore or a cone on a mirrored body. The test is `rims_
 `construct-kernel-ogeom/tests/rounding.rs`.
 
 The check (`passes_its_tip` in `src/check.rs`) reports a face on a cone with corners on both sides of the cone's tip.
+
+`closed_at_poles` (`src/build/chart_branch.rs`) puts in the edge at a pole also where images elsewhere on the outline stand
+whole periods off their neighbours, if there is one such place only: the outline laid out without the jumps says how it
+runs. A turned ball lost that edge when any other edge of the body was rounded, had no exact sum any more, and its size
+came off a coarse mesh. The test is `a_turned_ball_is_as_large_after_a_round_elsewhere` in
+`construct-kernel-ogeom/tests/rounding.rs`.
+
+`stray_hole` (`src/chart_cross.rs`), which the check asks: a hole that lies outside its face or in another hole.

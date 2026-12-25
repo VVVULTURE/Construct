@@ -70,7 +70,7 @@ pub use build::{
     rings_are_parallels, split_ring_on_column, surface_iso_u_curve, trimmed_or_fitted_where_bare,
 };
 pub use certify::{HalfSpaces, Uncertified, certify_face_within};
-pub use chart_cross::{ChartCrossing, chart_crossings};
+pub use chart_cross::{ChartCrossing, chart_crossings, stray_hole};
 #[cfg(feature = "test-hooks")]
 pub use check::{CrossingWork, crossing_work_counted};
 pub use check::check_crossings;

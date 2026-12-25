@@ -2,7 +2,7 @@
 
 use construct_geom::*;
 use construct_kernel_ogeom::OgeomSession;
-use glam::{DVec2, DVec3};
+use glam::{DMat4, DVec2, DVec3};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 fn plate(k: &mut OgeomSession) -> BodyH {
@@ -364,6 +364,38 @@ fn one_arc_of_a_rim_stands_for_all_of_it() {
         for t in &took {
             // (on the body the engine fits its round to the arcs, on the image it turns one round)
             assert!(t.iter().all(|v| (v - t[0]).abs() < 1e-3 * t[0].abs()), "{z}: {took:?}");
+        }
+    }
+}
+
+/// A turned ball sticking out of a block keeps its size when another edge is rounded. The round lost the edge
+/// at the ball's pole; the face had no exact sum any more and was measured on a coarse mesh, 2 % too small.
+#[test]
+fn a_turned_ball_is_as_large_after_a_round_elsewhere() {
+    let r = 5.2;
+    for (x, y, caps) in [(15.0, 10.0, vec![1.6]), (15.0, 17.0, vec![1.6, 2.2]), (29.3, 10.0, vec![1.6, 1.2])] {
+        for turn in [0.0, 0.8, 2.0, -1.1] {
+            let mut k = OgeomSession::new();
+            let c = DVec3::new(x, y, 3.6);
+            let block = k.primitive(&Primitive::Box { dx: 33.3, dy: 20.0, dz: 13.2 }, &Frame3::WORLD).unwrap().body;
+            let ball = k.primitive(&Primitive::Sphere { r }, &Frame3 { origin: c, ..Frame3::WORLD }).unwrap().body;
+            let ball = k.transform(ball, &(DMat4::from_translation(c) * DMat4::from_rotation_z(turn) * DMat4::from_translation(-c))).unwrap().body;
+            let b = k.boolean(block, ball, BoolOp::Union).unwrap().body;
+            let ball_area = |k: &OgeomSession, b| k.faces(b).unwrap().into_iter().map(|f| k.face_info(f).unwrap()).filter(|i| i.kind == SurfaceKind::Sphere).map(|i| i.area).sum::<f64>();
+            let (volume, area) = (k.mass(b).unwrap().volume, ball_area(&k, b));
+            // two caps overlap, one is known by itself
+            if let [h] = caps[..] {
+                assert!((area - 2.0 * PI * r * h).abs() < 1e-6, "{area}");
+                assert!((volume - 33.3 * 20.0 * 13.2 - PI * h * h * (r - h / 3.0)).abs() < 1e-6, "{volume}");
+            } else {
+                assert!(area < 2.0 * PI * r * caps.iter().sum::<f64>() + 1e-6);
+            }
+            let corner: Vec<EdgeH> = k.edges(b).unwrap().into_iter().filter(|e| k.edge_info(*e).is_ok_and(|i| i.kind == CurveKind::Line && i.mid.x > 33.0 && i.mid.y < 0.1 && i.length > 13.0)).collect();
+            assert_eq!(corner.len(), 1);
+            let o = k.fillet(b, &corner, 0.8).unwrap().body;
+            assert!((ball_area(&k, o) - area).abs() < 1e-4, "{x} {turn}: {} for {area}", ball_area(&k, o));
+            let gone = (1.0 - PI / 4.0) * 0.64 * 13.2;
+            assert!((k.mass(o).unwrap().volume - volume + gone).abs() < 1e-3, "{x} {turn}: {} for {}", k.mass(o).unwrap().volume, volume - gone);
         }
     }
 }

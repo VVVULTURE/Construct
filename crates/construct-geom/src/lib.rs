@@ -317,6 +317,9 @@ pub struct FaceInfo {
     /// Area centroid.
     #[serde(default)]
     pub centroid: DVec3,
+    /// Whether area and centroid are not exact: measured on a fine mesh.
+    #[serde(default)]
+    pub about: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +378,14 @@ pub struct MassProps {
     /// Inertia tensor about the centroid at unit density (mm⁵); rows of a symmetric matrix.
     #[serde(default)]
     pub inertia: [[f64; 3]; 3],
+    /// Whether some face had no exact sum and was measured on a fine mesh: then these are not exact.
+    #[serde(default)]
+    pub about: bool,
+}
+
+/// The word before a figure that is not exact.
+pub fn about(it_is: bool) -> &'static str {
+    if it_is { "about " } else { "" }
 }
 
 /// A display/export tessellation of one body.

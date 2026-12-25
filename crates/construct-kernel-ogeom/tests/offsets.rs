@@ -200,3 +200,46 @@ fn a_cone_is_not_moved_past_its_tip() {
     }
     assert!(made >= 2 && made < 8);
 }
+
+/// A ball that sticks out of a block's side and top. Moved in, its rim on the side comes to lie above the
+/// hollow's ceiling, where the wall is no more: a chip of material was left there or cut twice, and nothing
+/// said. The hollow is the smaller box and the smaller ball joined.
+#[test]
+fn a_hole_does_not_leave_its_wall() {
+    let size = DVec3::new(27.4, 26.9, 6.1);
+    let t = 2.0;
+    let (mut made, mut no) = (0, vec![]);
+    for (c, r) in [(DVec3::new(5.1, 22.1, 4.9), 5.2), (DVec3::new(5.1, 13.0, 4.9), 5.2), (DVec3::new(13.0, 22.1, 4.9), 5.2), (DVec3::new(13.0, 13.1, 4.9), 5.2), (DVec3::new(4.1, 13.0, 4.9), 5.2)] {
+        for open in [None, Some(DVec3::X), Some(DVec3::NEG_Y)] {
+            let mut k = OgeomSession::new();
+            let mut both = |lo: DVec3, hi: DVec3, r: f64| {
+                let d = hi - lo;
+                let a = k.primitive(&Primitive::Box { dx: d.x, dy: d.y, dz: d.z }, &Frame3 { origin: lo, ..Frame3::WORLD }).unwrap().body;
+                let b = k.primitive(&Primitive::Sphere { r }, &Frame3 { origin: c, ..Frame3::WORLD }).unwrap().body;
+                k.boolean(a, b, BoolOp::Union).unwrap().body
+            };
+            let (mut lo, mut hi) = (DVec3::splat(t), size - t);
+            match open {
+                Some(DVec3::X) => hi.x = size.x,
+                Some(_) => lo.y = 0.0,
+                None => {}
+            }
+            let hollow = both(lo, hi, r - t);
+            let b = both(DVec3::ZERO, size, r);
+            let faces: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| open.is_some_and(|n| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.dot(n) > 0.9))).collect();
+            assert_eq!(faces.len(), open.iter().count());
+            let right = k.mass(b).unwrap().volume - k.mass(hollow).unwrap().volume;
+            match k.shell(b, &faces, t) {
+                Ok(o) => {
+                    let v = k.mass(o.body).unwrap().volume;
+                    assert!((v - right).abs() < 1e-3, "{c} {open:?}: {v} for {right}");
+                    assert!(k.check(o.body).unwrap().is_empty() && k.solids(o.body).unwrap().len() == 1);
+                    made += 1;
+                }
+                Err(e) => no.push(format!("{c} {open:?}: {e}")),
+            }
+        }
+    }
+    println!("made {made}, not {no:#?}");
+    assert!(made >= 9);
+}

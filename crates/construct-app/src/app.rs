@@ -6004,8 +6004,9 @@ impl App {
                                     let n = i + 1;
                                     let mut on = cells.is_empty() || cells.contains(&n);
                                     let text = format!(
-                                        "{n}  {}  {} mm³  at ({}, {}, {})",
+                                        "{n}  {}  {}{} mm³  at ({}, {}, {})",
                                         if c.inside { "inside" } else { "pocket" },
+                                        construct_geom::about(c.about),
                                         fmt_step((c.volume * 100.0).round() / 100.0),
                                         fmt_step((c.centroid.x * 100.0).round() / 100.0),
                                         fmt_step((c.centroid.y * 100.0).round() / 100.0),
@@ -8215,14 +8216,16 @@ impl App {
                 Sel::Body(b) => {
                     if let Some(body) = s.body(*b) {
                         ui.strong(&body.name);
-                        if let SceneBodyKind::Sheet { area, .. } = &body.kind {
-                            ui.label(format!("Surface, area {area:.4} mm²"));
+                        if let SceneBodyKind::Sheet { area, about, .. } = &body.kind {
+                            ui.label(format!("Surface, area {}{area:.4} mm²", construct_geom::about(*about)));
                         }
                         if let SceneBodyKind::Solid { mass: Some(m), .. } = &body.kind {
-                            ui.label(format!("Volume {:.4} mm³", m.volume));
-                            ui.label(format!("Area {:.4} mm²", m.area));
+                            let about = construct_geom::about(m.about);
+                            let why = |r: egui::Response| if m.about { r.on_hover_text("A face of this body has no exact sum: these figures are measured on a fine mesh.") } else { r };
+                            why(ui.label(format!("Volume {about}{:.4} mm³", m.volume)));
+                            why(ui.label(format!("Area {about}{:.4} mm²", m.area)));
                             ui.label(format!(
-                                "Centroid {:.3}, {:.3}, {:.3}",
+                                "Centroid {about}{:.3}, {:.3}, {:.3}",
                                 m.centroid.x, m.centroid.y, m.centroid.z
                             ));
                             let e = m.bbox_max - m.bbox_min;
@@ -8247,9 +8250,9 @@ impl App {
                             }
                             self.materials_button(ui);
                             if let Some(mt) = self.doc.material(&cur) {
-                                ui.label(format!("Mass {:.3} g", construct_model::material::mass_g(m.volume, mt.density)));
+                                ui.label(format!("Mass {about}{:.3} g", construct_model::material::mass_g(m.volume, mt.density)));
                                 let i = construct_model::material::inertia_g_mm2(m, mt.density);
-                                ui.label(RichText::new(format!("Inertia about centroid (g·mm²)\nIxx {:.4e}  Iyy {:.4e}  Izz {:.4e}\nIxy {:.4e}  Iyz {:.4e}  Ixz {:.4e}", i[0][0], i[1][1], i[2][2], i[0][1], i[1][2], i[0][2])).small());
+                                ui.label(RichText::new(format!("Inertia about centroid (g·mm²{})\nIxx {:.4e}  Iyy {:.4e}  Izz {:.4e}\nIxy {:.4e}  Iyz {:.4e}  Ixz {:.4e}", if m.about { ", not exact" } else { "" }, i[0][0], i[1][1], i[2][2], i[0][1], i[1][2], i[0][2])).small());
                             }
                         } else {
                             ui.label(format!(

@@ -320,6 +320,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `mill`, `cut`, `nest`, `turn` and `finish` refuse options they do not know.
 * Nested parts inside a hole are cut before that hole.
 * **Milling, turning and cutting, important:** make programs from earlier versions again.
+* A volume, area, mass or centre that is not exact now says **about**, in the window, the parts list, drawings and the command line; `exact(body)` tells a script.
+* Fixed: the shown volume of a body with a turned ball could be off by a little after rounding an edge elsewhere, though the body was right.
+* Fixed: Shell on a body whose hole would leave its wall made a wrong body; it is refused now.
 * Fixed: turning or moving the view with the middle or right button took hold of a symbol or arrow that lay under the pointer, and moved it in the design.
 * Fixed: Draft on a wall beside a cone could give a wrong body without a word.
 * Fixed: Offset Body and Shell past the tip of a conical hole gave an hourglass; that is refused now.

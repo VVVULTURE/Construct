@@ -255,10 +255,12 @@ fn report(doc: &Document, scene: &Scene) {
     for b in &scene.bodies {
         match &b.kind {
             SceneBodyKind::Solid { mass: Some(m), .. } => println!(
-                "  {:<8} {:<12} volume {:.6} mm3  area {:.6} mm2  bbox [{:.3} {:.3} {:.3}]..[{:.3} {:.3} {:.3}]{}",
+                "  {:<8} {:<12} volume {}{:.6} mm3  area {}{:.6} mm2  bbox [{:.3} {:.3} {:.3}]..[{:.3} {:.3} {:.3}]{}",
                 b.id.to_string(),
                 b.name,
+                construct_geom::about(m.about),
                 m.volume,
+                construct_geom::about(m.about),
                 m.area,
                 m.bbox_min.x,
                 m.bbox_min.y,
@@ -277,7 +279,7 @@ fn report(doc: &Document, scene: &Scene) {
                 b.id.to_string(),
                 b.name
             ),
-            SceneBodyKind::Sheet { area, .. } => println!("  {:<8} {:<12} surface, area {:.6} mm2", b.id.to_string(), b.name, area),
+            SceneBodyKind::Sheet { area, about, .. } => println!("  {:<8} {:<12} surface, area {}{:.6} mm2", b.id.to_string(), b.name, construct_geom::about(*about), area),
             SceneBodyKind::Mesh => println!(
                 "  {:<8} {:<12} mesh, {} triangles",
                 b.id.to_string(),
@@ -738,8 +740,8 @@ fn main() -> ExitCode {
                         r.name,
                         if r.material.is_empty() { "-" } else { &r.material },
                         r.qty,
-                        if r.bodies.is_empty() { "-".into() } else { format!("{:.3}", r.volume) },
-                        r.mass_g.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into())
+                        if r.bodies.is_empty() { "-".into() } else { format!("{}{:.3}", construct_geom::about(r.about), r.volume) },
+                        r.mass_g.map(|m| format!("{}{m:.2}", construct_geom::about(r.about))).unwrap_or_else(|| "-".into())
                     );
                     for (n, v) in &r.properties {
                         println!("      {n}: {v}");

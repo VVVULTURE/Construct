@@ -200,7 +200,7 @@ pub(crate) struct Parts {
 pub(crate) fn parts(engine: &mut Engine, scene: &Scene, doc: &Document, spec: &Spec, on: &[ViewKind], offsets: &BTreeMap<BodyId, DVec3>, cache: &mut Cache) -> Result<Parts, String> {
     let rows = bom(scene, doc);
     let mut out = Parts {
-        parts: rows.iter().map(|r| PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g, properties: r.properties.clone() }).collect(),
+        parts: rows.iter().map(|r| PartRow { item: r.item, name: r.name.clone(), material: r.material.clone(), qty: r.qty, mass_g: r.mass_g, about: r.about, properties: r.properties.clone() }).collect(),
         ..Default::default()
     };
     // a part that is not modelled has nothing to point at

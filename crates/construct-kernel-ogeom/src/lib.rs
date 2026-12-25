@@ -2430,17 +2430,20 @@ impl KernelSession for OgeomSession {
         }
         let s = self.shape(body)?;
         if self.is_sheet(body) {
-            let sp = ogeom::algo::surface_properties(&self.model, s, Deflection::default(), T).map_err(err)?;
+            let (area, centre, about) = area_of(&self.model, s)?;
             let (mn, mx) = self.bounds(body)?;
-            return Ok(MassProps { volume: 0.0, area: sp.mass, centroid: g(sp.centre), bbox_min: mn, bbox_max: mx, inertia: [[0.0; 3]; 3] });
+            return Ok(MassProps { volume: 0.0, area, centroid: centre, bbox_min: mn, bbox_max: mx, inertia: [[0.0; 3]; 3], about });
         }
         if let Some(m) = self.flat_mass(s)? {
             return Ok(m);
         }
-        let vp = ogeom::algo::volume_properties(&self.model, s, Deflection::default(), T)
+        let mut vp = ogeom::algo::volume_properties(&self.model, s, Deflection::default(), T)
             .map_err(err)?;
-        let sp = ogeom::algo::surface_properties(&self.model, s, Deflection::default(), T)
-            .map_err(err)?;
+        if vp.deflection > 0.0 {
+            vp = ogeom::algo::volume_properties(&self.model, s, fine(), T).map_err(err)?;
+        }
+        let (area, _, about) = area_of(&self.model, s)?;
+        let about = about || vp.deflection > 0.0;
         let bb = ogeom::algo::tight_bounds(&self.model, s, T).or_else(|_| ogeom::algo::shape_bounds(&self.model, s, T)).map_err(err)?;
         let corners = bb.corners();
         let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
@@ -2450,7 +2453,8 @@ impl KernelSession for OgeomSession {
         }
         Ok(MassProps {
             volume: vp.mass,
-            area: sp.mass,
+            area,
+            about,
             centroid: g(vp.centre),
             bbox_min: mn,
             bbox_max: mx,
@@ -4470,7 +4474,7 @@ fn triangles_mass(pts: &[DVec3], tris: &[[u32; 3]]) -> Option<MassProps> {
             inertia[i][j] = if i == j { trace } else { 0.0 } - second[i][j];
         }
     }
-    Some(MassProps { volume: vol, area, centroid: c + o, bbox_min: mn, bbox_max: mx, inertia })
+    Some(MassProps { volume: vol, area, centroid: c + o, bbox_min: mn, bbox_max: mx, inertia, about: false })
 }
 
 fn edge_info_of(model: &Model, edge: &Shape) -> KResult<EdgeInfo> {
@@ -4555,11 +4559,34 @@ fn edge_info_of(model: &Model, edge: &Shape) -> KResult<EdgeInfo> {
     })
 }
 
+/// What is measured on a mesh because a face of it has no exact sum. The usual mesh stands off by a tenth of
+/// a millimetre, which made a ball's cap 2 % too small.
+fn fine() -> Deflection {
+    Deflection { chord: 0.002, angular: 0.08, ..Deflection::default() }
+}
+
+/// The area of a shape, its centre, and whether that is not exact: faces that have no exact sum are measured
+/// finely.
+fn area_of(model: &Model, s: &Shape) -> KResult<(f64, DVec3, bool)> {
+    let whole = ogeom::algo::surface_properties(model, s, Deflection::default(), T).map_err(err)?;
+    if whole.deflection == 0.0 {
+        return Ok((whole.mass, g(whole.centre), false));
+    }
+    let (mut area, mut first) = (0.0, DVec3::ZERO);
+    for f in ogeom::topo::explore(model, s, ogeom::topo::Filter::OfType(ShapeType::Face)).map_err(err)? {
+        let mut one = ogeom::algo::surface_properties(model, &f, Deflection::default(), T).map_err(err)?;
+        if one.deflection > 0.0 {
+            one = ogeom::algo::surface_properties(model, &f, fine(), T).map_err(err)?;
+        }
+        area += one.mass;
+        first += one.mass * g(one.centre);
+    }
+    Ok((area, if area > 0.0 { first / area } else { g(whole.centre) }, true))
+}
+
 fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
     let (pt, n) = ogeom::algo::face_normal(model, f, T).map_err(err)?;
-    let sp = ogeom::algo::surface_properties(model, f, Deflection::default(), T).ok();
-    let area = sp.as_ref().map(|m| m.mass).unwrap_or(0.0);
-    let centroid = sp.as_ref().map(|m| g(m.centre)).unwrap_or(g(pt));
+    let (area, centroid, about) = area_of(model, f).unwrap_or((0.0, g(pt), true));
     let data = model
         .node(f)
         .and_then(|n| n.data().as_face().cloned())
@@ -4594,6 +4621,7 @@ fn face_info_of(model: &Model, f: &Shape) -> KResult<FaceInfo> {
         area,
         axis,
         centroid,
+        about,
     })
 }
 

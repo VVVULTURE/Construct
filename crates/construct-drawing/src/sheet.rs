@@ -2277,7 +2277,7 @@ mod tests {
         let lin = |id, tolerance| Dim { id, view: ViewKind::Front, shape: DimShape::Linear { a: DVec3::ZERO, b: DVec3::new(12.5, 0.0, 0.0), dir: DimDir::Horizontal, jog: false }, offset: DVec2::new(0.0, 30.0 + 10.0 * id as f64), prefix: "v1.2 ".into(), suffix: String::new(), tolerance, label: None };
         let mut thread = Dim { prefix: "4x ".into(), ..lin(3, None) };
         thread.label = Some("M3x0.5".into());
-        let part = PartRow { item: 1, name: "Pin 2.5".into(), material: "S1.4".into(), qty: 1, mass_g: Some(7.25), properties: vec![] };
+        let part = PartRow { item: 1, name: "Pin 2.5".into(), material: "S1.4".into(), qty: 1, mass_g: Some(7.25), about: false, properties: vec![] };
         let mut spec = Spec {
             scale: Some(0.4),
             dims: vec![lin(0, None), lin(1, Some(Tolerance::Deviations { upper: 0.25, lower: 0.0 })), lin(2, Some(Tolerance::Limits { upper: 0.1, lower: -0.1 })), thread],
@@ -2326,7 +2326,7 @@ mod tests {
     #[test]
     fn a_parts_list_has_the_columns_chosen() {
         let own = |p: &[(&str, &str)]| p.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
-        let part = PartRow { item: 7, name: "Pin".into(), material: "Steel".into(), qty: 3, mass_g: Some(2.5), properties: own(&[("Material", "1.4301"), ("Vendor", "ACME")]) };
+        let part = PartRow { item: 7, name: "Pin".into(), material: "Steel".into(), qty: 3, mass_g: Some(2.5), about: false, properties: own(&[("Material", "1.4301"), ("Vendor", "ACME")]) };
         let mut spec = Spec { parts: vec![part], ..Default::default() };
         // the words of a row of the table, from the left
         let row = |spec: &Spec, n: usize| -> Vec<(String, f64)> {
@@ -2362,7 +2362,7 @@ mod tests {
     /// from the left, clear of the title block and the revisions.
     #[test]
     fn a_parts_list_stands_alone() {
-        let part = |i: usize| PartRow { item: i as u32, name: format!("Part {i}"), material: "Steel".into(), qty: 1, mass_g: None, properties: vec![] };
+        let part = |i: usize| PartRow { item: i as u32, name: format!("Part {i}"), material: "Steel".into(), qty: 1, mass_g: None, about: false, properties: vec![] };
         let rev = |i: usize| Revision { rev: format!("R{i}"), what: format!("Change {i}"), date: String::new(), by: String::new() };
         let sheet = |size, portrait, revs| Spec { sheet: size, portrait, revisions: (1..=revs).map(rev).collect(), list_alone: true, ..Default::default() };
         // above the title block, which ends at 42, and 10 under the edge there are 158 mm on an
@@ -2403,7 +2403,7 @@ mod tests {
     /// the sheet is refused; none of the rows is lost.
     #[test]
     fn long_lists_go_on_in_columns() {
-        let part = |i: usize| PartRow { item: i as u32, name: format!("Part {i}"), material: "Steel".into(), qty: 1, mass_g: None, properties: vec![] };
+        let part = |i: usize| PartRow { item: i as u32, name: format!("Part {i}"), material: "Steel".into(), qty: 1, mass_g: None, about: false, properties: vec![] };
         let rev = |i: usize| Revision { rev: format!("R{i}"), what: format!("Change {i}"), date: String::new(), by: String::new() };
         let sheet = |size, portrait, parts, revs| Spec { sheet: size, portrait, parts: (1..=parts).map(part).collect(), revisions: (1..=revs).map(rev).collect(), ..Default::default() };
         let box_of = |t: &str, page: &Page| page.items.iter().filter(|i| matches!(i, Item::Text { text, .. } if text == t)).map(boxed).collect::<Vec<_>>();
@@ -2999,7 +2999,7 @@ mod tests {
         let views: Vec<_> = block().into_iter().chain([iso]).collect();
         let at = DVec3::new(10.0, 0.0, 5.0);
         let own = |p: &[(&str, &str)]| p.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
-        let part = |item, properties| PartRow { item, name: format!("PART {item}"), material: "Steel".into(), qty: 1, mass_g: None, properties };
+        let part = |item, properties| PartRow { item, name: format!("PART {item}"), material: "Steel".into(), qty: 1, mass_g: None, about: false, properties };
         let mut spec = Spec {
             parts: vec![part(1, own(&[("Vendor", "ACME")])), part(2, own(&[("vendor", "BOLTCO"), ("Finish", "Black")]))],
             balloons: vec![Balloon { id: 0, item: 1, view: ViewKind::Iso, at, offset: None }, Balloon { id: 1, item: 2, view: ViewKind::Iso, at, offset: Some([-30.0, 12.0]) }],
