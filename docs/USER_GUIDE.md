@@ -106,7 +106,7 @@ The workspace switcher at the top left changes which tools are shown:
 | SHEET METAL | Sheet metal parts |
 | MESH | Mesh work |
 | SIMULATION | Analysis |
-| MANUFACTURE | Printing and milling |
+| 3D PRINT | Looking parts over for printing, and opening them in your slicing program |
 | RENDER | Images |
 | ANIMATION | Exploded views and videos |
 | DRAWING | Drawings |
@@ -451,48 +451,15 @@ Both can be given as they are to the words that want faces or edges.
 `construct run design.construct script.rhai --input count=8` does the same without the window. `--large`
 allows steps that come to more triangles than the app shows without asking (see Mesh to B-Rep and Lattice).
 
-## Printing and cutting
+## Printing
 
-In MANUFACTURE, **3D Print** says whether the parts are closed and opens them in your slicing program, which does the
+The **3D PRINT** workspace says whether the parts are closed and opens them in your slicing program, which does the
 layers, supports and printing. Choose that program once, from those found on the computer or any other; from then on it
 has a button of its own. You can keep several, and *Forget* takes one off the list. *Export* writes a 3MF or STL file
 instead. *Fineness* says how far the triangles may stand off round faces.
 
-**Milling** works in setups, which are kept with the design. A setup is the part clamped one way:
-
-1. **+ Setup**, then say what the part is, the stock (a box, a round bar, a body, or what another setup
-   leaves) and what holds it. The cutter stays 1 mm away from what holds it.
-2. Say which way is up and where zero is. The view shows the stock as a box and zero with X, Y and Z.
-3. Put the operations in order: **Clear** takes the material away, **Walls** goes round the walls, **Drill**
-   drills upright holes that go through, **Finish** goes over slopes and round shapes. Each has its own cutter.
-   Finish goes in lines. On steep slopes lines lie far apart and leave ridges; with **level rounds where it is steep**
-   those places are gone round level by level, from the top down, and lines go over the rest.
-   With **even load**, Clear never has the cutter in more material than its stepover has along a straight wall,
-   also in corners and slots; that stepover is at most half the cutter. It goes in curves, and down into a closed pocket in a helix. The last of tight
-   inner corners stays for Walls or for a second Clear with a smaller cutter, which takes only what is left.
-   To cut a part out of a sheet, use Walls alone and tick **leave holding tabs**: short bridges, as many, as wide and as
-   high as you say, keep the part in the sheet. They go where the wall is straight and thick enough, off the corners; there is no
-   program if one would not hold. Cut them by hand afterwards. If nothing holds the part any more once it is cut out, the
-   programs say so.
-4. **Work out the programs** follows every line of them through the stock. If one would cut into the part or a
-   clamp, or move fast into material, there is no program, and you read which line it is.
-5. **Save programs** and **Setup sheet**, the page to take to the machine: how it is clamped, where zero is, the cutters
-   and each step. GRBL gets a file for each cutter, as it cannot change them.
-   *Own…* beside the machines makes one of your own: what it needs at the start, at a change of cutter, when the
-   spindle turns on and off and at the end. With G53 it goes to Z0 of the machine only, unless you set its
-   **Lowest safe Z**, in the machine's own coordinates. Only
-   lines known to leave the machine as the program needs it are let through, but nobody has tried yours on your
-   machine: these lines are your own risk. Run a new one without a cutter first, high above the table, with your
-   hand on the stop.
-
-**+ Other side** makes the setup for the part turned over, with what the first one leaves as its stock.
-When the design or a setup has changed since its programs were written, the list says so.
-`construct mill part.construct out.nc --setup "Setup 1"` does the same without the window.
-
-The programs are checked by reading them, not on a machine: watch the first run, and run it above the stock first.
-
-The command line program `construct` can do more: `construct nest` lays flat parts out on sheets for a
-laser or router and lists what does not fit (`--tabs 4 --tab-width 1` leaves bridges, so that nothing tips up), and `construct help` shows the rest.
+Construct makes no programs for milling, turning or cutting machines: export STEP or DXF for the program that does. A design from
+version 0.1.0.246 or before that has milling setups opens as ever, says that it has them, and keeps them when it is saved.
 
 ## When something goes wrong
 

@@ -65,8 +65,9 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 
 ## Requested 2026-12-25
 
-- [x] No floating pieces in what Lightest leaves (still to be seen on the user's own part with all 150 steps)
+- [x] No floating pieces in what Lightest leaves (seen on the user's own part with all 150 steps: one piece)
 - [ ] Topology faster without losing detail, strength or honesty
+  - [ ] no limbs that stick out and carry nothing
   - [x] the check of the finished shape (one core, minutes)
   - [ ] the search itself: measure, then the CPU side, then whether the GPU is worth it
 
@@ -77,10 +78,10 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] **How it is made has to be chosen in every generative study**: CNC 2D, 3 axis or 4/5 axis (with the tool's
       diameter), 3D print (with the lowest overhang angle, so that it needs no supports), other machines, or
       unrestricted. The finished part is checked against it.
-- [ ] **Update check at the start** (asked for on 2026-12-25): look on GitHub for the newest release, say so, and download
+- [x] **Update check at the start** (asked for on 2026-12-25): look on GitHub for the newest release, say so, and download
       it only after the user agrees. Never blocks the start, quiet when offline, can be switched off, the download checked
       against its checksum. Watch out: Windows Defender flagged another program of ours for saving a downloaded .exe
-- [ ] **Files of older versions** (rule from 2026-12-25 on): every new version opens AND edits files made by any version
+- [x] **Files of older versions** (rule from 2026-12-25 on): every new version opens AND edits files made by any version
       from **0.1.0.245** on, with the same shapes. Designs saved by 0.1.0.245 go into the tests; files from before it
       are not promised
 - [ ] A generated print that needs **no supports as an editable solid** either: the smooth part keeps the angle, the solid
@@ -90,6 +91,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Joining picked faces and bodies without giving loads (DI-03)
 - [ ] ... in a few minutes, always four that differ, and clean: now a quarter of an hour or more for each, rough, with loose ends
 - [x] Own slicer taken out; parts open in slicing programs that are chosen once and remembered
+- [x] Programs for machines are out (2026-12-25): milling, turning, cutting, nesting; also no AI assistant, no SpaceMouse
 - [x] Out of the plan: electronics, multi-axis toolpaths, probing, machine connection, moulding and cooling
       simulation, metal printing
 

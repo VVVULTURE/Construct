@@ -47,8 +47,6 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   * DXF and SVG import into sketches.
 * **3D printing**: checks that parts are closed, and opens them in the slicing programs you choose
   (OrcaSlicer, Bambu Studio, PrusaSlicer, Cura or any other).
-* **CAM**: 2.5D milling (area clearing, finishing, drilling) and laser/waterjet profile cutting,
-  to G-code. No toolpath has been run on a machine yet.
 * **Surfaces**: surface extrude and revolve, planar and boundary patches, trim, stitch into
   solids, unstitch, reverse normal.
 * **Simulation**: linear static stress (voxel hex mesh, checked against beam theory), with
@@ -56,8 +54,8 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   natural frequencies; steady-state heat conduction and thermal stress.
 * **Assembly**: constraints (mate, flush, concentric, angle, parallel), joints between bodies (rigid, revolute, slider, cylindrical, planar, ball) and
   interference/clearance checks.
-* **Headless CLI**: the same engine as the app, for scripts and CI (`construct mill`,
-  `construct drawing`, `construct export` and more).
+* **Headless CLI**: the same engine as the app, for scripts and CI (`construct drawing`,
+  `construct render`, `construct export` and more).
 * **Scripts**: small programs with loops and conditions that build things, held away from files and the
   network, one step to undo each (Add-ins > Script, `construct run`).
 * **MCP server**: `construct mcp` lets AI assistants build and edit models through the same
@@ -120,7 +118,6 @@ Try the example: `construct new bracket.construct`, then
 | `construct-mesh` | triangle meshes: STL/OBJ, analysis, repair, sections |
 | `construct-io` | `.construct` archives, 3MF, export, import, drawings |
 | `construct-drawing` | 2D drawing sheets: layout, PDF/SVG/DXF writers |
-| `construct-slice` | Milling, turning, cutting and nesting: toolpaths, their checks and G-code |
 | `construct-fea` | linear static stress analysis |
 | `construct-form` | free-form shapes: cages, their smooth surfaces and spline patches |
 | `construct-generative` | shape optimisation for several load cases |
