@@ -74,6 +74,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
             crate::lightest::tell_smooth(s, cells);
         }
         crate::lightest::tell_supports(&measured);
+        r.bent_words(&l).iter().for_each(|w| println!("NOTE: {w}"));
         if let Some(o) = &solid {
             let p = construct_io::generative::into_solid(scene, doc, (s, &j, &q, &l), &r.outcome, args.iter().any(|a| a == "--keep-places"), &Default::default(), &|d| crate::engine().recompute(d))?;
             let f = &p.form;

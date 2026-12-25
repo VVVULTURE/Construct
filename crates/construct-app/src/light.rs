@@ -624,6 +624,7 @@ impl<Q: Clone + PartialEq> Work<Q> {
         let r = &f.light;
         let (col, text) = match f.unsure {
             Some(t) if r.holds => (NEED, t),
+            None if r.bent_words(&f.asked).is_some() => (NEED, "It holds by its cubes: not certain for its thin members"),
             _ => verdict(r, &f.asked),
         };
         ui.colored_label(col, RichText::new(text).strong().size(15.0));
@@ -743,6 +744,7 @@ fn advice(r: &Lightest, asked: &Light) -> Vec<String> {
         }
         out.push("Give it more room, a stronger material or milder limits, or let it run longer.".into());
     }
+    out.extend(r.bent_words(asked));
     out.extend(r.missing_words().map(|m| m + "."));
     if r.cramped {
         out.push("The room is hardly thicker than the smallest thickness in places, which makes the shape heavier. Allow thinner, or choose \"Cut from a plate\" if it is one.".into());

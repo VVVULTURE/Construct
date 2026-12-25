@@ -109,6 +109,23 @@ pub struct Lightest {
 }
 
 impl Lightest {
+    /// How many times the stress that is shown a thin member can truly have where it is bent. A cube tells the stress of its
+    /// middle, and the outermost of n across a member has its middle (n - 1) / n of the way out to the skin, where the stress is
+    /// highest: a bar with 2, 3 and 6 across was found to have 2.1, 1.5 and 1.25 times what it showed.
+    pub fn bent(&self, l: &Light) -> f64 {
+        let n = (l.member / self.outcome.cell).max(1.5);
+        n / (n - 1.0)
+    }
+
+    /// What to say of a part that holds by its cubes and might not by its true stress.
+    pub fn bent_words(&self, l: &Light) -> Option<String> {
+        let (by, safety) = (self.bent(l), self.safety());
+        (self.holds && safety.is_finite() && safety / by < l.asks()).then(|| {
+            let ask = if l.weighs.is_some() { String::new() } else { format!(", or ask for a safety of {:.1}", l.asks() * by) };
+            format!("Its safety is not certain. It is worked out with cubes, about {:.0} across the thinnest member, and where such a member is bent the true stress can be {by:.1} times what they show: a safety of {:.2} in the place of {safety:.2}. Take a finer detail{ask}, and check the finished part in the Strength tab.", l.member / self.outcome.cell, safety / by)
+        })
+    }
+
     /// The lowest safety factor of all cases.
     pub fn safety(&self) -> f64 {
         self.checked.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min)
@@ -1194,6 +1211,32 @@ mod tests {
             println!("cell {cell} member {member}: {:?} {} {:.1} MPa {:.2} g {volume:.0} mm³, bars at {:.1}° and {:.1}°, thinnest {}", o.why, o.steps, r.checked[0].stress, r.mass, lean(0), lean(1), o.thinnest(member));
             assert!(r.holds && !r.cramped && volume > 1280.0 && o.thinnest(member) >= member - cell);
             assert!((30.0..50.0).contains(&lean(0)) && (30.0..50.0).contains(&-lean(1)), "{} {}", lean(0), lean(1));
+        }
+    }
+
+    /// A bar held at one end and pushed at the other: 6 F l / (b h^2) at its skin. What the cubes show, times what is said that it
+    /// can be higher by, is that.
+    #[test]
+    fn a_bent_bar_has_the_stress_that_is_warned_of() {
+        for (cell, across) in [(3.0, 2.0), (2.0, 3.0), (1.5, 4.0), (1.0, 6.0)] {
+            let size = v(60.0, 6.0, 6.0);
+            let mut study = construct_fea::Study::new(STEEL, cell);
+            study.fixed = vec![flat(DVec3::ZERO, v(0.0, 6.0, 6.0))];
+            study.loads = vec![Load::Force { patch: flat(v(60.0, 0.0, 0.0), size), force: v(0.0, 0.0, -60.0) }];
+            let shown = construct_fea::solve(&block(DVec3::ZERO, size), &study).unwrap().max_von_mises;
+            let mut r = lightest(&arm(v(12.0, 6.0, 6.0), 3.0, &[v(0.0, 0.0, -10.0)]), &safe(2.0, 6.0, 1), &AtomicBool::new(false), &mut |_| true).unwrap();
+            r.outcome.cell = cell;
+            let l = safe(2.0, 6.0, 1);
+            let true_one = 6.0 * 60.0 * 60.0 / 216.0;
+            println!("{across} across: {shown:.1} MPa shown, {:.1} warned of, {true_one:.1} true", shown * r.bent(&l));
+            assert!((r.bent(&l) - across / (across - 1.0)).abs() < 1e-12 && (shown * r.bent(&l) / true_one - 1.0).abs() < 0.08);
+            // it is said where it could be too weak, and only there
+            r.holds = true;
+            r.checked.iter_mut().for_each(|c| c.safety = 2.0 * r.outcome.cell);
+            let words = r.bent_words(&l);
+            assert_eq!(words.is_some(), 2.0 * cell / r.bent(&l) < 2.0, "{words:?}");
+            r.holds = false;
+            assert!(r.bent_words(&l).is_none());
         }
     }
 

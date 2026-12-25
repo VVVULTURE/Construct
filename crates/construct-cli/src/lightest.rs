@@ -41,6 +41,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
         tell_smooth(s, cells);
     }
     tell_supports(&measured);
+    r.bent_words(&l).iter().for_each(|w| println!("NOTE: {w}"));
     if let Some(o) = out {
         std::fs::write(&o, construct_mesh::write_stl_binary(&smooth.map_or_else(|| r.outcome.shape(), |s| s.mesh), "Construct lightest shape")).map_err(|e| e.to_string())?;
         println!("shape -> {o} (import it as a mesh to model over it)");

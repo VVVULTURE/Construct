@@ -1134,6 +1134,8 @@ mod tests {
 
     /// A cylinder, a clear cube, a cube with a face marked and one that is hidden, all of them
     /// moved, turned and coloured by a storyboard.
+    // (each waits for the model after a storyboard is set: one that comes later moves the bodies anew, and for one frame there
+    // is nothing to point at)
     fn stage() -> (Run, Vec<BodyId>) {
         let mut r = Run::new();
         r.a.show_grid = false;
@@ -1155,6 +1157,7 @@ mod tests {
             action(0.0, ActionKind::Show { bodies: vec![ids[3]], on: false }),
         ];
         r.a.apply(Command::SetStoryboards { storyboards: vec![Storyboard { actions, ..Storyboard::new("S") }] }).unwrap();
+        r.shown();
         r.a.set_space(Space::Animation);
         (r.a.cam.target, r.a.cam.distance) = (DVec3::new(25.0, 0.0, 8.0), 120.0);
         frames(&mut r, 3);
@@ -1263,6 +1266,7 @@ mod tests {
         let by = DVec3::new(7.0, -30.0, 11.0);
         let go = Action { at: 0.0, long: 1.0, even: true, kind: ActionKind::Move { bodies: ids.clone(), by, about: DVec3::ZERO, axis: DVec3::Z, angle: 0.0 } };
         r.a.apply(Command::SetStoryboards { storyboards: vec![Storyboard { actions: vec![go], ..Storyboard::new("S") }] }).unwrap();
+        r.shown();
         r.a.stage_to(0.0);
         frames(&mut r, 3);
         let rest = screen.see(&r.a);
@@ -1290,6 +1294,7 @@ mod tests {
         let ids: Vec<BodyId> = r.a.scene.as_ref().unwrap().bodies.iter().map(|b| b.id).collect();
         let actions = ids.iter().enumerate().map(|(i, b)| Action { at: 0.0, long: 10.0, even: true, kind: ActionKind::Move { bodies: vec![*b], by: DVec3::new(1.0, 2.0, 0.1 * i as f64), about: DVec3::ZERO, axis: DVec3::Z, angle: 30.0 } }).collect();
         r.a.apply(Command::SetStoryboards { storyboards: vec![Storyboard { actions, ..Storyboard::new("S") }] }).unwrap();
+        r.shown();
         r.a.set_space(Space::Animation);
         (r.a.cam.target, r.a.cam.distance) = (DVec3::new(50.0, 50.0, 0.0), 160.0);
         frames(&mut r, 3);
