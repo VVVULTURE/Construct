@@ -1571,3 +1571,39 @@ fn a_long_study_tells_and_stops() {
     // (0.8 s with 444,000 elements; more on a computer that has other work)
     assert!(slowest < 5.0);
 }
+
+/// Boundary Fill by its numbers in the view: two blocks that overlap make three cells; two are dropped, one again
+/// taken in, and what is left is as large as those are.
+#[test]
+fn cells_are_chosen_by_their_numbers() {
+    let mut r = Run::new();
+    let mut ids = vec![];
+    for x in ["0", "10"] {
+        let [a, b, c] = ["20", "20", "20"].map(String::from);
+        let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: a, y: b, z: c }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x, "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+        ids.push(BodyId(r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0));
+    }
+    r.shown();
+    (0..4).for_each(|_| r.frame(vec![]));
+    r.a.sel = ids.iter().map(|b| Sel::Body(*b)).collect();
+    r.a.start_tool("bfill");
+    r.shown();
+    (0..4).for_each(|_| r.frame(vec![]));
+    let kept = |r: &Run| match &r.a.dialog.as_ref().unwrap().kind { FeatureKind::BoundaryFill { cells, .. } => cells.clone(), _ => panic!("another dialog") };
+    assert!(kept(&r).is_empty() && ["cell1", "cell2", "cell3"].iter().all(|c| r.a.handle_rects.contains_key(*c)) && !r.a.handle_rects.contains_key("cell4"));
+    for (name, left) in [("cell2", vec![1, 3]), ("cell1", vec![3]), ("cell2", vec![2, 3])] {
+        r.click(name);
+        r.shown();
+        r.frame(vec![]);
+        let mut now = kept(&r);
+        now.sort_unstable();
+        assert_eq!(now, left, "after {name}");
+    }
+    r.key(egui::Key::Enter, egui::Modifiers::NONE);
+    // each cell is 10 x 20 x 20, and a body of its own; the blocks are still there
+    assert_eq!(r.shown(), 4);
+    let s = r.a.scene.as_ref().unwrap();
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let made: Vec<f64> = s.bodies.iter().filter(|b| !ids.contains(&b.id)).map(|b| match &b.kind { SceneBodyKind::Solid { mass: Some(m), .. } => m.volume, _ => 0.0 }).collect();
+    assert!(made.len() == 2 && made.iter().all(|v| (v - 4000.0).abs() < 1e-6), "{made:?}");
+}
