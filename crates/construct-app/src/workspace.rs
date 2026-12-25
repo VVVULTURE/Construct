@@ -513,6 +513,9 @@ pub struct UiSettings {
     pub scale: f32,
     /// The unit a new design starts in.
     pub new_units: construct_params::LengthUnit,
+    /// Looks on GitHub for a newer version at the start; and the one the user wants to hear nothing of.
+    pub look_for_updates: bool,
+    pub skip_version: Option<String>,
     /// Minutes between recovery copies of unsaved work.
     pub recovery_minutes: u32,
     /// Drawing sheet setups the user saved.
@@ -586,6 +589,8 @@ impl Default for UiSettings {
             scale: 1.0,
             new_units: Default::default(),
             recovery_minutes: 2,
+            look_for_updates: true,
+            skip_version: None,
             templates: vec![],
             looks: vec![],
             materials: vec![],
@@ -647,6 +652,7 @@ impl UiSettings {
             background: d.background,
             new_units: d.new_units,
             recovery_minutes: d.recovery_minutes,
+            look_for_updates: d.look_for_updates,
             ..std::mem::take(self)
         };
     }

@@ -54,6 +54,14 @@ pub use construct_sketch as sketch;
 
 /// The newest document format this build knows. Readers accept this and older; what is written is
 /// what the design needs, see [`Document::format_needed`].
+/// The number of the build, which the releases are counted by. None for one built by hand.
+pub const BUILD: Option<&str> = option_env!("CONSTRUCT_BUILD");
+
+/// The version as the releases are named: 0.1.0.245, or 0.1.0 for one built by hand.
+pub fn version() -> String {
+    BUILD.map_or(env!("CARGO_PKG_VERSION").into(), |b| format!("{}.{b}", env!("CARGO_PKG_VERSION")))
+}
+
 pub const FORMAT_VERSION: u32 = 4;
 
 /// The newest rules a step can be made under. A step keeps those it was made under for good, so that no design comes out

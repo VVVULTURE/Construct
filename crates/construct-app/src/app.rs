@@ -125,7 +125,7 @@ mod drawsheet;
 mod frames;
 #[cfg(test)]
 #[path = "logic.rs"]
-mod logic;
+pub(crate) mod logic;
 #[cfg(test)]
 #[path = "sessions.rs"]
 mod sessions;
@@ -261,6 +261,8 @@ pub struct App {
     pub(crate) prefs: bool,
     /// A preference was changed and is not saved yet.
     pub(crate) prefs_changed: bool,
+    /// A newer version, looked for and fetched.
+    pub(crate) update: crate::update::Update,
     /// The interface size last applied.
     pub(crate) scale_set: f32,
     capture: Option<PathBuf>,
@@ -391,7 +393,7 @@ pub struct App {
     /// A canvas handle being dragged.
     handle_drag: Option<HandleDrag>,
     /// Canvas handles as last drawn (scripted input targets "handle:KEY").
-    handle_rects: std::collections::HashMap<String, egui::Rect>,
+    pub(crate) handle_rects: std::collections::HashMap<String, egui::Rect>,
     /// The slicers installed here, once looked for.
     slicers: Option<Vec<(String, PathBuf)>>,
     /// Command search rows as last drawn (scripted input targets "row:N").
@@ -421,7 +423,7 @@ pub struct App {
     /// When something was last done.
     busy_at: Instant,
     export_chord: f64,
-    allow_close: bool,
+    pub(crate) allow_close: bool,
     viewport_size: DVec2,
     measuring: measure::MeasureUi,
     callouts: callouts::CalloutUi,
@@ -614,6 +616,7 @@ impl App {
             customize: false,
             prefs: false,
             prefs_changed: false,
+            update: Default::default(),
             scale_set: 1.0,
             capture: None,
             capture_pending: false,
@@ -1016,7 +1019,14 @@ impl App {
 
     // ---- files ------------------------------------------------------------------------------
 
-    fn guard(&mut self, then: impl FnOnce(&mut App) + 'static) {
+    /// Closes the window without a question: whoever calls has asked.
+    pub(crate) fn close_now(&mut self) {
+        self.allow_close = self.script.may_close();
+        self.saved_revision = self.hist.revision;
+        self.recovery.forget();
+    }
+
+    pub(crate) fn guard(&mut self, then: impl FnOnce(&mut App) + 'static) {
         if self.dirty() {
             self.confirm = Some(Confirm::Discard(Box::new(then)));
         } else {
@@ -1044,7 +1054,7 @@ impl App {
             raytrace,
             // the program's own, its settings and its windows
             worker: old.worker, sent: old.sent, scene_rev: old.scene_rev, wgpu: old.wgpu, watch: old.watch, recovery: old.recovery, shot: old.shot, log: old.log,
-            ui_cfg: old.ui_cfg, customize: old.customize, prefs: old.prefs, prefs_changed: old.prefs_changed, scale_set: old.scale_set,
+            ui_cfg: old.ui_cfg, customize: old.customize, prefs: old.prefs, prefs_changed: old.prefs_changed, update: old.update, scale_set: old.scale_set,
             show_params: old.show_params, home: old.home, home_ui: old.home_ui, left: old.left, deleting: old.deleting, confirm: old.confirm,
             allow_close: old.allow_close, last_autosave: old.last_autosave, titled: old.titled, busy_at: old.busy_at, last_tool: old.last_tool,
             addins: old.addins, scripts: old.scripts, script: old.script.without_run(), camlib: old.camlib, posts: old.posts, slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
@@ -10691,8 +10701,12 @@ impl App {
             ui.menu_button("Help", |ui| {
                 ui.label(format!(
                     "Construct {} — GPL-3.0-or-later",
-                    env!("CARGO_PKG_VERSION")
+                    construct_model::version()
                 ));
+                if ui.button("Check for updates…").clicked() {
+                    ui.close();
+                    self.look_for_update(ui.ctx(), true);
+                }
                 ui.label("Geometry kernel: ogeom 0.24.3 (LGPL-2.1)");
                 ui.label(if self.ui_cfg.middle_pans { "Mouse: middle or right-drag pan · shift+middle orbit · wheel zoom" } else { "Mouse: middle-drag orbit · shift+middle or right-drag pan · wheel zoom" });
                 ui.label("Left-drag on empty space: drag right for a window selection, left for a crossing selection (Select menu: or orbit instead).");
@@ -11518,11 +11532,7 @@ impl eframe::App for App {
         }
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty() && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm = Some(Confirm::Discard(Box::new(|a: &mut App| {
-                a.allow_close = a.script.may_close();
-                a.saved_revision = a.hist.revision;
-                a.recovery.forget();
-            })));
+            self.confirm = Some(Confirm::Discard(Box::new(App::close_now)));
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && !self.script.may_close() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -11612,6 +11622,7 @@ impl eframe::App for App {
         self.scan_window(&ctx);
         self.organic_window(&ctx);
         self.prefs_window(&ctx);
+        self.update_window(&ctx);
         self.rule_window(&ctx);
         self.convert_window(&ctx);
         self.component_window(&ctx);

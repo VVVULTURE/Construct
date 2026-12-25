@@ -17,6 +17,7 @@ mod sketcher;
 mod versions;
 mod slicer;
 mod worker;
+mod update;
 mod workspace;
 
 fn main() -> eframe::Result {
@@ -115,6 +116,9 @@ fn main() -> eframe::Result {
                 // scripted shots use the stock layout, never the user's saved one
                 a.ui_cfg = Default::default();
                 a.start_design();
+            }
+            if shot.is_none() {
+                a.look_for_update(&cc.egui_ctx, false);
             }
             a.shot = shot;
             if home_flag {

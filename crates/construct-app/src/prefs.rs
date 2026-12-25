@@ -66,6 +66,10 @@ impl App {
                 let r = ui.add(egui::DragValue::new(&mut c.recovery_minutes).range(1..=60).prefix("every ").suffix(" min"));
                 marks.push(("pref-recovery".into(), r.rect));
                 ui.end_row();
+                ui.label("Updates");
+                let r = ui.checkbox(&mut c.look_for_updates, "Look for a newer version at the start").on_hover_text("Asks GitHub for the number of the newest version. Nothing about you or your designs is sent, and nothing is downloaded before you say so.");
+                marks.push(("pref-updates".into(), r.rect));
+                ui.end_row();
             });
             ui.separator();
             ui.horizontal(|ui| {
