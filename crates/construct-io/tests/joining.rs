@@ -808,7 +808,7 @@ fn joined_without_loads(cell: &str, steps: u32, which: &[usize]) {
 
 #[test]
 fn places_are_joined_without_loads() {
-    joined_without_loads("5", 12, &[0, 2]);
+    joined_without_loads("5", 60, &[0, 2]);
 }
 
 #[test]

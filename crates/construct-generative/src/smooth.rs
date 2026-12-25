@@ -97,6 +97,20 @@ pub(crate) struct Strengthened<T> {
 pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: &dyn Fn(f64, &[Thicker]) -> Result<T, String>, look: &dyn Fn(&T) -> (&TriMesh, f64), stop: &AtomicBool) -> Result<Strengthened<T>, String> {
     let full = o.part.iter().filter(|p| **p).count() as f64 * o.cell.powi(3);
     let fits = |volume: f64| l.weighs.is_none_or(|w| volume <= w.grams(full) * if matches!(w, Most::Grams(_)) { 1000.0 / j.material.density } else { 1.0 });
+    // Made thinner a leg can go, and all it carries falls off with it. That is light enough then, and carries what is asked of it as
+    // well where that is little: it has to be there. Asked are the cells with others on both sides, along two ways at least
+    let n = o.dims;
+    let deep: Vec<usize> = (0..o.solid.len())
+        .filter(|e| {
+            let at = [e % n[0], e / n[0] % n[1], e / n[0] / n[1]];
+            let step = [1, n[0], n[0] * n[1]];
+            o.solid[*e] && !q.places.iter().any(|p| p[*e]) && (0..3).filter(|a| at[*a] > 0 && at[*a] + 1 < n[*a] && o.solid[e - step[*a]] && o.solid[e + step[*a]]).count() >= 2
+        })
+        .collect();
+    let whole = |mesh: &TriMesh| {
+        let there = construct_fea::cells_inside(mesh, o.origin, o.cell, o.dims);
+        deep.iter().filter(|e| !there[**e]).count() as f64 <= LOST * deep.len() as f64
+    };
     let halt = || if stop.load(Relaxed) { Err(construct_fea::STOPPED.to_string()) } else { Ok(()) };
     let mut short: Option<f64> = None;
     if l.weighs.is_none() {
@@ -108,7 +122,7 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
             let Ok(part) = make(0.0, &thicker) else { break };
             let mut hot = vec![];
             let checked = study_where(j, q, l, o, look(&part).0, 1, &mut hot)?;
-            if keeps(l, &checked) {
+            if keeps(l, &checked) && whole(look(&part).0) {
                 return Ok(Strengthened { part, fuller: 0.0, thicker, checked, holds: true, short: None });
             }
             // it has to be the stress alone that is wrong, and in a part that is whole
@@ -143,14 +157,18 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
             }
         }
     }
-    let mut last = None;
+    let mut last: Option<Strengthened<T>> = None;
     let ways: &[f64] = if l.weighs.is_some() { &THINNER } else { &FULLER };
     for by in ways {
         halt()?;
         let part = make(by * o.cell, &[])?;
         let (mesh, volume) = look(&part);
+        let there = whole(mesh);
+        if !there && last.is_some() {
+            continue;
+        }
         let checked = study(j, q, l, o, mesh, 1)?;
-        let holds = keeps(l, &checked) && fits(volume);
+        let holds = keeps(l, &checked) && fits(volume) && there;
         last = Some(Strengthened { part, fuller: by * o.cell, thicker: vec![], checked, holds, short });
         if holds {
             break;
@@ -158,6 +176,9 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
     }
     last.ok_or_else(|| "nothing is left of the part".into())
 }
+
+/// The share of its inner cells a finished part may lack.
+const LOST: f64 = 0.1;
 
 /// How much fuller it is made, one after the other, while it misses a limit (cells).
 pub(crate) const FULLER: [f64; 7] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.45];
@@ -1231,6 +1252,38 @@ pub(crate) mod tests {
 
     pub fn light(j: &Join, steps: usize) -> Light {
         Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
+    }
+
+    /// A beam between two blocks that stands on a leg, which widens to hold all of it for a printer. The leg is only just full. One that may
+    /// weigh a little less than that is made thinner: then the leg goes, and most of what it holds with it. What is left is light enough
+    /// and carries this small load, but it is not the part that was found.
+    #[test]
+    fn a_part_that_lost_its_leg_does_not_hold() {
+        let j = Join { cell: 2.0, member: 3.0, room: Room::Round(20.0), ..join_of(vec![body("a", block(v(0.0, 0.0, 12.0), v(8.0, 12.0, 24.0))), body("b", block(v(28.0, 0.0, 12.0), v(36.0, 12.0, 24.0)))], v(0.0, 0.0, -1.0)) };
+        let q = join(&j).unwrap();
+        let place = |e: usize| q.origin + (v((e % q.dims[0]) as f64, (e / q.dims[0] % q.dims[1]) as f64, (e / q.dims[0] / q.dims[1]) as f64) + 0.5) * j.cell;
+        let beam = |p: DVec3| p.x > 0.0 && p.x < 36.0 && p.y > 0.0 && p.y < 12.0 && p.z > 12.0 && p.z < 24.0;
+        let leg = |p: DVec3| { let r = 2.0 + (p.z + 2.0).max(0.0); p.z < 12.0 && (p.x - 18.0).abs() < r && (p.y - 6.0).abs() < r.min(6.0) };
+        let n = q.dims.iter().product::<usize>();
+        let solid: Vec<bool> = (0..n).map(|e| beam(place(e)) || leg(place(e))).collect();
+        let field: Vec<f32> = (0..n).map(|e| if beam(place(e)) { 1.0 } else if leg(place(e)) { 0.52 } else { 0.0 }).collect();
+        let o = Outcome::of_cells(q.origin, j.cell, q.dims, solid, field);
+        let l = Light { making: Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() }, ..light(&j, 1) };
+        let go = |l: &Light| smooth(&j, &q, l, &o, &AtomicBool::new(false)).unwrap();
+        let first = go(&l);
+        assert!(first.holds);
+        // of the leg and what is on it, how much is there
+        let stands = |s: &Smooth| {
+            let there = construct_fea::cells_inside(&s.mesh, q.origin, j.cell, q.dims);
+            let (all, of) = (0..n).filter(|e| leg(place(*e)) && !beam(place(*e))).fold((0, 0), |(a, b), e| (a + 1, b + there[e] as usize));
+            f64::from(of as u32) / f64::from(all)
+        };
+        assert!(stands(&first) > 0.8);
+        for share in [0.95, 0.9, 0.85, 0.8, 0.7] {
+            let less = go(&Light { safety: 1.0, weighs: Some(Most::Grams(share * first.mass)), ..l.clone() });
+            println!("{:.1} g with {:.2} of its leg; of {share} of that: {:.1} g with {:.2}, holds {}", first.mass, stands(&first), less.mass, stands(&less), less.holds);
+            assert!(!less.holds || stands(&less) > 0.7);
+        }
     }
 
     /// Joins, smooths, and looks at what has to be so of every smooth part.

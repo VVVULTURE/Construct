@@ -692,7 +692,7 @@ mod tests {
         add_bodies(&mut s, &[(ids[0], "A".into()), (ids[1], "B".into())]);
         act(&mut s.cases[0], 0).hold = [true; 3];
         act(&mut s.cases[0], 1).force = Some(["1000", "0", "0"].map(String::from));
-        (s.cell, s.room, s.wishes.member, s.wishes.steps) = ("2.5 mm".into(), JoinRoom::Round("2.5 mm".into()), "5 mm".into(), 15);
+        (s.cell, s.room, s.wishes.member, s.wishes.steps) = ("2.5 mm".into(), JoinRoom::Round("2.5 mm".into()), "5 mm".into(), 60);
         assert_eq!(s.wishes.made, Made::Unset);
         r.a.apply(Command::SetJoins { joins: vec![s] });
         r.a.set_space(Space::Generative);
@@ -746,8 +746,8 @@ mod tests {
         let o = construct_io::generative::work_out(&sc, &r.a.doc, &r.a.doc.joins[0], 0, &Default::default(), &mut |_| true).unwrap();
         println!("{} | {} {:.1} g {:?}", o.asked(), o.failed, o.mass, o.cases);
         assert!(o.asked().starts_with("the strongest of no more than 35 g; Load case 1 50 K warmer, which alone makes ") && o.mass <= 35.0);
-        // so few steps leave next to nothing between the places, and that is told as well
-        assert!(o.process.len() == 2 && o.process[0].contains("45° from the bed") && o.process[1].starts_with("TOO THIN"), "{:?}", o.process);
+        assert!(o.holds && o.pieces == 1 && o.cases[0].safety.unwrap() >= 1.0, "{:?}", o.cases);
+        assert!(o.process.len() == 3 && o.process[0].contains("45° from the bed") && o.process[1].contains("Printed as one with its places") && o.process[2].starts_with("Its thinnest member is"), "{:?}", o.process);
     }
 
     /// For a print, and for no other way of making, it can be asked that the places are printed as well.
