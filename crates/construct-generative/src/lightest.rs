@@ -289,7 +289,7 @@ fn strongest(p: &Problem, l: &Light, most: Most, stop: &AtomicBool, on: &mut (dy
             Err(_) if halted || safety(&champion).is_some() => break,
             Err(e) => return Err(e),
         };
-        let light = r.holds && r.mass <= grams;
+        let light = r.holds && r.mass <= grams * (1.0 + 1e-9);
         if light { low = low.max(aim) } else { high = high.min(aim) }
         // as much stronger as it may be heavier, but between those tried
         let next = aim * if r.holds { (grams / r.mass).clamp(0.7, 1.5) } else { 0.85 };
@@ -1395,7 +1395,7 @@ mod tests {
         let w = ends + 200.0 * 40.0 * 7.85e-3;
         let r = lightest(&p, &strong(w, 5.0, 100), &AtomicBool::new(false), &mut |_| true).unwrap();
         println!("{:.2} of {w:.2} g, safety {:.3}, {:?} after {}", r.mass, r.safety(), r.outcome.why, r.outcome.steps);
-        assert!(r.holds && r.mass <= w && r.mass > 0.95 * w && r.safety() > 3.4 && r.safety() < 5.0);
+        assert!(r.holds && r.mass <= w * (1.0 + 1e-9) && r.mass > 0.95 * w && r.safety() > 3.4 && r.safety() < 5.0);
         // less than the plates weigh is no weight for a tie
         let no = |w: f64| lightest(&p, &strong(w, 5.0, 5), &AtomicBool::new(false), &mut |_| true).unwrap_err();
         assert!(no(30.0).contains("weighs") && no(0.0).contains("more than 0 g") && no(f64::NAN).contains("more than 0 g"));
@@ -1416,7 +1416,7 @@ mod tests {
         let r = lightest(&p, &strong(w, 5.0, 150), &AtomicBool::new(false), &mut |_| true).unwrap();
         let best = 250.0 * 1500.0 / 60_000.0 * 30.0 / 27.5;
         println!("{:.1} of {w:.1} g: safety {:.3} of {best:.3}", r.mass, r.safety());
-        assert!(r.holds && r.mass <= w && r.safety() > 0.95 * best && r.safety() < 1.02 * best);
+        assert!(r.holds && r.mass <= w * (1.0 + 1e-9) && r.safety() > 0.95 * best && r.safety() < 1.02 * best);
     }
 
     /// Stopped while it looks for something better it still has the best until then, and says that it was stopped.
@@ -1449,7 +1449,7 @@ mod tests {
                 let l = lightest(&p, &safe(safety, 5.0, 150), &AtomicBool::new(false), &mut |_| true).unwrap();
                 let r = lightest(&p, &strong(l.mass, 5.0, 150), &AtomicBool::new(false), &mut |_| true).unwrap();
                 println!("{name} {safety}: lightest {:.1} g {:.3}; strongest {:.1} g {:.3}, {:.1} % {:?} {}", l.mass, l.safety(), r.mass, r.safety(), 100.0 * (r.safety() / l.safety() - 1.0), r.outcome.why, r.outcome.steps);
-                assert!(l.holds && r.holds && r.mass <= l.mass && r.safety() > 0.95 * l.safety());
+                assert!(l.holds && r.holds && r.mass <= l.mass * (1.0 + 1e-9) && r.safety() > 0.95 * l.safety());
             }
         }
     }

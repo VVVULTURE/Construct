@@ -526,7 +526,7 @@ fn a_join_is_asked_to_be_warm_or_strong() {
     for (how, most) in [("g", 90.0), ("%", 0.25 * full)] {
         let (o, _) = run(&|s| { s.wishes.safety.clear(); if how == "g" { s.wishes.weighs = "90".into() } else { s.wishes.fills = "25".into() } });
         println!("{how}: {:.1} of {most:.1} g, {} {:?} {:?}", o.mass, o.failed, o.worst(), o.verdict());
-        assert!(o.failed.is_empty() && o.holds && o.mass <= most && o.mass > 0.85 * most, "{o:?}");
+        assert!(o.failed.is_empty() && o.holds && o.mass <= most * (1.0 + 1e-9) && o.mass > 0.85 * most, "{o:?}");
     }
     let (o, _) = run(&|s| (s.wishes.weighs, s.wishes.fills) = ("90".into(), "25".into()));
     assert!(o.failed.contains("given twice"));
