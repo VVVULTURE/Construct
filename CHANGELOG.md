@@ -325,6 +325,11 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: the shown volume of a body with a turned ball could be off by a little after rounding an edge elsewhere, though the body was right.
 * Fixed: Shell on a body whose hole would leave its wall made a wrong body; it is refused now.
 * Press Pull, Move Faces and Draft on one piece of a joined body's flat or round side move all of that side; they were refused. A face divided with Split Face stays divided.
+* Holding tabs for parts that are cut out: in the Walls step of milling setups, and in `cut` and `nest` (`--tabs 4 --tab-width 1.5`).
+* Milling setups tell after which step the part is cut off from its clamps.
+* `turn` refuses parts that are not round, and `--max-rpm` is the most that chuck and stock bear.
+* Fixed, important: the check of laser and water jet programs looked at the two ends of each cut only, not at the way between them.
+* Fixed, important: cutting a part out of a sheet with Walls, without clearing first, went round the clamps too and milled them free.
 * Fixed, important: Lightest for a 3D print could say "it holds" of a shape whose held or loaded faces were partly missing, because they hang in the air: the loads were put on what was left. Such a shape does not hold now, and it says how much is missing. Prints made with Lightest from version 0.1.0.202 on have to be looked at for missing faces.
 * Fixed: Shell on a body with a small ball-shaped bump, no larger than the wall is thick, lost the bump.
 * Fixed: Shell on a body joined from pieces, with a strip of a wall narrower than the shell, added the hollow to the body in place of taking it out.
