@@ -137,6 +137,8 @@ struct State {
     shifted: std::collections::BTreeSet<BodyId>,
     /// Bodies that came late to copies and have been placed.
     late: std::collections::BTreeSet<BodyId>,
+    /// Faces were divided on purpose before: the pieces of a face are not to be taken for one.
+    divided: bool,
 }
 
 /// What an inserted design comes to: independent of where it is put.
@@ -1598,6 +1600,53 @@ impl Engine {
     }
 
     /// Press-pull (`Some(distance)`) or delete faces (`None`), body by body.
+    /// What moves faces of a body. Joined bodies keep a flat or round side in the pieces it was joined from, which
+    /// look like one face: where moving some of them is refused, all of that side moves.
+    fn or_whole_faces(&mut self, st: &State, body: BodyH, picked: &[FaceH], mut make: impl FnMut(&mut dyn KernelSession, &[FaceH]) -> KResult<OpOut>) -> FResult<OpOut> {
+        let refused = match make(self.kernel.as_mut(), picked) {
+            Ok(out) => return Ok(out),
+            Err(e) => ke(e),
+        };
+        let all = self.whole_faces(body, picked)?;
+        if all.len() == picked.len() {
+            return Err(refused);
+        }
+        if st.divided {
+            return Err(format!("{refused}. The face goes on without an edge into another piece: pick all its pieces"));
+        }
+        make(self.kernel.as_mut(), &all).map_err(|_| refused)
+    }
+
+    /// The faces, and all that go on from them on the same plane or round the same cylinder.
+    fn whole_faces(&self, body: BodyH, picked: &[FaceH]) -> FResult<Vec<FaceH>> {
+        let beside = self.kernel.edge_face_map(body).map_err(ke)?;
+        let mut all = picked.to_vec();
+        let mut at = 0;
+        while at < all.len() {
+            let here = all[at];
+            let i = self.kernel.face_info(here).map_err(ke)?;
+            for (_, faces) in beside.iter().filter(|(_, f)| f.contains(&here)) {
+                for f in faces {
+                    if all.contains(f) {
+                        continue;
+                    }
+                    let j = self.kernel.face_info(*f).map_err(ke)?;
+                    let same = i.kind == j.kind
+                        && match (i.kind, i.axis, j.axis) {
+                            (SurfaceKind::Plane, ..) => i.normal.dot(j.normal) > 1.0 - 1e-12 && (i.point - j.point).dot(i.normal).abs() < 1e-6,
+                            (SurfaceKind::Cylinder, Some((c, a, r)), Some((d, b, s))) => (r - s).abs() < 1e-6 && a.cross(b).length() < 1e-9 && (c - d).cross(a).length() < 1e-6,
+                            _ => false,
+                        };
+                    if same {
+                        all.push(*f);
+                    }
+                }
+            }
+            at += 1;
+        }
+        Ok(all)
+    }
+
     fn face_op(&mut self, st: &mut State, fid: FeatureId, faces: &[FaceRef], dist: Option<f64>, status: &mut FeatureStatus) -> FResult<()> {
         if faces.is_empty() {
             return Err("no faces selected".into());
@@ -1610,10 +1659,9 @@ impl Engine {
         for (bid, hs) in by_body {
             let b = st.bodies[&bid].clone();
             let out = match dist {
-                Some(d) => self.kernel.offset_faces(b.h, &hs, d),
-                None => self.kernel.remove_faces(b.h, &hs),
-            }
-            .map_err(ke)?;
+                Some(d) => self.or_whole_faces(st, b.h, &hs, |k, hs| k.offset_faces(b.h, hs, d))?,
+                None => self.kernel.remove_faces(b.h, &hs).map_err(ke)?,
+            };
             if dist.is_none() {
                 self.still_sound(b.h, &out, OPEN)?;
             }
@@ -4214,6 +4262,7 @@ impl Engine {
                 }
             }
             FeatureKind::SplitFace { faces, by: Some(by), .. } => {
+                st.divided = true;
                 if faces.is_empty() {
                     return Err("no faces selected".into());
                 }
@@ -4248,6 +4297,7 @@ impl Engine {
                 }
             }
             FeatureKind::SplitFace { faces, sketch, curves, way, by: None } => {
+                st.divided = true;
                 if faces.is_empty() {
                     return Err("no faces selected".into());
                 }
@@ -4563,7 +4613,10 @@ impl Engine {
                 }
                 for (bid, hs) in by_body {
                     let b = st.bodies[&bid].clone();
-                    let out = self.kernel.draft(b.h, &hs, &fr, pull, a).map_err(|e| crossed(e, STEEP))?;
+                    let out = match self.kernel.draft(b.h, &hs, &fr, pull, a) {
+                        Ok(out) => out,
+                        Err(e) => self.or_whole_faces(st, b.h, &hs, |k, hs| k.draft(b.h, hs, &fr, pull, a)).map_err(|_| crossed(e, STEEP))?,
+                    };
                     self.still_sound(b.h, &out, STEEP)?;
                     status.warnings.extend(out.warnings.iter().cloned());
                     let names = self.name(fid, &out, vec![&b.names])?;
@@ -4599,8 +4652,7 @@ impl Engine {
                 let m = DMat4::from_translation(mid) * m;
                 for (bid, hs) in by_body {
                     let b = st.bodies[&bid].clone();
-                    let out = self.kernel.move_faces(b.h, &hs, &m).map_err(|e| {
-                        let e = ke(e);
+                    let out = self.or_whole_faces(st, b.h, &hs, |k, hs| k.move_faces(b.h, hs, &m)).map_err(|e| {
                         let more = if e.contains("run into the rest") { ". Pick what is to go along as well, such as a hole through the faces" } else { "" };
                         format!("{e}{more}")
                     })?;
