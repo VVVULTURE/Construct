@@ -709,3 +709,26 @@ fn no_flat_pieces_are_left_beyond_a_rounded_edge() {
     }
     assert!(made > 3 && refused > 0, "{made} {refused}");
 }
+
+/// To know on which side of a wall the material is, the whole body was meshed for every point asked about, and a draft
+/// on a small body with rounds took up to two minutes. This one took seconds, and takes hundredths.
+#[test]
+fn a_draft_on_a_rounded_body_takes_no_time() {
+    let mut k = OgeomSession::new();
+    let mut b = k.primitive(&Primitive::Box { dx: 40.0, dy: 40.0, dz: 12.0 }, &Frame3::WORLD).unwrap().body;
+    for n in 0..16 {
+        let at = DVec3::new((n % 4) as f64 * 10.0 + 5.0, (n / 4) as f64 * 10.0 + 5.0, 12.0);
+        let c = k.primitive(&Primitive::Sphere { r: 3.5 }, &Frame3 { origin: at, ..Frame3::WORLD }).unwrap().body;
+        b = k.boolean(b, c, BoolOp::Union).unwrap().body;
+    }
+    let sides: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.z.abs() < 0.1)).collect();
+    let since = std::time::Instant::now();
+    let o = k.draft(b, &sides, &Frame3::WORLD, DVec3::Z, 0.05).unwrap().body;
+    let took = since.elapsed().as_secs_f64();
+    // a frustum, and sixteen half balls on it
+    let (a, z) = (1600.0, (40.0 - 24.0 * 0.05f64.tan()).powi(2));
+    let right = 4.0 * (a + z + (a * z).sqrt()) + 16.0 * 2.0 / 3.0 * PI * 3.5f64.powi(3);
+    let now = k.mass(o).unwrap().volume;
+    assert!((now - right).abs() < 1e-6 * right, "{now} for {right}");
+    assert!(took < 1.5, "{took} s");
+}

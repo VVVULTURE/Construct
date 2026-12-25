@@ -113,3 +113,8 @@ length left: the outline of its faces ran back over itself. The test is `a_curve
 `keeps_its_distance` looks at the middles of flat faces too: pieces left over beyond a rounded edge have their corners at
 the right distance. The test is `no_flat_pieces_are_left_beyond_a_rounded_edge`. All in
 `construct-kernel-ogeom/tests/offsets.rs`.
+
+A draft asks one exact boundary of the solid on which side of its faces the material lies (`outward_sign` in
+`src/draft.rs`). It meshed the whole solid for every point it asked about, as fine as a ten-thousandth of the face, which
+took minutes on a small solid with rounds. The test is `a_draft_on_a_rounded_body_takes_no_time` in
+`construct-kernel-ogeom/tests/offsets.rs`.

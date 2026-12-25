@@ -80,6 +80,10 @@ pub fn apply_draft(
     // rebuild, so a face that cannot be drafted says so here rather than
     // half-way through a solid.
     let mut turned: Vec<(TShapeId, SurfaceGeometry)> = Vec::with_capacity(faces.len());
+    // Construct: one boundary for the sides of all of them. A mesh of the whole
+    // solid as fine as the step of the probe, one for every point asked about,
+    // took minutes on a small solid with rounds.
+    let boundary = ogeom_algo::SolidBoundary::of(model, solid, tol.confusion() * 1e4, tol).ok();
     for face in faces {
         let Some(used) = own.iter().find(|f| f.node() == face.node()).cloned() else {
             ogeom_bail!(Construction, "a drafted face is not a face of the solid");
@@ -95,7 +99,7 @@ pub fn apply_draft(
         // material itself rather than from an orientation flag a handle may
         // or may not carry: a step along the raw normal that lands inside
         // the solid means the raw normal points inward.
-        let sign = outward_sign(model, solid, face, surface, tol)?;
+        let sign = outward_sign(model, solid, boundary.as_ref(), face, surface, tol)?;
         let sign_of = |_: &Shape| sign;
         // A wall of revolution drafts about its neutral *circle*: the same
         // axis, the radius at the neutral plane held, the slant turned.
@@ -1473,6 +1477,7 @@ fn general_draft(
 fn outward_sign(
     model: &Model,
     solid: &Shape,
+    boundary: Option<&ogeom_algo::SolidBoundary>,
     face: &Shape,
     surface: &SurfaceGeometry,
     tol: Tolerances,
@@ -1513,6 +1518,23 @@ fn outward_sign(
     }
     let n = n / m;
     let scale = largest.sqrt().max(tol.confusion() * 1e3);
+    let told = |sides: (Containment, Containment)| match sides {
+        (Containment::Out, Containment::In) => Some(1.0),
+        (Containment::In, Containment::Out) => Some(-1.0),
+        _ => None,
+    };
+    if let Some(boundary) = boundary {
+        for eps_scale in [1e-3, 1e-2, 5e-2] {
+            let step = n * (scale * eps_scale);
+            if let (Ok(ahead), Ok(behind)) = (
+                boundary.holds(model, p + step, tol),
+                boundary.holds(model, p - step, tol),
+            ) && let Some(sign) = told((ahead, behind))
+            {
+                return Ok(sign);
+            }
+        }
+    }
     for eps_scale in [1e-3, 1e-2, 5e-2] {
         let eps = scale * eps_scale;
         let deflection = ogeom_mesh::Deflection {
@@ -1521,10 +1543,8 @@ fn outward_sign(
         };
         let ahead = ogeom_algo::classify_in_solid(model, solid, p + n * eps, deflection, tol)?;
         let behind = ogeom_algo::classify_in_solid(model, solid, p - n * eps, deflection, tol)?;
-        match (ahead, behind) {
-            (Containment::Out, Containment::In) => return Ok(1.0),
-            (Containment::In, Containment::Out) => return Ok(-1.0),
-            _ => {}
+        if let Some(sign) = told((ahead, behind)) {
+            return Ok(sign);
         }
     }
     ogeom_bail!(
