@@ -68,6 +68,8 @@ USAGE:
   construct generative <file.construct> [--study NAME] [--check] [--iterations N] [--threads N] [--shape out.stl [--cells]] [--solid out.construct [--keep-places]] [--overwrite]   the lightest part
                   between the places of the design's join studies, from nothing (--check only says whether all is there; `construct join` is the same);
                   --all [--csv out.csv] [--keep out.construct] works out every combination a study says to try and compares them
+  construct organic <file.construct> [--body NAME] [--faces N]   a rounded mesh made into a smooth solid, added to the design
+                  (N faces along its longest side, 24 unless told)
   construct compare <file.construct> <scan.stl|obj|3mf> [--body NAME] [--lay anywhere|near|no] [--tolerance MM]
                   [--far MM] [--laid OUT.stl [--overwrite]]   how far a scanned part is off its model
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
@@ -1352,6 +1354,31 @@ fn main() -> ExitCode {
                     println!("  note: {n}");
                 }
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "organic" => {
+            // construct organic FILE [--body N] [--faces N]: the form is added to the design, the mesh hidden
+            let p = args.get(1).ok_or("missing file")?;
+            let across = opt(&args, "--faces").map(|v| v.parse::<usize>().map_err(|_| format!("--faces: not a whole number: {v}"))).transpose()?.unwrap_or(24);
+            let mut doc = load(p)?;
+            let scene = engine().recompute(&doc);
+            let meshes: Vec<_> = scene.bodies.iter().filter(|b| matches!(b.kind, construct_model::engine::SceneBodyKind::Mesh)).collect();
+            let b = match opt(&args, "--body") {
+                Some(w) => meshes.iter().find(|b| b.id.to_string() == w || b.name == w).ok_or(format!("no mesh {w}"))?,
+                None if meshes.len() == 1 => &meshes[0],
+                None if meshes.is_empty() => return Err("the design has no mesh".into()),
+                None => return Err(format!("say which mesh with --body: {}", meshes.iter().map(|b| format!("{} ({})", b.id, b.name)).collect::<Vec<_>>().join(", "))),
+            };
+            let mesh = construct_mesh::TriMesh { positions: b.mesh.positions.clone(), indices: b.mesh.indices.clone() };
+            let made = construct_generative::organic(&mesh, across, &std::sync::atomic::AtomicBool::new(false))?;
+            construct_io::organic::organic_words(&made).iter().for_each(|l| println!("{l}"));
+            History::new().apply_all(&mut doc, "Mesh to Form", &construct_io::organic::organic_steps(b.id, &b.name, &made)).map_err(|e| e.to_string())?;
+            let scene = engine().recompute(&doc);
+            report(&doc, &scene);
+            if scene.errors() > 0 {
+                return Err("the form could not be made a solid; the design is left as it was".into());
+            }
+            save(&doc, p)?;
             Ok(ExitCode::SUCCESS)
         }
         "compare" => {

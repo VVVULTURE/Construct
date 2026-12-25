@@ -40,6 +40,8 @@ mod roundui;
 mod postui;
 #[path = "scanui.rs"]
 mod scanui;
+#[path = "organicui.rs"]
+mod organicui;
 #[path = "printui.rs"]
 mod printui;
 #[path = "gradedui.rs"]
@@ -399,6 +401,7 @@ pub struct App {
     /// The machines of one's own that milling programs are written for.
     posts: postui::Posts,
     scan: scanui::ScanUi,
+    organic: organicui::OrganicUi,
     /// The meshes to print, looked over.
     checks: printui::Checks,
     last_autosave: Instant,
@@ -710,6 +713,7 @@ impl App {
             versions: None,
             posts: Default::default(),
             scan: Default::default(),
+            organic: Default::default(),
             checks: Default::default(),
             last_autosave: Instant::now(),
             recovery: crate::recovery::Copies::new(None, PathBuf::new()),
@@ -9434,6 +9438,7 @@ impl App {
             "versions" => self.open_versions(),
             "prefs" => self.prefs = true,
             "scan" => self.scan_open(),
+            "organic" => self.organic_open(),
             "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana" | "adviceana" => self.toggle_analysis(k),
             "import" => self.import(),
             "derive" => self.derive_from_file(),
@@ -11569,6 +11574,7 @@ impl eframe::App for App {
         }
         self.post_window(&ctx);
         self.scan_window(&ctx);
+        self.organic_window(&ctx);
         self.prefs_window(&ctx);
         self.rule_window(&ctx);
         self.convert_window(&ctx);

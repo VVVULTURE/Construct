@@ -901,6 +901,13 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
                 s.circle(p.0, p.1, 0.04, Some(BLUE), BLUE);
             }
         }
+        "organic" => {
+            let v = [(0.04, 0.74), (0.22, 0.30), (0.40, 0.74)];
+            s.closed(&v, INK);
+            s.thin(&[(0.13, 0.52), (0.31, 0.52), (0.22, 0.74), (0.13, 0.52)], INK);
+            s.arrow((0.42, 0.52), (0.56, 0.52), ORANGE);
+            s.circle(0.76, 0.54, 0.19, Some(FRONT), EDGE);
+        }
         "mesh2brep" => {
             let v = [(0.04, 0.74), (0.22, 0.30), (0.40, 0.74)];
             s.closed(&v, INK);

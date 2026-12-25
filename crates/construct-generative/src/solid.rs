@@ -39,7 +39,7 @@ const TOUCH: f64 = 0.01;
 const TRIES: [(usize, usize); 6] = [(20, 3), (20, 1), (8, 1), (3, 1), (3, 0), (0, 0)];
 
 /// The field between its samples and its slope.
-fn between(field: &[f32], g: &Grid, p: DVec3) -> (f64, DVec3) {
+pub(crate) fn between(field: &[f32], g: &Grid, p: DVec3) -> (f64, DVec3) {
     let q = (p - g.o) / g.step;
     let at = [0, 1, 2].map(|a| (q[a].max(0.0) as usize).min(g.n[a] - 2));
     let t = [0, 1, 2].map(|a| (q[a] - at[a] as f64).clamp(0.0, 1.0));
@@ -56,7 +56,7 @@ fn between(field: &[f32], g: &Grid, p: DVec3) -> (f64, DVec3) {
 }
 
 /// On the surface nearest to a place that is close to it.
-fn onto(field: &[f32], g: &Grid, mut p: DVec3) -> DVec3 {
+pub(crate) fn onto(field: &[f32], g: &Grid, mut p: DVec3) -> DVec3 {
     let from = p;
     for _ in 0..6 {
         let (v, d) = between(field, g, p);
@@ -68,7 +68,7 @@ fn onto(field: &[f32], g: &Grid, mut p: DVec3) -> DVec3 {
 
 /// Points and faces of a cage round a field, from every `every`-th sample. They go round it so much
 /// thicker (mm): a thin strut whose samples lie across from each other would be cut.
-fn faces_round(field: &[f32], g: &Grid, every: usize, thick: f64) -> (Vec<DVec3>, Vec<Vec<u32>>) {
+pub(crate) fn faces_round(field: &[f32], g: &Grid, every: usize, thick: f64) -> (Vec<DVec3>, Vec<Vec<u32>>) {
     let n = g.n.map(|n| (n - 1) / every + 1);
     let step = [1, n[0], n[0] * n[1]];
     let mut v: Vec<f32> = (0..n[0] * n[1] * n[2]).map(|e| field[((e / step[2] * every) * g.n[1] + e / step[1] % n[1] * every) * g.n[0] + e % n[0] * every] - thick as f32).collect();

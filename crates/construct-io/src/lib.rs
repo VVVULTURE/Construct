@@ -25,6 +25,7 @@ pub mod analysis;
 pub mod animation;
 pub mod drawing;
 pub mod recognise;
+pub mod organic;
 pub mod scan;
 pub mod taken;
 mod stepnotes;

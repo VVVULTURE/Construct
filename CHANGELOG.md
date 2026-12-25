@@ -302,6 +302,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: Delete Face on the narrow end of a cone gave a broken body; the cone runs on to its tip now.
 * Fixed: a mirrored shell of a pointed cone was drawn as something else.
 * Milling: a **machine of your own**, with its lines at the start, at a change of cutter, round the spindle and at the end, its comments, line numbers and file ending. The machine chosen is remembered.
+* **Mesh to Form**, in the Mesh workspace, and `construct organic`: a rounded mesh, such as a scan or a sculpture, becomes a smooth solid whose cage can be edited.
+* Generative design and Lightest take a **temperature** as a load, if wanted, and say what it makes by itself.
+* Generative design and Lightest can look for the **strongest part for a weight**, not only for the lightest that holds.
 * **Compare Scan**, under INSPECT, and `construct compare`: a scanned or printed part is laid onto its model by itself, painted where it has too much or too little, and measured.
 * **3D Print opens parts in your slicing programs**: choose each once, and it has a button from then on. Construct's own slicer is gone, with its supports, resin files, print profiles and sending to printers, and `construct slice`, `resin` and `send`.
 * Fixed: `--optimize` without `--member` left a temperature of the study out without a word; it refuses it now.
