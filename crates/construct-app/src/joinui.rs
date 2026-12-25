@@ -4,7 +4,7 @@ use super::light::{Effort, Finished, Num, Work, maybe, thickness_for, warm_ui, w
 use super::sim::{NEED, Step, amount_field, mark, material_combo, step, three_fields};
 use super::*;
 use construct_generative::Lightest;
-use construct_model::generative::{JoinAct, JoinClear, JoinLoads, JoinPlace, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Made, Pad, Verdict};
+use construct_model::generative::{JoinAct, JoinClear, JoinLoads, JoinPlace, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Pad, Verdict};
 use construct_params::Dim;
 
 const EFFORT: Effort = [("Quick", 80), ("Normal", 250), ("Long (lighter, mostly)", 500)];
@@ -606,6 +606,7 @@ fn unsure(finer: Option<bool>) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use construct_model::generative::Made;
     use construct_model::generative::Wishes;
 
     fn num(t: &str, _: Dim) -> Option<f64> {
