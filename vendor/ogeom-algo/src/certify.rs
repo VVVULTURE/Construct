@@ -385,13 +385,38 @@ pub fn certify_face_within(
     let Some(surface) = model.geometry().surface(data.surface).cloned() else {
         ogeom_core::ogeom_bail!(Dangling, "face refers to a surface not in this model");
     };
+    // Construct: a face lies in its box, and that in the hull of its corners.
+    // Most faces asked about stand clear of the region's far side by it, as
+    // the other holes of a plate do of the one being rounded.
+    if let Ok(corners) = crate::face_bounds(model, face).map(|b| b.corners())
+        && !corners.is_empty()
+        && region.bound_over(&corners) <= fit
+    {
+        return Ok(Ok(()));
+    }
     let place = face.transform(model.datums())?;
     let chord = fit / 4.0;
     let deflection = ogeom_mesh::Deflection {
         chord,
         ..ogeom_mesh::Deflection::for_tolerances(tol)
     };
-    let Some(rings) = ogeom_mesh::face_boundary_in_chart_met(model, face, deflection, tol)? else {
+    // Construct: a face with many holes is asked against one region after
+    // another, and its rings were drawn again for each.
+    let drawn = model.kept_read(
+        face,
+        |d: &Drawn| d.chord == chord.to_bits() && d.tol == tol,
+        || {
+            let trim = ogeom_mesh::face_boundary_in_chart_met(model, face, deflection, tol)?
+                .map(|rings| Trim::of(&rings));
+            let keep = trim
+                .iter()
+                .flatten()
+                .any(|t| t.segments.len() >= KEPT_SEGMENTS);
+            let chord = chord.to_bits();
+            Ok((Drawn { chord, tol, trim }, keep))
+        },
+    )?;
+    let Some(trim) = &drawn.trim else {
         // A trim drawn short of its chord says nothing the proof can use.
         let ((u, _), (v, _)) = surface.domain();
         return Ok(Err(Uncertified {
@@ -400,7 +425,7 @@ pub fn certify_face_within(
             found: false,
         }));
     };
-    let Some(trim) = Trim::of(&rings) else {
+    let Some(trim) = trim else {
         return Ok(Ok(()));
     };
     // A B-spline's pieces are cut from their parent's, keeping its
@@ -498,6 +523,19 @@ pub fn certify_face_within(
     }
     Ok(Ok(()))
 }
+
+/// Construct: a face's trim as [`certify_face_within`] read it, `None` where
+/// it was drawn short of its chord, kept in the model with the chord and the
+/// tolerances it was drawn at.
+struct Drawn {
+    chord: u64,
+    tol: Tolerances,
+    trim: Option<Option<Trim>>,
+}
+
+/// From how many segments on a trim is kept: the model keeps few reads, and
+/// drawing a small face again costs little.
+const KEPT_SEGMENTS: usize = 1024;
 
 /// A face's trim rings in its chart, bucketed: their segments on a grid of
 /// cells for the nearest within a reach, and by bands of height for the

@@ -5584,6 +5584,10 @@ impl Engine {
                 let d = Self::len(ev, distance)?;
                 let b = st.bodies.get(body).ok_or_else(|| format!("body {body} is not available"))?.clone();
                 let out = self.kernel.offset_body(b.h, d, *rounded).map_err(ke)?;
+                // (as with Shell)
+                if self.kernel.check(out.body).is_ok_and(|p| !p.is_empty()) && self.kernel.check(b.h).is_ok_and(|p| p.is_empty()) {
+                    return Err("faces moved this far run into each other here, as they do at a step narrower than the distance: try a shorter one".into());
+                }
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(*body, BodyState { h: out.body, names });
             }

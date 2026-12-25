@@ -6870,3 +6870,41 @@ fn a_shell_whose_walls_run_into_each_other_is_refused() {
         }
     }
 }
+
+/// Offset Body asks as Shell does: a body whose faces run into each other is none. The volumes are
+/// those of two blocks grown or shrunk and joined; turned by 30 degrees they leave a step of 0.07.
+#[test]
+fn an_offset_whose_faces_run_into_each_other_is_refused() {
+    for (turn, distance, right) in [
+        ("0 deg", "-1", Some(1744.0)),
+        ("0 deg", "3", Some(8880.0)),
+        ("20 deg", "-1", Some(1810.239)),
+        ("20 deg", "1", Some(4590.086)),
+        ("30 deg", "-1", None),
+        ("30 deg", "1", None),
+    ] {
+        let (mut doc, mut h, mut e) = (Document::default(), History::new(), engine());
+        let mut add = |kind| h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+        let block = |x: &str, y: &str, z: &str| FeatureKind::Primitive {
+            kind: PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() },
+            plane: PlaneRef::Origin(OriginPlane::XY),
+            origin: ["0".into(), "0".into(), "0".into()],
+            op: BodyOp::NewBody,
+            targets: vec![],
+        };
+        let a = BodyId(add(block("20", "12", "10")), 0);
+        let b = BodyId(add(block("14", "8", "9")), 0);
+        add(FeatureKind::Move { bodies: vec![b], translate: ["8".into(), "5".into(), "-3".into()], axis: OriginAxis::Z, angle: turn.into() });
+        add(FeatureKind::Combine { target: a, tools: vec![b], op: BodyOp::Join, keep_tools: false });
+        let whole = volume(&e.recompute(&doc), a);
+        let mut h = h;
+        let off = h.apply(&mut doc, &Command::AddFeature { name: None, kind: FeatureKind::OffsetBody { body: a, distance: distance.into(), rounded: false }, index: None }).unwrap().feature.unwrap();
+        let scene = e.recompute(&doc);
+        let no = scene.status.get(&off).and_then(|s| s.errors.first().cloned());
+        let now = volume(&scene, a);
+        match right {
+            Some(v) => assert!(no.is_none() && (now - v).abs() < 1e-3, "{turn} {distance}: {now} for {v}, {no:?}"),
+            None => assert!(no.is_some_and(|e| e.contains("shorter one")) && now == whole, "{turn} {distance}: {now}"),
+        }
+    }
+}

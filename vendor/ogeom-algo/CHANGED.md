@@ -57,3 +57,15 @@ pointed cone was drawn as something else, by up to several times its volume. The
 
 Added: `merge_seams_at` (`src/upgrade.rs`), which joins the pieces of one seam at the vertices named. `merge_edges`
 and `merge_edges_at` leave seams as they are, as before.
+
+A mirrored cylinder, cone, ball, ring or plane is written on a right-handed frame (`on_right_handed_frame`), and its
+chart is then the old one turned round, `u` or for a plane `v`. The curves its edges have in it are turned round with
+it (`chart_turned`), all of a face or none (`every_pcurve_holds`). They were worked out anew, and a ring whose seam
+lies elsewhere than its chart closes, as on the rounded rim of a boss, came out as another ring: a plate of 14,582
+mm3 had 14,380 mirrored. A mirrored surface that is on no such frame, as the corner patch of a rounded trapezium, has
+the chart it had, and its curves stay. The test is `a_mirrored_body_is_the_body_mirrored` in `construct-kernel-ogeom/tests/moved.rs`.
+
+`certify_face_within` asks a face's box first: where its corners lie within the region, so does the face. For a face
+that does not, the drawn trim is kept in the model (`Model::kept_read`) from 1024 segments on. The rounding of a
+plate's rims asks every other face for every strip, and drew each of them again: 200 holes took 176 s, now 7. The
+test is `many_holes_take_no_longer_each_than_a_few` in `construct-kernel-ogeom/tests/many_holes.rs`.

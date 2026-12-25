@@ -303,6 +303,10 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: a mirrored shell of a pointed cone was drawn as something else.
 * Milling: a **machine of your own**, with its lines at the start, at a change of cutter, round the spindle and at the end, its comments, line numbers and file ending. The machine chosen is remembered.
 * 3D Print: **Slice** shows the print in the view before it is saved or sent: every line in the colour of what it is, up to the layer you choose.
+* 3D Print: infill as lines, **grid or gyroid**, a **brim** that holds the corners on the bed, and a skirt.
+* Fixed: a mirrored part with a rounded boss, and some other rounded parts, came out with a wrong volume (up to 1.4 %). They are worked out anew and are right now.
+* Offset Body refuses distances at which faces run into each other, where it gave a wrong body before.
+* Fillets on plates with many holes are much faster (200 holes: 7 s instead of 176 s).
 * 3D Print: supports as **trees**, which join on the way down and go round the part to the bed. On a ball on a stem they take less than half the material.
 * Fixed: supports were left out, or came out as dots, under slopes between the angle set (50° from upright) and about 71°. Such parts get more support now than before.
 * The printer's program says what each line is (`;TYPE:`), for previews in other programs.

@@ -37,7 +37,9 @@ impl Pool for Kept {
     fn broadcast(&self, copies: usize, job: &(dyn Fn() + Sync)) {
         // only those that are free: nobody waits for the end of somebody else's work
         let mut got = 0;
-        let _ = self.free.try_update(SeqCst, SeqCst, |free| {
+        // (newer compilers call it `try_update`, which Rust 1.90 does not have)
+        #[allow(deprecated)]
+        let _ = self.free.fetch_update(SeqCst, SeqCst, |free| {
             got = free.min(copies.saturating_sub(1));
             Some(free - got)
         });
@@ -45,6 +47,8 @@ impl Pool for Kept {
         if got == 0 {
             return job();
         }
+        // (called from inside another rayon pool, this may do other work of that pool while it
+        // waits: hold no lock over a call of the kernel there)
         self.threads.in_place_scope(|s| {
             (0..got).for_each(|_| s.spawn(|_| job()));
             job();

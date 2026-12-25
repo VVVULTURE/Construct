@@ -391,6 +391,10 @@ allows steps that come to more triangles than the app shows without asking (see 
 In MANUFACTURE, **3D Print** checks that a part is closed, can turn it to need least support and lay several on
 the bed, and either exports it for your slicer or slices it to G-code itself. Supports can leave empty
 layers towards the part, so that they break off, and end in some denser layers for a smoother side.
+The inside is filled with *Lines* (quick), a *Grid* or a *Gyroid* (waves, as strong in every direction). A *brim* is a
+rim of lines on the first layer that keeps corners on the bed; cut it off afterwards. *Skirt* lines, under the finer
+settings, only get the filament going.
+
 Supports are *Lines* straight down from what hangs over, or *Trees*: thin tips that join into branches and go round
 the part to the bed, for less material and fewer marks.
 **Slice** shows the print in place of the parts: walls, skin, infill and supports each in a colour, up to the layer

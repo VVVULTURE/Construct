@@ -194,3 +194,63 @@ fn a_mirrored_shell_keeps_its_tips() {
         }
     }
 }
+
+/// Mirrored in the origin planes and in one that lies askew, a body is the same to the last digit but
+/// one: a rim made of two arcs has its seam elsewhere than a ring's chart closes, and came out as
+/// another ring; a ball cut by planes was a thousandth too small.
+#[test]
+fn a_mirrored_body_is_the_body_mirrored() {
+    let mut k = OgeomSession::new();
+    let at = |x: f64, y: f64, z: f64| Frame3 { origin: DVec3::new(x, y, z), ..Frame3::WORLD };
+    let plate = k.primitive(&Primitive::Box { dx: 40.0, dy: 30.0, dz: 12.0 }, &at(0.0, 0.0, 0.0)).unwrap().body;
+    let mut bodies = vec![];
+    for (what, there, op) in [
+        (Primitive::Cylinder { r: 2.7, h: 8.0 }, at(13.4, 9.8, 12.0), BoolOp::Union),
+        (Primitive::Cylinder { r: 4.0, h: 30.0 }, at(20.0, 15.0, -5.0), BoolOp::Subtract),
+        (Primitive::Cone { r1: 6.0, r2: 3.0, h: 7.0 }, at(20.0, 15.0, 12.0), BoolOp::Union),
+        (Primitive::Sphere { r: 6.0 }, at(20.0, 15.0, 13.0), BoolOp::Union),
+        (Primitive::Torus { major: 7.0, minor: 2.0 }, at(20.0, 15.0, 12.0), BoolOp::Subtract),
+        (Primitive::Sphere { r: 19.0 }, at(20.0, 15.0, 5.0), BoolOp::Intersect),
+    ] {
+        let tool = k.primitive(&what, &there).unwrap().body;
+        let b = k.boolean(plate, tool, op).unwrap().body;
+        bodies.push((format!("{what:?} {op:?}"), b));
+        let rims: Vec<EdgeH> = k.edges(b).unwrap().into_iter().filter(|e| k.edge_info(*e).is_ok_and(|i| i.circle.is_some_and(|c| c.1.z.abs() > 0.9))).collect();
+        for size in [0.5, 1.0] {
+            if let Ok(o) = k.fillet(b, &rims, size) {
+                bodies.push((format!("{what:?} {op:?}, rims rounded by {size}"), o.body));
+            }
+            if let Ok(o) = k.chamfer(b, &rims, size) {
+                bodies.push((format!("{what:?} {op:?}, rims bevelled by {size}"), o.body));
+            }
+        }
+    }
+    // corners that are not square, rounded to a tip: patches of no kind that has an axis
+    let four = [(0.0, 0.0), (40.0, 0.0), (32.0, 30.0), (8.0, 30.0)].map(|(x, y)| glam::DVec2::new(x, y));
+    let outer = (0..4).map(|i| PSeg::Line { a: four[i], b: four[(i + 1) % 4], tag: i as u32 + 1 }).collect();
+    let trapezium = k.extrude(&Frame3::WORLD, &[PRegion { outer, holes: vec![] }], 0.0, 12.0).unwrap().body;
+    let upright = |k: &OgeomSession, e: EdgeH| k.edge_info(e).is_ok_and(|i| (i.start.z - i.end.z).abs() > 1.0);
+    let up: Vec<EdgeH> = k.edges(trapezium).unwrap().into_iter().filter(|e| upright(&k, *e)).collect();
+    let b = k.fillet(trapezium, &up, 2.1).unwrap().body;
+    let rims: Vec<EdgeH> = k.edges(b).unwrap().into_iter().filter(|e| !upright(&k, *e)).collect();
+    bodies.push(("a trapezium, uprights and rims rounded by 2.1".into(), k.fillet(b, &rims, 2.1).unwrap().body));
+    println!("{} bodies", bodies.len());
+    assert!(bodies.len() > 16);
+    let askew = DMat4::from_axis_angle(DVec3::new(1.0, 2.0, 3.0).normalize(), 0.7);
+    let mut wrong = vec![];
+    for (name, b) in bodies {
+        let is = k.mass(b).unwrap();
+        for (n, turn) in [("x", DVec3::new(-1.0, 1.0, 1.0)), ("y", DVec3::new(1.0, -1.0, 1.0)), ("z", DVec3::new(1.0, 1.0, -1.0)), ("askew", DVec3::new(-1.0, 1.0, 1.0))] {
+            let m = DMat4::from_scale(turn) * if n == "askew" { askew } else { DMat4::IDENTITY };
+            let c = k.transform(b, &m).unwrap().body;
+            let back = k.transform(c, &m.inverse()).unwrap().body;
+            for (n, c) in [(n.to_string(), c), (format!("{n} and back"), back)] {
+                let now = k.mass(c).unwrap();
+                if (now.volume - is.volume).abs() > 1e-9 * is.volume || (now.area - is.area).abs() > 1e-9 * is.area || !k.check(c).unwrap().is_empty() {
+                    wrong.push(format!("{name}, {n}: {} for {}, check {:?}", now.volume, is.volume, k.check(c).unwrap().first()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}

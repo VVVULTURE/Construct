@@ -394,6 +394,8 @@ impl Rebuild<'_> {
         // the map moves it, where the old surface's normal still means
         // something, and the map's own reflection goes on top.
         let mut turned_before_affine = None;
+        // Construct: whether the new chart is the old one the other way round.
+        let mut twinned = false;
         let patch_surface: SurfaceGeometry = match restate {
             Restate::Nurbs => {
                 let mut patch = profile_held(&placed, old_window, tol).to_bspline(tol)?;
@@ -406,7 +408,13 @@ impl Rebuild<'_> {
                 }
                 patch.into()
             }
-            Restate::Keep => on_right_handed_frame(&placed, tol)?.unwrap_or_else(|| placed.clone()),
+            Restate::Keep => match on_right_handed_frame(&placed, tol)? {
+                Some(twin) => {
+                    twinned = true;
+                    twin
+                }
+                None => placed.clone(),
+            },
             Restate::With(surface, _) => match surface(&placed)? {
                 Some((restated, flip)) => {
                     flipped = flip;
@@ -448,12 +456,24 @@ impl Rebuild<'_> {
 
         // Only put somewhere else, the face has the chart it had, and its
         // edges run in it as they did.
+        // Construct: mirrored too, a surface that is not written on another
+        // frame, which the edges show; its normal turns with it.
+        let as_it_was = !reflecting && !reflected;
         let charts_kept = matches!(restate, Restate::Keep)
             && affine.is_none()
-            && !reflecting
-            && !reflected
-            && (placement.scale_factor() - 1.0).abs() <= tol.angular()
-            && has_every_pcurve(model, &face, surface_id_old)?;
+            && (twinned || !walked_back)
+            && (placement.scale_factor().abs() - 1.0).abs() <= tol.angular()
+            && has_every_pcurve(model, &face, surface_id_old)?
+            // (all of them turned round, or none)
+            && (as_it_was && !twinned || every_pcurve_holds(model, &face, surface_id_old, &placed, tol)?);
+        // Construct: a mirrored one of the kinds on an axis has it with `u`
+        // running the other way, a plane with `v`; the edges' curves go along,
+        // by whole turns back to where the chart is.
+        let turned = if charts_kept && twinned {
+            Some(chart_turned(model, &face, surface_id_old, &patch_surface, tol)?)
+        } else {
+            None
+        };
 
         let mut rings = Vec::new();
         let mut old_wires = Vec::new();
@@ -502,6 +522,10 @@ impl Rebuild<'_> {
                         .filter(|_| charts_kept)
                         && let Some(row) = model.geometry().pcurve(*curve).cloned()
                     {
+                        let row = match &turned {
+                            Some(turned) => row.transformed(turned, tol)?,
+                            None => row,
+                        };
                         attach_pcurve(
                             model,
                             &new_edge,
@@ -584,6 +608,7 @@ impl Rebuild<'_> {
                     Some(repr) if charts_kept => pcurves_that_hold(
                         model,
                         repr,
+                        (turned.as_ref(), walked_back),
                         (&new_curve, new_range),
                         &patch_surface,
                         data.tolerance.get().max(tol.confusion()),
@@ -1034,6 +1059,63 @@ fn convert_edge(
     Ok((built, curve, new_range))
 }
 
+/// Construct: the map of a mirrored face's chart onto the chart of its surface
+/// on a right-handed frame, with whole turns that bring it back to where the
+/// face's edges lie in the old one or near it.
+fn chart_turned(
+    model: &Model,
+    face: &Shape,
+    surface: ogeom_topo::SurfaceId,
+    new: &SurfaceGeometry,
+    tol: Tolerances,
+) -> OgeomResult<ogeom_math::Transform2> {
+    use ogeom_geom::Curve2d as _;
+    use ogeom_math::{Direction2, Transform2, Vector2};
+    let plane = matches!(new, SurfaceGeometry::Plane(_));
+    // (what turns round, not what stays)
+    let axis = if plane {
+        Vector2::new(0.0, 1.0)
+    } else {
+        Vector2::new(1.0, 0.0)
+    };
+    let flip = Transform2::line_mirror(Point2::ORIGIN, Direction2::new(axis, tol)?);
+    if plane {
+        return Ok(flip);
+    }
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for edge in explore(model, face, Filter::OfType(ShapeType::Edge))? {
+        let Some(data) = model.node(&edge).and_then(|n| n.data().as_edge()) else {
+            continue;
+        };
+        let (ids, range) = match data.pcurve_for(surface, edge.location()) {
+            Some(EdgeRepr::PCurve { curve, range, .. }) => (vec![*curve], *range),
+            Some(EdgeRepr::Seam {
+                forward,
+                reversed,
+                range,
+                ..
+            }) => (vec![*forward, *reversed], *range),
+            _ => continue,
+        };
+        for id in ids {
+            let Some(curve) = model.geometry().pcurve(id) else {
+                continue;
+            };
+            for t in [range.0, range.1] {
+                let u = curve.point_at(t, tol)?.x;
+                (low, high) = (low.min(u), high.max(u));
+            }
+        }
+    }
+    if low > high {
+        return Ok(flip);
+    }
+    // From -high..-low on to where low..high was, by whole turns.
+    let turn = core::f64::consts::TAU;
+    let by = ((low + high) / turn).round() * turn;
+    Ok(Transform2::translation(Vector2::new(by, 0.0)) * flip)
+}
+
 /// Whether every edge of a face has its pcurve on the face's surface stored.
 fn has_every_pcurve(
     model: &Model,
@@ -1054,6 +1136,88 @@ fn has_every_pcurve(
     Ok(true)
 }
 
+/// Construct: whether every edge of `face` lies where its pcurves say, on the
+/// face's surface as it was, `placed`.
+fn every_pcurve_holds(
+    model: &Model,
+    face: &Shape,
+    surface: ogeom_topo::SurfaceId,
+    placed: &SurfaceGeometry,
+    tol: Tolerances,
+) -> OgeomResult<bool> {
+    use ogeom_geom::{Curve2d as _, Curve3d as _};
+    let ((u0, _), (v0, v1)) = placed.domain();
+    // Where a chart closes a curve may go on beyond it, and it may touch its
+    // ends a hair outside.
+    let lift = |at: Point2| {
+        let turn = core::f64::consts::TAU;
+        let u = if placed.is_periodic_u() {
+            u0 + (at.x - u0).rem_euclid(turn)
+        } else {
+            at.x
+        };
+        let v = if placed.is_periodic_v() {
+            v0 + (at.y - v0).rem_euclid(turn)
+        } else {
+            let near = at.y.clamp(v0, v1);
+            if (near - at.y).abs() > tol.confusion() {
+                return None;
+            }
+            near
+        };
+        placed.point_at(u, v, tol).ok()
+    };
+    for edge in explore(model, face, Filter::OfType(ShapeType::Edge))? {
+        let Some(data) = model.node(&edge).and_then(|n| n.data().as_edge()) else {
+            return Ok(false);
+        };
+        if data.degenerate {
+            continue;
+        }
+        let Some(EdgeRepr::Curve3d {
+            curve,
+            location,
+            range: along,
+        }) = data.curve3d()
+        else {
+            return Ok(false);
+        };
+        let place = edge.transform(model.datums())? * location.composed(model.datums())?;
+        let Some(curve) = model.geometry().curve(*curve) else {
+            return Ok(false);
+        };
+        let (ids, range) = match data.pcurve_for(surface, edge.location()) {
+            Some(EdgeRepr::PCurve { curve, range, .. }) => (vec![*curve], *range),
+            Some(EdgeRepr::Seam {
+                forward,
+                reversed,
+                range,
+                ..
+            }) => (vec![*forward, *reversed], *range),
+            _ => return Ok(false),
+        };
+        let reach = data.tolerance.get().max(tol.confusion()) * 1.5;
+        for id in ids {
+            let Some(side) = model.geometry().pcurve(id) else {
+                return Ok(false);
+            };
+            for i in 0..=16 {
+                let at = |(a, b): (f64, f64)| a + (b - a) * f64::from(i) / 16.0;
+                let (Ok(chart), Ok(there)) =
+                    (side.point_at(at(range), tol), curve.point_at(at(*along), tol))
+                else {
+                    return Ok(false);
+                };
+                match lift(chart) {
+                    Some(on) if on.distance(place.apply(there)) <= reach => {}
+                    _ => return Ok(false),
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// A pcurve, the other one of a seam, and the range they cover.
 type StoredPcurves = (
     ogeom_geom::PlanarCurve,
@@ -1066,6 +1230,7 @@ type StoredPcurves = (
 fn pcurves_that_hold(
     model: &Model,
     stored: &EdgeRepr,
+    (turned, walked_back): (Option<&ogeom_math::Transform2>, bool),
     curve: (&Curve, (f64, f64)),
     surface: &SurfaceGeometry,
     reach: f64,
@@ -1079,15 +1244,32 @@ fn pcurves_that_hold(
             reversed,
             range,
             ..
+        } if turned.is_some() && walked_back => (*reversed, Some(*forward), *range),
+        // (walked back, a face goes along its seam's sides the other way)
+        EdgeRepr::Seam {
+            forward,
+            reversed,
+            range,
+            ..
         } => (*forward, Some(*reversed), *range),
         _ => return None,
     };
-    let of = |id| model.geometry().pcurve(id).cloned();
+    let of = |id| {
+        let curve = model.geometry().pcurve(id)?;
+        match turned {
+            Some(turned) => curve.transformed(turned, tol).ok(),
+            None => Some(curve.clone()),
+        }
+    };
     let forward = of(forward)?;
     let reversed = match reversed {
         Some(id) => Some(of(id)?),
         None => None,
     };
+    // (turned round, they were looked at before)
+    if turned.is_some() {
+        return Some((forward, reversed, range));
+    }
     for side in [Some(&forward), reversed.as_ref()].into_iter().flatten() {
         for i in 0..=16 {
             let along = |(a, b): (f64, f64)| a + (b - a) * f64::from(i) / 16.0;
