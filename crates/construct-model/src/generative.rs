@@ -637,7 +637,7 @@ pub struct JoinOutcome {
     pub process: Vec<String>,
     #[serde(skip_serializing_if = "no")]
     pub process_off: bool,
-    /// Which way its smooth shape is made from its cells: 0 as up to version 0.1.0.245, 1 since. Its figures are of the shape it had.
+    /// Which way its smooth shape is made from its cells: 0 as up to version 0.1.0.245, 1 as up to 0.1.0.251, 2 since. Its figures are of the shape it had.
     #[serde(skip_serializing_if = "first")]
     pub smoothing: u32,
     /// It is printed, and something of it hangs in the air.

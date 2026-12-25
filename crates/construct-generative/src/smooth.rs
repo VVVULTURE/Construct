@@ -209,7 +209,8 @@ const LOST: f64 = 0.1;
 /// The field the smooth surface is drawn from, without the faint streaks a search leaves where nothing came to be: made fuller,
 /// the surface would show them, as limbs that no study of the cells ever saw.
 pub(crate) fn design_field(o: &Outcome) -> Vec<f32> {
-    let beside = near(&o.solid, o.dims, 1.5, true);
+    // (three cells off the surface knows nothing of it: closer, flat sides came out a little askew)
+    let beside = near(&o.solid, o.dims, 3.0, true);
     o.field.iter().zip(&o.solid).zip(beside).map(|((v, s), b)| if *s || b { *v } else { 0.0 }).collect()
 }
 
@@ -303,6 +304,8 @@ pub enum Smoothing {
     First,
     /// Dents are filled from beneath, and arches close in a ridge.
     Ridged,
+    /// And what the search only left a faint trace of, away from the design, does not come out as a limb.
+    Clean,
 }
 
 /// The smooth surface of what [`lightest`] found for a [`join`], made so many mm fuller than its cells.
@@ -361,7 +364,7 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
         long = Some((b.axis, sides, more, hold));
     }
     let bodies = j.places.iter().fold(vec![f32::INFINITY; g.count()], |a, p| if let Spot::Body(m) = &p.spot { a.iter().zip(g.outside(m, 2.0 * o.cell)).map(|(a, b)| a.min(b)).collect() } else { a });
-    let free = surface_field(j, q, l, o, &g, with_pads);
+    let free = surface_field(j, q, l, o, &g, with_pads, how);
     let hold = barriers(j, q, o, &g, &exact, with_pads);
     let c = g.cells();
     // the cell each sample is in, if any
@@ -401,7 +404,7 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
                 exact.correct(&mut mesh, g.step, &folds, with_pads);
                 let found = crossings(&mesh, g.step);
                 if found.is_empty() || folds.len() > 1000 || found.iter().all(|p| folds.contains(p)) {
-                    if let (Some(b), true) = (l.making.print, found.is_empty() && how == Smoothing::Ridged) {
+                    if let (Some(b), true) = (l.making.print, found.is_empty() && how != Smoothing::First) {
                         ridges(&mut mesh, &Leans::new(b, o, &|p| placed_near(q, o, p)), o.cell, g.step);
                     }
                     return Shape { mesh, hollows };
@@ -496,7 +499,7 @@ pub(crate) fn volume_with(j: &Join, mesh: &TriMesh, step: f64) -> f64 {
 
 /// Smooths what [`lightest`] found for a [`join`], and works its figures out again.
 pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -> Result<Smooth, String> {
-    let shape = shaper(j, q, l, o, true, Smoothing::Ridged)?;
+    let shape = shaper(j, q, l, o, true, Smoothing::Clean)?;
     let placed: Vec<bool> = (0..o.solid.len()).map(|e| q.places.iter().any(|p| p[e])).collect();
     let volume_of = |mesh: &TriMesh| volume_with(j, mesh, o.cell / 10.0);
     let made = strengthen(j, q, l, o, &shape, &|s| (&s.mesh, volume_of(&s.mesh)), stop)?;
@@ -517,11 +520,12 @@ fn own_cells(j: &Join, q: &Joined, with_pads: bool) -> Vec<bool> {
 }
 
 /// The new part's own field in mm, negative within, without pads and limits.
-fn surface_field(j: &Join, q: &Joined, l: &Light, o: &Outcome, g: &Grid, with_pads: bool) -> Vec<f32> {
+fn surface_field(j: &Join, q: &Joined, l: &Light, o: &Outcome, g: &Grid, with_pads: bool, how: Smoothing) -> Vec<f32> {
     // the cells of a place with a shape of its own go on with what is in front of them, two deep: as full
     // they would leave a film on its sides, as empty the new part would shrink away from it
     let mut known: Vec<bool> = own_cells(j, q, with_pads).iter().map(|p| !p).collect();
-    let mut field: Vec<f32> = design_field(o).into_iter().zip(&known).map(|(v, k)| if *k { v } else { 0.0 }).collect();
+    let of_design = if how == Smoothing::Clean { design_field(o) } else { o.field.clone() };
+    let mut field: Vec<f32> = of_design.into_iter().zip(&known).map(|(v, k)| if *k { v } else { 0.0 }).collect();
     let c = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
     let step = [1, o.dims[0], o.dims[0] * o.dims[1]];
     for _ in 0..2 {
@@ -629,7 +633,7 @@ pub(crate) fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads:
         };
         // A leaning side comes out wavy, and all over a place that is a little too low would fall. So from the top down each
         // layer first gets beneath it what is further in than it may reach out: that fills those places, and ends by itself.
-        for k in layers[bed..].windows(2).rev().filter(|_| how == Smoothing::Ridged) {
+        for k in layers[bed..].windows(2).rev().filter(|_| how != Smoothing::First) {
             let under: Vec<f32> = (0..g.n[u] * g.n[w])
                 .into_par_iter()
                 .map(|i| {

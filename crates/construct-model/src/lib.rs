@@ -3659,8 +3659,9 @@ impl Document {
         // and format 3 where a step was made under rules it knows nothing of, or a join is of a kind it does not know: it
         // would take one without loads for one with, and give a kept result another shape than its figures are of
         let since_4 = self.has_rules() || self.joins.iter().any(|j| j.places_too || j.unloaded) || self.outcomes.iter().any(|o| o.unloaded || o.smoothing != 0);
-        // and format 4 where a join has areas to keep out of: it would fill them
-        let since_5 = self.joins.iter().any(|j| !j.areas.is_empty());
+        // and format 4 where a join has areas to keep out of: it would fill them; and where a kept result has a shape it would
+        // make otherwise than its figures are of
+        let since_5 = self.joins.iter().any(|j| !j.areas.is_empty()) || self.outcomes.iter().any(|o| o.smoothing > 1);
         if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 

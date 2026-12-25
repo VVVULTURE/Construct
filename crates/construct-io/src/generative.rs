@@ -519,7 +519,7 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
         Ok((j, r, shape, smooth, measured)) => {
             o.process_off = measured.iter().any(|m| !m.keeps);
             o.supports = measured.iter().any(|m| m.supports);
-            o.smoothing = 1;
+            o.smoothing = 2;
             let thin = measured.iter().find_map(|m| m.thinnest);
             o.process = measured.into_iter().map(|m| m.said).collect();
             let a = &r.outcome;
@@ -567,7 +567,7 @@ pub fn time_a_step(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize,
 pub fn outcome_mesh(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<TriMesh, String> {
     let Some(how) = &o.smooth else { return outcome_cells(o).ok_or_else(|| "its shape cannot be read".into()) };
     let (_, j, q, light, found) = again(scene, doc, o)?;
-    construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller, &how.thicker.iter().map(|t| construct_generative::Thicker { at: DVec3::new(t[0], t[1], t[2]), by: t[3] }).collect::<Vec<_>>(), if o.smoothing == 0 { Smoothing::First } else { Smoothing::Ridged })
+    construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller, &how.thicker.iter().map(|t| construct_generative::Thicker { at: DVec3::new(t[0], t[1], t[2]), by: t[3] }).collect::<Vec<_>>(), match o.smoothing { 0 => Smoothing::First, 1 => Smoothing::Ridged, _ => Smoothing::Clean })
 }
 
 /// What an outcome of an older version has to say, and whether it must not be used as it is.
