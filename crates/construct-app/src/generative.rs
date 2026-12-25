@@ -115,7 +115,7 @@ impl App {
             return String::new();
         }
         let s = self.sim.join.draft.as_ref();
-        format!("{:?}{:?}{:?}", s.and_then(|s| self.room_box(s)), s.map(|s| &s.room), self.grown().map(|g| g.0))
+        format!("{:?}{:?}{:?}{:?}", s.and_then(|s| self.room_box(s)), s.map(|s| &s.room), s.map(|s| &s.areas), self.grown().map(|g| g.0))
     }
 
     /// Whether a part grows in the view now.
@@ -141,6 +141,25 @@ impl App {
             // its floor alone: six panes over each other would hide the places
             for k in [0, 1, 3, 0, 3, 2] {
                 dd.glass.push(v(c[k], [0.35, 0.55, 0.95]));
+            }
+        }
+        // the areas nothing may enter, as the search takes them
+        for a in self.sim.join.draft.iter().flat_map(|s| &s.areas) {
+            let Some(m) = self.scene.as_ref().and_then(|sc| construct_io::generative::area(sc, a).ok()) else { continue };
+            let (red, line) = ([0.90, 0.38, 0.33], [0.95, 0.45, 0.40]);
+            let v = |p: DVec3, col: [f32; 3]| Vtx { pos: p.as_vec3().to_array(), nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col };
+            let mut sides: std::collections::HashMap<(u32, u32), DVec3> = Default::default();
+            for (t, i) in m.indices.chunks_exact(3).enumerate() {
+                let p = m.tri(t);
+                let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+                dd.glass.extend(p.map(|p| v(p, red)));
+                for k in 0..3 {
+                    let (a, b) = (i[k], i[(k + 1) % 3]);
+                    // an edge is drawn where its two sides stand at an angle
+                    if sides.insert((a, b), n).is_none() && sides.get(&(b, a)).is_some_and(|o| o.dot(n) < 0.9) {
+                        dd.lines.extend([v(p[k], line), v(p[(k + 1) % 3], line)]);
+                    }
+                }
             }
         }
         // pads of points are no bodies: without this they are not seen before there is a part

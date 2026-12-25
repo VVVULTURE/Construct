@@ -244,6 +244,24 @@ pub struct JoinClear {
     pub distance: String,
 }
 
+/// An area nothing of the new part may enter. It is said in the study alone: no body of the design is needed for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JoinArea {
+    pub name: String,
+    /// Its middle.
+    pub at: [String; 3],
+    pub shape: AreaShape,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AreaShape {
+    /// So long along x, y and z.
+    Box { size: [String; 3] },
+    /// Along x (0), y (1) or z (2).
+    Cylinder { axis: u8, radius: String, length: String },
+    Ball { radius: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum JoinRoom {
     /// Round all places, with this margin; empty for one that fits their size.
@@ -274,6 +292,8 @@ pub struct JoinStudy {
     pub cases: Vec<JoinLoads>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub clear: Vec<JoinClear>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<JoinArea>,
     pub room: JoinRoom,
     /// From the library or the design's own; empty for steel.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -325,6 +345,14 @@ impl JoinStudy {
             t.extend([&mut c.rise, &mut c.yields]);
         }
         t.extend(self.clear.iter_mut().map(|c| &mut c.distance));
+        for a in &mut self.areas {
+            t.extend(&mut a.at);
+            match &mut a.shape {
+                AreaShape::Box { size } => t.extend(size),
+                AreaShape::Cylinder { radius, length, .. } => t.extend([radius, length]),
+                AreaShape::Ball { radius } => t.push(radius),
+            }
+        }
         if let JoinRoom::Round(m) = &mut self.room {
             t.push(m);
         }

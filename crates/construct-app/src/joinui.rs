@@ -4,7 +4,7 @@ use super::light::{Effort, Finished, Num, Work, maybe, thickness_for, warm_ui, w
 use super::sim::{NEED, Step, amount_field, mark, material_combo, step, three_fields};
 use super::*;
 use construct_generative::Lightest;
-use construct_model::generative::{JoinAct, JoinClear, JoinLoads, JoinPlace, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Pad, Verdict};
+use construct_model::generative::{AreaShape, JoinAct, JoinArea, JoinClear, JoinLoads, JoinPlace, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Pad, Verdict};
 use construct_params::Dim;
 
 const EFFORT: Effort = [("Quick", 80), ("Normal", 250), ("Long (lighter, mostly)", 500)];
@@ -111,6 +111,10 @@ fn missing(s: &JoinStudy, there: &dyn Fn(BodyId) -> bool, cell: Option<f64>, num
     if s.clear.iter().any(|c| !none(&c.distance) && !len(&c.distance).is_some_and(|d| d >= 0.0)) {
         out.push((3, "enter the distance to stay clear"));
     }
+    let over = |t: &str| len(t).is_some_and(|v| v > 0.0);
+    if s.areas.iter().any(|a| a.at.iter().any(|t| len(t).is_none()) || !match &a.shape { AreaShape::Box { size } => size.iter().all(|t| over(t)), AreaShape::Cylinder { radius, length, .. } => over(radius) && over(length), AreaShape::Ball { radius } => over(radius) }) {
+        out.push((3, "enter where the area to keep out of is, and its size"));
+    }
     if matches!(&s.room, JoinRoom::Round(m) if !none(m) && !len(m).is_some_and(|m| m >= 0.0)) || matches!(&s.room, JoinRoom::Body(b) if !there(*b)) {
         out.push((4, "enter the margin of the room, or choose another body"));
     }
@@ -145,6 +149,67 @@ fn add_bodies(s: &mut JoinStudy, bodies: &[(BodyId, String)]) {
             s.places.push(JoinPlace { name: name.clone(), spot: JoinSpot::Body(*b) });
         }
     }
+}
+
+/// An area in the middle between the places, a third as large as what lies between them.
+fn new_area(s: &JoinStudy, lo: DVec3, hi: DVec3) -> JoinArea {
+    let mm = |v: f64| format!("{} mm", super::sim::trim((v * 10.0).round() / 10.0));
+    let name = (1..).map(|i| format!("Area {i}")).find(|n| s.areas.iter().all(|a| a.name != *n)).unwrap_or_default();
+    let size = ((hi - lo) / 3.0).max(DVec3::splat(((hi - lo).max_element() / 10.0).max(1.0)));
+    JoinArea { name, at: ((lo + hi) / 2.0).to_array().map(mm), shape: AreaShape::Box { size: size.to_array().map(mm) } }
+}
+
+/// An area to keep out of: its name, kind, middle and sizes. Whether it is to go.
+fn area_ui(ui: &mut egui::Ui, a: &mut JoinArea) -> bool {
+    let mut gone = false;
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(80.0));
+        gone = ui.small_button("Remove").clicked();
+    });
+    ui.horizontal(|ui| {
+        // what is known of its size goes on to the next kind
+        let size = match &a.shape {
+            AreaShape::Box { size } => size.clone(),
+            AreaShape::Cylinder { axis, radius, length } => { let mut t = [0; 3].map(|_| format!("2 * ({radius})")); t[*axis as usize % 3] = length.clone(); t }
+            AreaShape::Ball { radius } => [0; 3].map(|_| format!("2 * ({radius})")),
+        };
+        let half = |t: &String| t.strip_prefix("2 * (").and_then(|t| t.strip_suffix(')')).map_or(format!("({t}) / 2"), String::from);
+        let now = match a.shape { AreaShape::Box { .. } => 0, AreaShape::Cylinder { .. } => 1, AreaShape::Ball { .. } => 2 };
+        for (i, l) in ["box", "cylinder", "ball"].into_iter().enumerate() {
+            let r = ui.selectable_label(now == i, l);
+            mark(ui, &format!("join-area-{l}"), &r);
+            if r.clicked() && now != i {
+                a.shape = match i {
+                    0 => AreaShape::Box { size: size.clone() },
+                    1 => AreaShape::Cylinder { axis: 2, radius: half(&size[0]), length: size[2].clone() },
+                    _ => AreaShape::Ball { radius: half(&size[0]) },
+                };
+            }
+        }
+    });
+    three_fields(ui, "middle", &mut a.at, "", Some("join-area-at"));
+    let one = |ui: &mut egui::Ui, l: &str, t: &mut String| {
+        ui.horizontal(|ui| {
+            ui.label(l);
+            let r = amount_field(ui, t, 50.0);
+            mark(ui, &format!("join-area-{l}"), &r);
+        });
+    };
+    match &mut a.shape {
+        AreaShape::Box { size } => three_fields(ui, "size", size, "", Some("join-area-size")),
+        AreaShape::Cylinder { axis, radius, length } => {
+            ui.horizontal(|ui| {
+                ui.label("along");
+                for (i, l) in ["x", "y", "z"].into_iter().enumerate() {
+                    ui.selectable_value(axis, i as u8, l);
+                }
+            });
+            one(ui, "radius", radius);
+            one(ui, "length", length);
+        }
+        AreaShape::Ball { radius } => one(ui, "radius", radius),
+    }
+    gone
 }
 
 fn add_clear(s: &mut JoinStudy, bodies: &[(BodyId, String)]) {
@@ -373,6 +438,7 @@ impl App {
         // nothing is said of a place that is neither held nor pushed
         s.cases.iter_mut().for_each(|c| c.acts.retain(|a| *a != JoinAct { place: a.place, ..Default::default() }));
 
+        let between = self.places_box(&s, None);
         step(ui, 3, "Stay clear of", if need.iter().any(|m| m.0 == 3) { state(3) } else { Step::Optional }, |ui| {
             let mut gone = None;
             for (i, c) in s.clear.iter_mut().enumerate() {
@@ -390,6 +456,24 @@ impl App {
             }
             button(ui, "join-clear", "+ Bodies", Adding::Clear, "bodies nothing of the new part may touch: a motor, or the way in for a screwdriver", &mut l.adding, &mut s);
             picking(ui, l.adding == Some(Adding::Clear), "Click bodies in the view");
+            let mut gone = None;
+            for (i, a) in s.areas.iter_mut().enumerate() {
+                ui.push_id(("area", i), |ui| {
+                    ui.separator();
+                    if area_ui(ui, a) {
+                        gone = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = gone {
+                s.areas.remove(i);
+            }
+            let r = ui.button("+ Area").on_hover_text("a box, a cylinder or a ball nothing of the new part may enter, without a body for it in the design");
+            mark(ui, "join-area", &r);
+            if r.clicked() {
+                let (lo, hi) = between.unwrap_or((DVec3::splat(-10.0), DVec3::splat(10.0)));
+                s.areas.push(new_area(&s, lo, hi));
+            }
         });
         step(ui, 4, "Room, material and detail", if need.iter().any(|m| m.0 == 4) { state(4) } else { Step::Optional }, |ui| {
             ui.horizontal(|ui| {
@@ -770,6 +854,46 @@ mod tests {
         assert!(r.a.sim.join.draft.as_ref().unwrap().places_too);
         let text = serde_json::to_string(r.a.sim.join.draft.as_ref().unwrap()).unwrap();
         assert!(text.contains("places_too") && !serde_json::to_string(&JoinStudy::default()).unwrap().contains("places_too"));
+    }
+
+    /// An area to keep out of is made by a click between the places, changed from kind to kind, and taken out again.
+    #[test]
+    fn an_area_to_keep_out_of_needs_no_body() {
+        use super::super::logic::Run;
+        let mut r = Run::new();
+        r.size = egui::vec2(1800.0, 4200.0);
+        r.shown();
+        r.a.set_space(Space::Generative);
+        r.frame(vec![]);
+        let place = |x: &str| JoinPlace { name: x.into(), spot: JoinSpot::Point { at: JoinPoint::At([x, "0", "0"].map(String::from)), pad: Pad::Ball { radius: "5".into() } } };
+        r.a.sim.join.draft = Some(JoinStudy { name: "A".into(), places: vec![place("0"), place("60")], ..Default::default() });
+        (0..12).for_each(|_| r.frame(vec![]));
+        let areas = |r: &Run| r.a.sim.join.draft.as_ref().unwrap().areas.clone();
+        r.click("join-area");
+        r.frame(vec![]);
+        let one = &areas(&r)[0];
+        assert_eq!((one.name.as_str(), &one.at), ("Area 1", &["30 mm", "0 mm", "0 mm"].map(String::from)));
+        // 70 long and 10 wide from end to end: a third, and no less than a tenth of the longest
+        assert_eq!(one.shape, AreaShape::Box { size: ["23.3 mm", "7 mm", "7 mm"].map(String::from) });
+        r.click("join-area-cylinder");
+        r.frame(vec![]);
+        assert_eq!(areas(&r)[0].shape, AreaShape::Cylinder { axis: 2, radius: "(23.3 mm) / 2".into(), length: "7 mm".into() });
+        r.click("join-area-ball");
+        r.frame(vec![]);
+        r.click("join-area-box");
+        r.frame(vec![]);
+        assert!(matches!(&areas(&r)[0].shape, AreaShape::Box { size } if size[0] == "2 * ((23.3 mm) / 2)"), "{:?}", areas(&r));
+        // what is drawn is what the search is given, and it changes the picture's key
+        let key = r.a.generative_key();
+        let sc = r.a.scene.as_ref().unwrap();
+        assert_eq!(construct_mesh::analyse(&construct_io::generative::area(sc, &areas(&r)[0]).unwrap(), 45.0).volume.round(), (23.3f64.powi(3)).round());
+        r.click("join-area");
+        r.frame(vec![]);
+        assert!(areas(&r).len() == 2 && areas(&r)[1].name == "Area 2" && r.a.generative_key() != key);
+        // a size that is none is asked for
+        let mut s = r.a.sim.join.draft.clone().unwrap();
+        s.areas[0].shape = AreaShape::Ball { radius: "0".into() };
+        assert!(missing(&s, &|_| true, None, &num).iter().any(|m| m.0 == 3));
     }
 
     /// From nothing to a solid, by clicks, without a load: places, how it is made, how much, and one of what is suggested.

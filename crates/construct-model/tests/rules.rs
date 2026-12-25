@@ -206,14 +206,16 @@ fn older_versions_refuse_only_what_they_would_change() {
 /// Joins of a kind older versions do not know, and results whose shape they would make another way, are not for them.
 #[test]
 fn older_versions_refuse_joins_they_would_misread() {
-    use construct_model::generative::{JoinOutcome, JoinStudy};
+    use construct_model::generative::{AreaShape, JoinArea, JoinOutcome, JoinStudy};
     let with = |j: JoinStudy, o: JoinOutcome| Document { joins: vec![j], outcomes: vec![o], ..Document::new("x") }.format_needed();
     let (j, o) = (JoinStudy::default(), JoinOutcome::default());
     assert_eq!(with(j.clone(), o.clone()), 2);
     assert_eq!(with(JoinStudy { places_too: true, ..j.clone() }, o.clone()), 4);
     assert_eq!(with(JoinStudy { unloaded: true, ..j.clone() }, o.clone()), 4);
     assert_eq!(with(j.clone(), JoinOutcome { unloaded: true, ..o.clone() }), 4);
-    assert_eq!(with(j, JoinOutcome { smoothing: 1, ..o }), 4);
+    assert_eq!(with(j.clone(), JoinOutcome { smoothing: 1, ..o.clone() }), 4);
+    let area = JoinArea { name: "a".into(), at: ["0", "0", "0"].map(String::from), shape: AreaShape::Ball { radius: "5".into() } };
+    assert_eq!(with(JoinStudy { areas: vec![area], ..j }, o), 5);
 }
 
 /// Milling setups, from when Construct made programs for machines, stay in a design as they were, and it is said that they are there.

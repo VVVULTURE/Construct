@@ -817,3 +817,87 @@ fn places_are_joined_without_loads() {
 fn four_shapes_without_loads() {
     joined_without_loads("3.2", 30, &[0, 1, 2, 3]);
 }
+
+/// Two rods end to end with a third across between them: the new part goes from face to face round the third and keeps the
+/// distance that is asked for. The third is a body of the design, or an area that is only said in the study.
+fn goes_round(by_area: bool) {
+    let (mut doc, mut h) = (Document::new("round"), History::new());
+    let mut rod = |r: &str, long: &str, plane, at: [&str; 3]| {
+        let kind = FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: r.into(), height: long.into() }, plane: PlaneRef::Origin(plane), origin: at.map(String::from), op: BodyOp::NewBody, targets: vec![] };
+        BodyId(h.apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0)
+    };
+    let (left, right) = (rod("8", "10", OriginPlane::YZ, ["0", "0", "-10"]), rod("8", "10", OriginPlane::YZ, ["0", "0", "60"]));
+    let across = rod("10", "50", OriginPlane::XZ, ["30", "0", "-25"]);
+    let face = |b: BodyId, end: &str| JoinSpot::Faces(vec![FaceRef { body: b, name: format!("{}:{end}", b.0), hint: None }]);
+    let study = JoinStudy {
+        name: "Round".into(),
+        places: vec![JoinPlace { name: "left".into(), spot: face(left, "top") }, JoinPlace { name: "right".into(), spot: face(right, "bottom") }],
+        cases: vec![JoinLoads { name: "push".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("0", "0", "-300")), ..Default::default() }], ..Default::default() }],
+        room: JoinRoom::Round("20".into()),
+        cell: "2.5".into(),
+        wishes: Wishes { made: Made::Unrestricted, member: "6".into(), steps: 80, ..Default::default() },
+        ..Default::default()
+    };
+    let sc = scene(&doc);
+    let body = JoinStudy { clear: vec![JoinClear { body: across, distance: "2".into() }], ..study.clone() };
+    let area = JoinStudy { areas: vec![JoinArea { name: "bolt".into(), at: three("30", "0", "0"), shape: AreaShape::Cylinder { axis: 1, radius: "10 + 2".into(), length: "50 + 2 * 2".into() } }], ..study.clone() };
+    // how far a point is from the rod: known, and not asked of what made the part
+    let off = |p: glam::DVec3| { let (r, l) = ((p.x - 30.0).hypot(p.z) - 10.0, p.y.abs() - 25.0); if r.max(l) < 0.0 { r.max(l) } else { r.max(0.0).hypot(l.max(0.0)) } };
+    let nearest = |s: &JoinStudy| {
+        let doc = Document { joins: vec![s.clone()], ..doc.clone() };
+        let o = construct_io::generative::work_out(&sc, &doc, s, 0, &Default::default(), &mut |_| true).unwrap();
+        let m = construct_io::generative::outcome_mesh(&sc, &doc, &o).unwrap();
+        let a = construct_mesh::analyse(&m, 45.0);
+        assert!(o.holds && a.watertight() && a.components == 1, "{o:?}");
+        // over every triangle, and not only at its corners
+        let near = (0..m.triangle_count()).flat_map(|t| { let [a, b, c] = m.tri(t); (0..=4).flat_map(move |i| (0..=4 - i).map(move |j| (a * f64::from(i) + b * f64::from(j) + c * f64::from(4 - i - j)) / 4.0)) }).map(off).fold(f64::INFINITY, f64::min);
+        println!("{:.2} g, {near:.3} mm from it", o.mass);
+        near
+    };
+    // the straight way from face to face goes through its middle
+    assert!(off(glam::DVec3::X * 30.0) == -10.0);
+    assert!((1.99..6.0).contains(&nearest(if by_area { &area } else { &body })));
+}
+
+#[test]
+fn a_part_goes_round_an_area() {
+    goes_round(true);
+}
+
+#[test]
+#[ignore = "a minute optimised"]
+fn a_part_goes_round_a_body() {
+    goes_round(false);
+}
+
+/// Every kind of area has the size that is said, is closed, looks outwards, and holds all of the true shape.
+#[test]
+fn an_area_is_as_large_as_it_is_said_to_be() {
+    let sc = scene(&Document::new("x"));
+    let of = |shape| construct_io::generative::area(&sc, &JoinArea { name: "a".into(), at: three("10", "20", "30"), shape });
+    let pi = std::f64::consts::PI;
+    let cylinder = |axis| AreaShape::Cylinder { axis, radius: "5".into(), length: "12".into() };
+    for (shape, volume, half) in [
+        (AreaShape::Box { size: three("2", "4", "2 * 3") }, 48.0, [1.0, 2.0, 3.0]),
+        (cylinder(0), pi * 300.0, [6.0, 5.0, 5.0]),
+        (cylinder(1), pi * 300.0, [5.0, 6.0, 5.0]),
+        (cylinder(2), pi * 300.0, [5.0, 5.0, 6.0]),
+        (AreaShape::Ball { radius: "5".into() }, pi * 500.0 / 3.0, [5.0; 3]),
+    ] {
+        let m = of(shape.clone()).unwrap();
+        let a = construct_mesh::analyse(&m, 45.0);
+        assert!(a.watertight() && a.volume >= volume * (1.0 - 1e-6) && a.volume < volume * 1.004, "{shape:?}: {} for {volume}", a.volume);
+        for k in 0..3 {
+            let reach = m.positions.iter().map(|p| (f64::from(p[k]) - [10.0, 20.0, 30.0][k]).abs()).fold(0.0, f64::max);
+            assert!((reach / half[k] - 1.0).abs() < 2e-3 && reach > half[k] - 1e-5, "{shape:?} {k}: {reach}");
+        }
+        // no corner and no middle of a side is within a round one
+        if let AreaShape::Ball { .. } = shape {
+            let least = (0..m.triangle_count()).map(|t| { let [a, b, c] = m.tri(t); ((a + b + c) / 3.0 - glam::DVec3::new(10.0, 20.0, 30.0)).length() }).fold(f64::INFINITY, f64::min);
+            assert!(least > 4.999, "{least}");
+        }
+    }
+    for bad in [AreaShape::Ball { radius: "0".into() }, AreaShape::Box { size: three("1", "-1", "1") }, AreaShape::Ball { radius: String::new() }] {
+        assert!(of(bad).unwrap_err().starts_with("a: its "));
+    }
+}

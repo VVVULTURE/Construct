@@ -5,7 +5,7 @@ use construct_generative::{Progress, Why, Build, Clear, Heat, Join, JoinCase, Jo
 use construct_mesh::TriMesh;
 use construct_model::command::Command;
 use construct_model::engine::{Scene, SceneBody, SceneBodyKind};
-use construct_model::generative::{CaseFigures, CellShape, JoinOutcome, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Made, Pad, Smoothed, Way, Wishes};
+use construct_model::generative::{AreaShape, CaseFigures, CellShape, JoinArea, JoinOutcome, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Made, Pad, Smoothed, Way, Wishes};
 use construct_model::{BodyId, BodyOp, Document, FaceRef, FeatureId, FeatureKind, OriginPlane, PlaneRef, PrimitiveKind};
 use construct_params::Dim;
 use glam::DVec3;
@@ -224,6 +224,65 @@ fn made_up(places: &[Place], member: f64) -> Vec<JoinCase> {
     out
 }
 
+/// The shape of an area to keep out of, as the search and the view take it. A round one is a little larger than it is said
+/// to be, by about a thousandth at most, so that nothing is within it anywhere.
+pub fn area(scene: &Scene, a: &JoinArea) -> Result<TriMesh, String> {
+    const ROUND: usize = 96;
+    let n = Numbers(scene);
+    let what = if a.name.trim().is_empty() { "an area" } else { a.name.trim() };
+    let at = n.three(&format!("{what}: its middle"), &a.at, Dim::LENGTH)?;
+    let long = |of: &str, t: &str| match n.of(&format!("{what}: its {of}"), t, Dim::LENGTH)? {
+        v if v > 0.0 && v.is_finite() => Ok(v),
+        _ => Err(format!("{what}: its {of} has to be more than 0")),
+    };
+    // rings of a radius and a height from the bottom up, turned round z; the first and the last are points
+    let turned = |rings: &[(f64, f64)], axis: u8| {
+        let mut m = TriMesh::default();
+        let mut put = |p: DVec3| m.positions.push((at + match axis % 3 { 0 => DVec3::new(p.z, p.x, p.y), 1 => DVec3::new(p.y, p.z, p.x), _ => p }).as_vec3().to_array());
+        for (r, z) in rings {
+            for i in 0..ROUND {
+                let (s, c) = (std::f64::consts::TAU * i as f64 / ROUND as f64).sin_cos();
+                put(DVec3::new(r * c, r * s, *z));
+            }
+        }
+        put(DVec3::Z * rings[0].1);
+        put(DVec3::Z * rings[rings.len() - 1].1);
+        let (last, ends) = ((rings.len() - 1) * ROUND, (rings.len() * ROUND) as u32);
+        for i in 0..ROUND {
+            let j = (i + 1) % ROUND;
+            for k in 0..rings.len() - 1 {
+                let [a, b, c, d] = [k * ROUND + i, k * ROUND + j, (k + 1) * ROUND + j, (k + 1) * ROUND + i].map(|v| v as u32);
+                m.indices.extend([a, b, c, a, c, d]);
+            }
+            m.indices.extend([ends, j as u32, i as u32, ends + 1, (last + i) as u32, (last + j) as u32]);
+        }
+        m
+    };
+    let out = 1.0 / (std::f64::consts::PI / ROUND as f64).cos();
+    Ok(match &a.shape {
+        AreaShape::Box { size } => {
+            let h = DVec3::new(long("size along x", &size[0])?, long("size along y", &size[1])?, long("size along z", &size[2])?) / 2.0;
+            let p = |i: usize| (at + DVec3::from_array([0, 1, 2].map(|k| if i >> k & 1 == 0 { -h[k] } else { h[k] }))).as_vec3().to_array();
+            TriMesh { positions: (0..8).map(p).collect(), indices: vec![0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5] }
+        }
+        AreaShape::Cylinder { axis, radius, length } => {
+            let (r, h) = (long("radius", radius)? * out, long("length", length)? / 2.0);
+            turned(&[(r, -h), (r, h)], *axis)
+        }
+        AreaShape::Ball { radius } => {
+            // rings from pole to pole, a whole step from them; the caps end in points
+            let r = long("radius", radius)? * out * out;
+            let rings: Vec<(f64, f64)> = (1..ROUND / 2).map(|k| { let (s, c) = (std::f64::consts::PI * k as f64 / (ROUND / 2) as f64).sin_cos(); (r * s, -r * c) }).collect();
+            let mut m = turned(&rings, 2);
+            let n = m.positions.len();
+            for (i, z) in [(n - 2, -r), (n - 1, r)] {
+                m.positions[i] = (at + DVec3::Z * z).as_vec3().to_array();
+            }
+            m
+        }
+    })
+}
+
 /// The same before anything is made of it: what it says, in numbers and meshes.
 fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), String> {
     let n = Numbers(scene);
@@ -278,6 +337,9 @@ fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), 
     for c in &s.clear {
         let b = body(scene, c.body, "a body to stay clear of")?;
         clear.push(Clear { name: b.name.clone(), body: mesh(b), distance: n.maybe("the distance to stay clear", &c.distance, Dim::LENGTH)?.unwrap_or(0.0) });
+    }
+    for a in &s.areas {
+        clear.push(Clear { name: if a.name.trim().is_empty() { "an area to keep out of".into() } else { a.name.clone() }, body: area(scene, a)?, distance: 0.0 });
     }
     // by their ids: two bodies can have one name
     let mut known: Vec<BodyId> = s.clear.iter().map(|c| c.body).collect();
