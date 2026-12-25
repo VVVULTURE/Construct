@@ -320,6 +320,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `mill`, `cut`, `nest`, `turn` and `finish` refuse options they do not know.
 * Nested parts inside a hole are cut before that hole.
 * **Milling, turning and cutting, important:** make programs from earlier versions again.
+* Emboss can wrap a sketch round the side of a post or a hole: it keeps its true size there, and its walls stand square to the face.
 * A volume, area, mass or centre that is not exact now says **about**, in the window, the parts list, drawings and the command line; `exact(body)` tells a script.
 * Fixed: the shown volume of a body with a turned ball could be off by a little after rounding an edge elsewhere, though the body was right.
 * Fixed: Shell on a body whose hole would leave its wall made a wrong body; it is refused now.

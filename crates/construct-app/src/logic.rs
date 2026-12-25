@@ -1647,3 +1647,40 @@ fn cells_are_chosen_by_their_numbers() {
     let made: Vec<f64> = s.bodies.iter().filter(|b| !ids.contains(&b.id)).map(|b| match &b.kind { SceneBodyKind::Solid { mass: Some(m), .. } => m.volume, _ => 0.0 }).collect();
     assert!(made.len() == 2 && made.iter().all(|v| (v - 4000.0).abs() < 1e-6), "{made:?}");
 }
+
+/// Emboss with its Wrap: a bar 80 wide on a post 40 wide is refused straight on, and goes round it once Wrap is
+/// ticked, in its true size.
+#[test]
+fn a_bar_is_wrapped_round_a_post_by_clicks() {
+    let mut r = Run::new();
+    r.size = egui::vec2(1600.0, 1400.0);
+    let kind = FeatureKind::Primitive { kind: PrimitiveKind::Cylinder { radius: "20".into(), height: "40".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let body = BodyId(r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0);
+    let plane = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XZ), offset: "30".into() }, index: None }).unwrap().feature.unwrap();
+    let mut sketch = construct_model::sketch::Sketch2d::default();
+    sketch.add_rectangle([-40.0, 15.0], [40.0, 25.0]);
+    r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Construction(plane), sketch, projected: vec![] }, index: None }).unwrap();
+    r.shown();
+    let volume = |r: &Run| match &r.a.scene.as_ref().unwrap().body(body).unwrap().kind { SceneBodyKind::Solid { mass: Some(m), .. } => m.volume, _ => 0.0 };
+    let before = volume(&r);
+    // of its three faces the one with the most triangles is the round one
+    let b = r.a.scene.as_ref().unwrap().body(body).unwrap().clone();
+    let many = |i: usize| b.mesh.tri_face.iter().filter(|f| **f as usize == i).count();
+    let at = (0..b.face_names.len()).max_by_key(|i| many(*i)).unwrap();
+    r.a.sel = vec![Sel::Face { body, name: b.face_names[at].clone(), hint: construct_model::Hint { point: DVec3::new(0.0, -20.0, 20.0), dir: -DVec3::Y, of: 0 } }];
+    r.a.run_tool("emboss");
+    r.shown();
+    (0..4).for_each(|_| r.frame(vec![]));
+    assert!(r.a.scene.as_ref().unwrap().errors() == 1);
+    r.click("emboss-wrap");
+    r.shown();
+    (0..4).for_each(|_| r.frame(vec![]));
+    r.key(egui::Key::Enter, egui::Modifiers::NONE);
+    r.shown();
+    assert_eq!(r.a.scene.as_ref().unwrap().errors(), 0);
+    let want = 800.0 * (21.0f64.powi(2) - 400.0) / 40.0;
+    assert!((volume(&r) - before - want).abs() < 2e-3, "{} for {want}", volume(&r) - before);
+    r.a.undo();
+    r.shown();
+    assert!((volume(&r) - before).abs() < 1e-9);
+}

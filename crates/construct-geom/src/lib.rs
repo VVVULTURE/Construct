@@ -772,6 +772,11 @@ pub trait KernelSession: Send {
     fn thicken(&mut self, _faces: &[FaceH], _thickness: f64, _both_sides: bool) -> KResult<OpOut> {
         Err(KernelError::Unsupported("thicken".into()))
     }
+    /// A profile laid round a cylinder in its true size, as a thick piece of its skin: `reach` towards the axis
+    /// and away from it. `way` leads from the sketch, which lies along the axis, to the face.
+    fn wrap(&mut self, _face: FaceH, _plane: &Frame3, _region: &PRegion, _way: DVec3, _reach: [f64; 2]) -> KResult<OpOut> {
+        Err(KernelError::Unsupported("wrap".into()))
+    }
     /// A sheet standing off faces by `distance` along their normals; faces that meet at an edge
     /// are run on or cut back to where their offsets meet.
     fn offset_sheet(&mut self, _faces: &[FaceH], _distance: f64) -> KResult<OpOut> {

@@ -2854,9 +2854,10 @@ impl Engine {
 
     /// Raises each region on `faces` by `d`, or sinks it in when `d` is negative. A region goes
     /// along the plane's normal (against it, `flip`) to the first place where it meets the faces;
-    /// the walls of the pads run that way, their tops lie `d` from the faces.
+    /// the walls of the pads run that way, their tops lie `d` from the faces. With `wrap` it is laid round the
+    /// cylinder the faces are part of, in its true size, and the walls are square to that.
     #[allow(clippy::too_many_arguments)]
-    fn emboss(&mut self, st: &mut State, fid: FeatureId, plane: Frame3, regions: &[PRegion], faces: &[FaceRef], d: f64, flip: bool, status: &mut FeatureStatus) -> FResult<()> {
+    fn emboss(&mut self, st: &mut State, fid: FeatureId, plane: Frame3, regions: &[PRegion], faces: &[FaceRef], d: f64, flip: bool, wrap: bool, status: &mut FeatureStatus) -> FResult<()> {
         if d.abs() < 1e-6 {
             return Err("the depth must not be zero".into());
         }
@@ -2870,6 +2871,22 @@ impl Engine {
             let h = self.face(st, r, status)?;
             if !hs.contains(&h) {
                 hs.push(h);
+            }
+        }
+        let mut round = None;
+        if wrap {
+            for h in &hs {
+                let i = self.kernel.face_info(*h).map_err(ke)?;
+                let (SurfaceKind::Cylinder, Some((c, a, r))) = (i.kind, i.axis) else {
+                    return Err("only a round face like the side of a post or a hole can have a profile wrapped round it: choose such faces, or turn Wrap off".into());
+                };
+                let (c0, a0, r0) = *round.get_or_insert((c, a, r));
+                if (r - r0).abs() > 1e-6 || a.cross(a0).length() > 1e-9 || (c - c0).cross(a0).length() > 1e-6 {
+                    return Err("a profile is wrapped round one cylinder: choose faces that belong to the same one".into());
+                }
+            }
+            if round.is_some_and(|(_, a, _)| plane.z().dot(a).abs() > 1e-9) {
+                return Err("to be wrapped round a face the sketch has to lie along its axis: draw it on a plane beside the face".into());
             }
         }
         // the skins the pads are cut from, one for faces that touch; all faces of a body close up,
@@ -2906,7 +2923,11 @@ impl Engine {
         let count = self.kernel.solids(b.h).map_err(ke)?.len();
         let op = if d > 0.0 { BoolOp::Union } else { BoolOp::Subtract };
         for r in regions {
-            let column = self.kernel.extrude(&plane, std::slice::from_ref(r), from, to).map_err(ke)?;
+            let column = match round {
+                Some((_, _, radius)) => self.kernel.wrap(hs[0], &plane, r, dir, [near.min((radius + d.abs()) / 2.0), near]),
+                None => self.kernel.extrude(&plane, std::slice::from_ref(r), from, to),
+            }
+            .map_err(ke)?;
             let column_names = self.name(fid, &column, vec![])?;
             let mut pieces = Vec::new();
             for skin in &skins {
@@ -2920,7 +2941,7 @@ impl Engine {
             }
             let chord = (d.abs() / 20.0).min(0.05);
             let mut lines = Vec::new();
-            for (p, _) in &pieces {
+            for (p, _) in pieces.iter().filter(|_| !wrap) {
                 lines.push(self.pad_lines(p.body, &plane, dir, chord)?);
             }
             if lines.iter().flatten().any(|t: &[DVec3; 3]| t.iter().any(|p| p.z < spare / 4.0 - near)) {
@@ -2928,7 +2949,7 @@ impl Engine {
             }
             let mut put = false;
             for (i, (p, names)) in pieces.iter().enumerate() {
-                let (seen, twice) = pad_seen(&lines, i, 4.0 * chord);
+                let (seen, twice) = if wrap { (1.0, 0.0) } else { pad_seen(&lines, i, 4.0 * chord) };
                 if twice > 0.01 {
                     return Err("a profile reaches round the side of the faces, where it meets them twice: make it smaller or move it".into());
                 }
@@ -4825,7 +4846,7 @@ impl Engine {
                 let lean = if draft.trim().is_empty() { 0.0 } else { Self::ang(ev, draft)? };
                 self.rests(st, fid, *body, plane, &regions, [t, at, lean], *side, *flip)?;
             }
-            FeatureKind::Emboss { sketch, profiles, faces, depth, flip, shift, turn } => {
+            FeatureKind::Emboss { sketch, profiles, faces, depth, flip, shift, turn, wrap } => {
                 let (plane, regions) = self.regions(st, *sketch, profiles)?;
                 let mut by = [0.0; 2];
                 for (v, s) in by.iter_mut().zip(shift).filter(|(_, s)| !s.trim().is_empty()) {
@@ -4844,7 +4865,7 @@ impl Engine {
                 let (x, y) = (plane.x * cos + plane.y * sin, plane.y * cos - plane.x * sin);
                 let plane = Frame3 { origin: plane.to_world(c + DVec2::from(by)) - x * c.x - y * c.y, x, y };
                 let d = Self::len(ev, depth)?;
-                self.emboss(st, fid, plane, &regions, faces, d, *flip, status)?;
+                self.emboss(st, fid, plane, &regions, faces, d, *flip, *wrap, status)?;
             }
             FeatureKind::Rib { body, sketch, curves, thickness, flip, web } => {
                 let t = Self::len(ev, thickness)?;

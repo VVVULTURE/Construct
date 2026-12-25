@@ -2175,7 +2175,7 @@ impl App {
                     Some(sketch) => {
                         let faces = self.sel_faces();
                         let flip = faces.first().is_some_and(|f| self.behind(sketch, f));
-                        self.open_dialog(FeatureKind::Emboss { sketch, profiles: vec![], faces, depth: "1 mm".into(), flip, shift: Default::default(), turn: String::new() }, Field::Faces);
+                        self.open_dialog(FeatureKind::Emboss { sketch, profiles: vec![], faces, depth: "1 mm".into(), flip, shift: Default::default(), turn: String::new(), wrap: false }, Field::Faces);
                     }
                     None => self.error("Emboss needs a sketch with a closed profile in front of the faces."),
                 }
@@ -7345,7 +7345,7 @@ impl App {
                         split_marks.push(("rest-flip".into(), r.rect));
                         changed |= r.changed();
                     }
-                    FeatureKind::Emboss { sketch, profiles, faces, depth, flip, shift, turn } => {
+                    FeatureKind::Emboss { sketch, profiles, faces, depth, flip, shift, turn, wrap } => {
                         let old = *sketch;
                         changed |= sketch_combo(ui, sketch, &sketches);
                         if *sketch != old {
@@ -7357,6 +7357,9 @@ impl App {
                         ui.label(RichText::new("A negative depth sinks the profiles in.").small().weak());
                         let r = ui.checkbox(flip, "The faces are on the other side of the sketch");
                         split_marks.push(("emboss-flip".into(), r.rect));
+                        changed |= r.changed();
+                        let r = ui.checkbox(wrap, "Wrap round the face").on_hover_text("For the side of a post or a hole: lays the profiles round it in their true size, and their walls stand square to it. Without this they go straight on, and get wider where the face slopes away.");
+                        split_marks.push(("emboss-wrap".into(), r.rect));
                         changed |= r.changed();
                         let [x, y] = shift;
                         changed |= optional_field(ui, "Move across", x, "not moved", sc, Dim::LENGTH);

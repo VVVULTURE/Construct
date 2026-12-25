@@ -11,6 +11,7 @@ mod facets;
 mod rounds;
 
 mod weigh;
+mod wrap;
 
 mod stepfile;
 
@@ -3119,6 +3120,10 @@ impl KernelSession for OgeomSession {
         let d = ogeom::algo::distance_between_shapes(&self.model, &sa, &sb, ogeom::intersect::ExtremaOptions::default(), T).map_err(err)?;
         let p = d.pairs.first().ok_or_else(|| KernelError::Invalid("no nearest points".into()))?;
         Ok((d.distance, g(p.point_a), g(p.point_b)))
+    }
+
+    fn wrap(&mut self, face: FaceH, plane: &Frame3, region: &PRegion, way: DVec3, reach: [f64; 2]) -> KResult<OpOut> {
+        self.wrapped(face, plane, region, way, reach)
     }
 
     fn thicken(&mut self, faces: &[FaceH], thickness: f64, both_sides: bool) -> KResult<OpOut> {

@@ -127,7 +127,7 @@ points, corners, points of sketches, and round edges for a hole in the same midd
 points selected along with the face, Hole takes them at once. Type makes a counterbore or countersink.
 
 **Added to a body:** Boss (posts with holes and ribs), Hole, Thread (modelled metric thread), Coil
-(helical sweep), Pipe (tube along a path), Text (emboss or engrave), Emboss (sketch profiles raised on flat or curved faces or sunk in), Snap Fit and Lip and Groove for
+(helical sweep), Pipe (tube along a path), Text (emboss or engrave), Emboss (sketch profiles raised on flat or curved faces or sunk in; **Wrap round the face** lays them round a post or a hole in their true size), Snap Fit and Lip and Groove for
 closing a case, Rest.
 
 **Primitives:** Box, Cylinder, Sphere, Cone, Torus.

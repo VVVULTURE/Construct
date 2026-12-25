@@ -1869,6 +1869,9 @@ pub enum FeatureKind {
         /// Turns them about their middle; empty: not at all.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         turn: String,
+        /// Lays the profiles round a cylinder in their true size, in the place of straight on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wrap: bool,
     },
     /// Geometric Pattern: like objects laid out over a flat face, their size going from one to
     /// another across it. See [`graded`].
