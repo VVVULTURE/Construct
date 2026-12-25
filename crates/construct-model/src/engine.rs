@@ -2922,7 +2922,23 @@ impl Engine {
         let (from, to) = if flip { (-far, near) } else { (-near, far) };
         let count = self.kernel.solids(b.h).map_err(ke)?.len();
         let op = if d > 0.0 { BoolOp::Union } else { BoolOp::Subtract };
+        // chosen are all the faces the body has on that cylinder: then what lies on it lies on them
+        let whole = match round {
+            None => false,
+            Some((c, a, r)) => {
+                let mut on = 0;
+                for f in self.kernel.faces(b.h).map_err(ke)? {
+                    let i = self.kernel.face_info(f).map_err(ke)?;
+                    on += usize::from(i.axis.is_some_and(|(c2, a2, r2)| i.kind == SurfaceKind::Cylinder && (r - r2).abs() < 1e-6 && a.cross(a2).length() < 1e-9 && (c - c2).cross(a).length() < 1e-6));
+                }
+                on == hs.len()
+            }
+        };
         for r in regions {
+            if whole && let Some(done) = self.wrap_on(&b, fid, hs[0], &plane, r, dir, d)? {
+                b = done;
+                continue;
+            }
             let column = match round {
                 Some((_, _, radius)) => self.kernel.wrap(hs[0], &plane, r, dir, [near.min((radius + d.abs()) / 2.0), near]),
                 None => self.kernel.extrude(&plane, std::slice::from_ref(r), from, to),
@@ -2984,6 +3000,34 @@ impl Engine {
         }
         st.bodies.insert(body, b);
         Ok(())
+    }
+
+    /// A region wrapped round a cylinder and put on it (or cut out of it) as it is, without the skin: that is
+    /// many times as fast. None where it does not lie on the body all over. Then some of its underside stays
+    /// open, and the area tells: all of it on the body, both lose just the underside.
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_on(&mut self, b: &BodyState, fid: FeatureId, face: FaceH, plane: &Frame3, r: &PRegion, dir: DVec3, d: f64) -> FResult<Option<BodyState>> {
+        let i = self.kernel.face_info(face).map_err(ke)?;
+        let Some((c, a, radius)) = i.axis else { return Ok(None) };
+        let out = i.point - c;
+        let outwards = ((out - a * out.dot(a)).dot(i.normal) > 0.0) == (d > 0.0);
+        let reach = if outwards { [0.0, d.abs()] } else { [d.abs(), 0.0] };
+        let pad = self.kernel.wrap(face, plane, r, dir, reach).map_err(ke)?;
+        let names = self.name(fid, &pad, vec![])?;
+        let op = if d > 0.0 { BoolOp::Union } else { BoolOp::Subtract };
+        let Ok(joined) = self.kernel.boolean(b.h, pad.body, op) else { return Ok(None) };
+        let [was, all, now] = [b.h, pad.body, joined.body].map(|h| self.kernel.mass(h));
+        let (was, all, now) = (was.map_err(ke)?, all.map_err(ke)?, now.map_err(ke)?);
+        // a skin of r to r + t over an area A of the cylinder holds A t (1 + t / 2r)
+        let t = if outwards { d.abs() } else { -d.abs() };
+        let under = all.volume / (d.abs() * (1.0 + t / (2.0 * radius)));
+        let volume = (now.volume - was.volume) * d.signum() - all.volume;
+        let area = now.area - was.area - all.area + 2.0 * under;
+        if volume.abs() > 1e-5 * (was.volume + all.volume) || area.abs() > 1e-5 * (was.area + all.area) {
+            return Ok(None);
+        }
+        let names = self.name(fid, &joined, vec![&b.names, &names])?;
+        Ok(Some(BodyState { h: joined.body, names }))
     }
 
     /// The triangles of a body, seen along `dir`, without the walls that run that way: x and y in

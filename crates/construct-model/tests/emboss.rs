@@ -288,6 +288,19 @@ fn wrapped_round_a_side() {
     }
 }
 
+/// What runs past the end of the face ends with the face, raised or sunk in.
+#[test]
+fn wrapped_past_the_end() {
+    for d in [1.0, -1.0] {
+        let (mut p, s, f) = round(|s| {
+            s.add_rectangle([-30.0, 30.0], [30.0, 50.0]);
+        });
+        p.wrap = true;
+        near(p.emboss(s, f, &mm(d), true, [""; 2], ""), 600.0 * ((20.0 + d).powi(2) - 400.0) / 40.0);
+        assert_eq!(p.scene().body(p.body).unwrap().mesh.positions.iter().map(|q| q[2]).fold(0.0, f32::max), 40.0);
+    }
+}
+
 #[test]
 fn what_cannot_be_wrapped_is_refused() {
     let (mut p, s, f) = round(|s| {
