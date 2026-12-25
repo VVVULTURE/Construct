@@ -66,6 +66,13 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 ## Requested 2026-12-25
 
 - [x] No floating pieces in what Lightest leaves (seen on the user's own part with all 150 steps: one piece)
+- [ ] **Areas the generative design may not enter or touch** (two faces of two cylinders with a third between them)
+  - [x] bodies to stay clear of, each with a distance (Stay Clear): tried on just that, it goes round on both sides,
+        2 mm asked for and 2.8 mm measured on the finished part, safety 4.35 of 2
+  - [ ] that very case as a test in the suite, its gap measured by a way of its own
+  - [ ] make an area on the spot, a box or a cylinder, without modelling a body first; it is not part of the design's parts
+  - [ ] a step in the guide that shows it, with a picture
+  - [ ] the finished solid leaves a sliver of a gap at the rim of round faces it is joined to
 - [ ] Topology faster without losing detail, strength or honesty
   - [ ] no limbs that stick out and carry nothing
   - [x] the check of the finished shape (one core, minutes)
