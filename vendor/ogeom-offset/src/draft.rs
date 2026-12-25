@@ -1541,6 +1541,7 @@ fn outward_sign(
             chord: (eps * 0.1).max(1e-4 / tol.scale()),
             ..ogeom_mesh::Deflection::default()
         };
+        ogeom_core::progress::stage("draft: the whole solid meshed for one point");
         let ahead = ogeom_algo::classify_in_solid(model, solid, p + n * eps, deflection, tol)?;
         let behind = ogeom_algo::classify_in_solid(model, solid, p - n * eps, deflection, tol)?;
         if let Some(sign) = told((ahead, behind)) {

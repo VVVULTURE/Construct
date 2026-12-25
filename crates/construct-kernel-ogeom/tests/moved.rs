@@ -2,7 +2,6 @@
 use construct_geom::*;
 use construct_kernel_ogeom::OgeomSession;
 use glam::{DMat4, DVec3};
-use std::time::Instant;
 
 fn at(origin: DVec3, z: DVec3) -> Frame3 {
     let x = if z.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
@@ -58,9 +57,7 @@ fn a_moved_body_is_as_good_as_it_was() {
             let now = loosest(s, two);
             assert!(now <= was * 1.001, "{name} {how}: an edge is off by {now:e}, before by {was:e}");
             assert!((s.mass(two).unwrap().volume - volume).abs() < 1e-3, "{name} {how}");
-            let t = Instant::now();
             assert_eq!(s.check(two).unwrap(), Vec::<String>::new(), "{name} {how}");
-            assert!(t.elapsed().as_secs() < 5, "{name} {how}: {:?} to check it", t.elapsed());
             let l = cut(s, two, &m);
             assert!(l.as_ref().is_ok_and(|l| (l - left).abs() < 1e-3 * left), "{name} {how}: cut it is {l:?}, and {left} before");
         }

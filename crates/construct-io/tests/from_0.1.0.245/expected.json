@@ -1,0 +1,10275 @@
+{
+  "d001": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 3660.2510342237065,
+        "area": 1500.9975033091687,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "cea8a408ca2416de"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6673.467277929069,
+        "area": 2179.457998748689,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "06d33c4b428b9339"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 19559.182548228837,
+        "area": 5701.9171175177935,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "23505432366ddf09"
+      },
+      {
+        "id": [
+          9,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "3c6d209e6b28f097"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Extrude": {
+          "sketch": 1,
+          "profiles": [],
+          "extent": {
+            "Distance": "11"
+          },
+          "op": "NewBody",
+          "targets": [],
+          "taper": "5 deg"
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 3990.138639698301,
+        "area": 1567.569835690561,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "cea8a408ca2416de"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6673.467277929069,
+        "area": 2179.457998748689,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "06d33c4b428b9339"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 19559.182548228837,
+        "area": 5701.9171175177935,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "23505432366ddf09"
+      },
+      {
+        "id": [
+          9,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "3c6d209e6b28f097"
+      }
+    ]
+  },
+  "d002": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 125.66370614359163,
+        "area": 150.79644737231004,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "7b1aa5ebb9d96295"
+      },
+      {
+        "id": [
+          3,
+          1000
+        ],
+        "kind": "solid",
+        "volume": 4000.0000000000005,
+        "area": 2200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "d28c26b6f20c14db"
+      },
+      {
+        "id": [
+          3,
+          2000
+        ],
+        "kind": "solid",
+        "volume": 3000.0,
+        "area": 1700.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2ba5a2275f9d1343"
+      },
+      {
+        "id": [
+          6,
+          1000
+        ],
+        "kind": "solid",
+        "volume": 6199.999999999999,
+        "area": 2510.0,
+        "parts": [
+          8,
+          18
+        ],
+        "names": "7a28dc113d492e18"
+      },
+      {
+        "id": [
+          6,
+          2000
+        ],
+        "kind": "solid",
+        "volume": 3000.0,
+        "area": 1700.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "dda153aa69d76d7f"
+      },
+      {
+        "id": [
+          6,
+          4000
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7fb2d26a69cbd367"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Cylinder": {
+              "radius": "2",
+              "height": "11"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 138.23007675795083,
+        "area": 163.3628179866692,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "7b1aa5ebb9d96295"
+      },
+      {
+        "id": [
+          3,
+          1000
+        ],
+        "kind": "solid",
+        "volume": 4000.0000000000005,
+        "area": 2200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "d28c26b6f20c14db"
+      },
+      {
+        "id": [
+          3,
+          2000
+        ],
+        "kind": "solid",
+        "volume": 3000.0,
+        "area": 1700.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2ba5a2275f9d1343"
+      },
+      {
+        "id": [
+          6,
+          1000
+        ],
+        "kind": "solid",
+        "volume": 6199.999999999999,
+        "area": 2510.0,
+        "parts": [
+          8,
+          18
+        ],
+        "names": "7a28dc113d492e18"
+      },
+      {
+        "id": [
+          6,
+          2000
+        ],
+        "kind": "solid",
+        "volume": 3000.0,
+        "area": 1700.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "dda153aa69d76d7f"
+      },
+      {
+        "id": [
+          6,
+          4000
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7fb2d26a69cbd367"
+      }
+    ]
+  },
+  "d003": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 400.0,
+        "area": 360.0,
+        "parts": [
+          6,
+          16
+        ],
+        "names": "18b791ca82405c4e"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 400.0,
+        "area": 360.0,
+        "parts": [
+          6,
+          16
+        ],
+        "names": "3b4677b02e299976"
+      },
+      {
+        "id": [
+          3,
+          1
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "da480418497da1f9"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 399.99999999999994,
+        "area": 360.0,
+        "parts": [
+          6,
+          16
+        ],
+        "names": "4637933d9b14812a"
+      },
+      {
+        "id": [
+          4,
+          1
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e9265eef32e5ea5b"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "703764166fe44bc7"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "mesh",
+        "volume": 999.9999999999998,
+        "area": 600.0,
+        "parts": [
+          12,
+          8
+        ],
+        "names": "cbf29ce484222325"
+      },
+      {
+        "id": [
+          5,
+          1
+        ],
+        "kind": "mesh",
+        "volume": 1000.0,
+        "area": 600.0,
+        "parts": [
+          12,
+          8
+        ],
+        "names": "cbf29ce484222325"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "20",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 400.0,
+        "area": 360.0,
+        "parts": [
+          6,
+          16
+        ],
+        "names": "18b791ca82405c4e"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 400.0,
+        "area": 360.0,
+        "parts": [
+          6,
+          16
+        ],
+        "names": "3b4677b02e299976"
+      },
+      {
+        "id": [
+          3,
+          1
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "da480418497da1f9"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 399.99999999999994,
+        "area": 360.0,
+        "parts": [
+          6,
+          16
+        ],
+        "names": "4637933d9b14812a"
+      },
+      {
+        "id": [
+          4,
+          1
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e9265eef32e5ea5b"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "703764166fe44bc7"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "mesh",
+        "volume": 999.9999999999998,
+        "area": 600.0,
+        "parts": [
+          12,
+          8
+        ],
+        "names": "cbf29ce484222325"
+      },
+      {
+        "id": [
+          5,
+          1
+        ],
+        "kind": "mesh",
+        "volume": 1000.0,
+        "area": 600.0,
+        "parts": [
+          12,
+          8
+        ],
+        "names": "cbf29ce484222325"
+      }
+    ]
+  },
+  "d004": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 799.9999999999999,
+        "area": 520.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "a46f3fb27111a70b"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 200.00000000000003,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "331c4c1918bd8612"
+      },
+      {
+        "id": [
+          7,
+          1
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 200.00000000000003,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "07ee5e5543f74278"
+      },
+      {
+        "id": [
+          7,
+          2
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 299.99999999999983,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "5bf45cfd32802309"
+      },
+      {
+        "id": [
+          7,
+          3
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 299.99999999999983,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "e3b67b3ecc3d7793"
+      },
+      {
+        "id": [
+          7,
+          4
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 599.9999999999997,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "bd4bf787220a41c0"
+      },
+      {
+        "id": [
+          7,
+          5
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 599.9999999999997,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "25edd15138ebcd9a"
+      },
+      {
+        "id": [
+          9,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 200.00000000000006,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "de069fc564538ebf"
+      },
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 300.0,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "e9b57e89472aa3f5"
+      },
+      {
+        "id": [
+          11,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 409.9999999999999,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "47332decaaf5c0ed"
+      },
+      {
+        "id": [
+          15,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1000.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "8ee9ecfa47d75a53"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "SurfaceExtrude": {
+          "sketch": 1,
+          "curves": [],
+          "distance": "8.8",
+          "symmetric": false
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 880.0000000000001,
+        "area": 552.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "a46f3fb27111a70b"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 200.00000000000003,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "331c4c1918bd8612"
+      },
+      {
+        "id": [
+          7,
+          1
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 200.00000000000003,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "07ee5e5543f74278"
+      },
+      {
+        "id": [
+          7,
+          2
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 299.99999999999983,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "5bf45cfd32802309"
+      },
+      {
+        "id": [
+          7,
+          3
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 299.99999999999983,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "e3b67b3ecc3d7793"
+      },
+      {
+        "id": [
+          7,
+          4
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 599.9999999999997,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "bd4bf787220a41c0"
+      },
+      {
+        "id": [
+          7,
+          5
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 599.9999999999997,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "25edd15138ebcd9a"
+      },
+      {
+        "id": [
+          9,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 200.00000000000006,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "de069fc564538ebf"
+      },
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 300.0,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "e9b57e89472aa3f5"
+      },
+      {
+        "id": [
+          11,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 409.9999999999999,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "47332decaaf5c0ed"
+      },
+      {
+        "id": [
+          15,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1000.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "8ee9ecfa47d75a53"
+      }
+    ]
+  },
+  "d005": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7200.0,
+        "area": 2400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 904.7786842338605,
+        "area": 452.3893421169295,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "e1d0b44e635c04e5"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 631.6546816697205,
+        "area": 631.6546816697182,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "a3a430631f3c8622"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 502.65482457436633,
+        "area": 351.8583772020568,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "087b22708b484048"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "33",
+              "y": "20",
+              "z": "tall"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7920.0,
+        "area": 2592.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 904.7786842338605,
+        "area": 452.3893421169295,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "e1d0b44e635c04e5"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 631.6546816697205,
+        "area": 631.6546816697182,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "a3a430631f3c8622"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 502.65482457436633,
+        "area": 351.8583772020568,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "087b22708b484048"
+      }
+    ]
+  },
+  "d006": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 11082.01391595136,
+        "area": 3272.1335325669984,
+        "parts": [
+          27,
+          61
+        ],
+        "names": "c703b7abe5dabba8"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6283.185307179587,
+        "area": 1884.9555921538754,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Cylinder": {
+              "radius": "10 mm",
+              "height": "22 mm"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 11082.01391595136,
+        "area": 3272.1335325669984,
+        "parts": [
+          27,
+          61
+        ],
+        "names": "c703b7abe5dabba8"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6911.503837897546,
+        "area": 2010.6192982974662,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      }
+    ]
+  },
+  "d007": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 3980.0000000000005,
+        "area": 1584.284271247462,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "414b425bb2137105"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8000.000000000001,
+        "area": 2400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 64.0,
+        "area": 96.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "703764166fe44bc7"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 64.00000000000003,
+        "area": 96.00000000000001,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "c5eee22294d911e5"
+      },
+      {
+        "id": [
+          7,
+          1
+        ],
+        "kind": "solid",
+        "volume": 64.00000000000003,
+        "area": 96.00000000000001,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b533bf50e84e1257"
+      },
+      {
+        "id": [
+          7,
+          2
+        ],
+        "kind": "solid",
+        "volume": 64.0,
+        "area": 96.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "96d097a71f7bfbcd"
+      },
+      {
+        "id": [
+          7,
+          3
+        ],
+        "kind": "solid",
+        "volume": 63.99999999999995,
+        "area": 95.99999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "f9d054b5ae526af3"
+      },
+      {
+        "id": [
+          7,
+          4
+        ],
+        "kind": "solid",
+        "volume": 64.00000000000007,
+        "area": 96.00000000000004,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "eab11ea66b70f105"
+      },
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "solid",
+        "volume": 600.0,
+        "area": 440.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "5650e60b74a33854"
+      },
+      {
+        "id": [
+          11,
+          0
+        ],
+        "kind": "solid",
+        "volume": 399.99999999999994,
+        "area": 360.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "017f311bde083fd4"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "20",
+              "y": "22",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4780.0,
+        "area": 2144.2842712474617,
+        "parts": [
+          9,
+          21
+        ],
+        "names": "a2375eafa54851c6"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8000.000000000001,
+        "area": 2400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 64.0,
+        "area": 96.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "703764166fe44bc7"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 64.00000000000003,
+        "area": 96.00000000000001,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "c5eee22294d911e5"
+      },
+      {
+        "id": [
+          7,
+          1
+        ],
+        "kind": "solid",
+        "volume": 64.00000000000003,
+        "area": 96.00000000000001,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b533bf50e84e1257"
+      },
+      {
+        "id": [
+          7,
+          2
+        ],
+        "kind": "solid",
+        "volume": 64.0,
+        "area": 96.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "96d097a71f7bfbcd"
+      },
+      {
+        "id": [
+          7,
+          3
+        ],
+        "kind": "solid",
+        "volume": 63.99999999999995,
+        "area": 95.99999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "f9d054b5ae526af3"
+      },
+      {
+        "id": [
+          7,
+          4
+        ],
+        "kind": "solid",
+        "volume": 64.00000000000007,
+        "area": 96.00000000000004,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "eab11ea66b70f105"
+      },
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "solid",
+        "volume": 600.0,
+        "area": 440.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "5650e60b74a33854"
+      },
+      {
+        "id": [
+          11,
+          0
+        ],
+        "kind": "solid",
+        "volume": 399.99999999999994,
+        "area": 360.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "017f311bde083fd4"
+      }
+    ]
+  },
+  "d008": {
+    "before": [
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1959.9999999999998,
+        "area": 1088.9657518178935,
+        "parts": [
+          10,
+          20
+        ],
+        "names": "e1ef30b758bc064d"
+      },
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "solid",
+        "volume": 848.230016469244,
+        "area": 622.0353454107792,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "8ff4f25da5061aa3"
+      },
+      {
+        "id": [
+          12,
+          0
+        ],
+        "kind": "solid",
+        "volume": 574.3832064525633,
+        "area": 599.5159476812801,
+        "parts": [
+          4,
+          8
+        ],
+        "names": "86bd3c3e8ef98bcd"
+      },
+      {
+        "id": [
+          13,
+          0
+        ],
+        "kind": "solid",
+        "volume": 3497.3451754256357,
+        "area": 2277.5220833456483,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "06c1031f5ea05dd3"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "ConstructionPlane": {
+          "base": {
+            "Origin": "XY"
+          },
+          "offset": "13.2"
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2036.0,
+        "area": 1103.9635022926893,
+        "parts": [
+          10,
+          20
+        ],
+        "names": "e1ef30b758bc064d"
+      },
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "solid",
+        "volume": 848.230016469244,
+        "area": 622.0353454107792,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "8ff4f25da5061aa3"
+      },
+      {
+        "id": [
+          12,
+          0
+        ],
+        "kind": "solid",
+        "volume": 574.3832064525633,
+        "area": 599.5159476812801,
+        "parts": [
+          4,
+          8
+        ],
+        "names": "86bd3c3e8ef98bcd"
+      },
+      {
+        "id": [
+          13,
+          0
+        ],
+        "kind": "solid",
+        "volume": 3497.3451754256357,
+        "area": 2277.5220833456483,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "06c1031f5ea05dd3"
+      }
+    ]
+  },
+  "d009": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7696.510905824572,
+        "area": 8234.541632742268,
+        "parts": [
+          15,
+          39
+        ],
+        "names": "8c0fcac542754681"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Extrude": {
+          "sketch": 1,
+          "profiles": [],
+          "extent": {
+            "Distance": "2.2"
+          },
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8513.72783827706,
+        "area": 8333.984817102688,
+        "parts": [
+          15,
+          39
+        ],
+        "names": "8c0fcac542754681"
+      }
+    ]
+  },
+  "d010": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4021.2385965949316,
+        "area": 1407.433508808227,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "7b1aa5ebb9d96295"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2743.9999999999995,
+        "area": 1176.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1920.0,
+        "area": 944.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 904.7786842338605,
+        "area": 452.3893421169295,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "5c2c8c6c05e566ff"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Cylinder": {
+              "radius": "8",
+              "height": "22"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4423.362456254426,
+        "area": 1507.9644737231001,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "7b1aa5ebb9d96295"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2743.9999999999995,
+        "area": 1176.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1920.0,
+        "area": 944.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 904.7786842338605,
+        "area": 452.3893421169295,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "5c2c8c6c05e566ff"
+      }
+    ]
+  },
+  "d011": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9000.0,
+        "area": 3100.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8042.477193189861,
+        "area": 2412.7431579569607,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9000.0,
+        "area": 3100.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "511aa0a3bff136b9"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "20",
+              "z": "tall"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9900.0,
+        "area": 3230.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8042.477193189861,
+        "area": 2412.7431579569607,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9900.0,
+        "area": 3230.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "511aa0a3bff136b9"
+      }
+    ]
+  },
+  "d012": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9050.265482457433,
+        "area": 3050.265482457437,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "96cba290fb659657"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7841.415263360061,
+        "area": 6534.51271946677,
+        "parts": [
+          4,
+          6
+        ],
+        "names": "456bdebd69c45c7d"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9050.265482457433,
+        "area": 3050.265482457437,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "8b80727f9f5c96a9"
+      },
+      {
+        "id": [
+          6,
+          1
+        ],
+        "kind": "solid",
+        "volume": 9050.265482457433,
+        "area": 3050.265482457437,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "62a202e5c97e34a5"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7841.415263360061,
+        "area": 6534.51271946677,
+        "parts": [
+          4,
+          6
+        ],
+        "names": "392cb1efbb9529a9"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "33",
+              "y": "30",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9950.265482457431,
+        "area": 3290.2654824574356,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "96cba290fb659657"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7841.415263360061,
+        "area": 6534.51271946677,
+        "parts": [
+          4,
+          6
+        ],
+        "names": "456bdebd69c45c7d"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9950.265482457431,
+        "area": 3290.2654824574356,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "8b80727f9f5c96a9"
+      },
+      {
+        "id": [
+          6,
+          1
+        ],
+        "kind": "solid",
+        "volume": 9950.265482457431,
+        "area": 3290.2654824574356,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "62a202e5c97e34a5"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7841.415263360061,
+        "area": 6534.51271946677,
+        "parts": [
+          4,
+          6
+        ],
+        "names": "392cb1efbb9529a9"
+      }
+    ]
+  },
+  "d013": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 599.9999999999997,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "56feeac905d846bf"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 628.3185307179575,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "db9d80f7cd4bca7a"
+      },
+      {
+        "id": [
+          14,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 412.55945935056366,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "a7b23d33cadad644"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 4,
+      "kind": {
+        "SurfacePrimitive": {
+          "kind": {
+            "Cylinder": {
+              "radius": "5.5",
+              "height": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "100",
+            "0",
+            "0"
+          ]
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 599.9999999999997,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "56feeac905d846bf"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 704.9733914655476,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "db9d80f7cd4bca7a"
+      },
+      {
+        "id": [
+          14,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 412.55945935056366,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "a7b23d33cadad644"
+      }
+    ]
+  },
+  "d014": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 39503.00888156927,
+        "area": 11557.592894744632,
+        "parts": [
+          29,
+          75
+        ],
+        "names": "c59ea87bee719563"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "110",
+              "y": "40",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "-50",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 43503.00888156924,
+        "area": 12557.592894744626,
+        "parts": [
+          29,
+          75
+        ],
+        "names": "c59ea87bee719563"
+      }
+    ]
+  },
+  "d015": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4391.785762019975,
+        "area": 2465.1481082297832,
+        "parts": [
+          284,
+          600
+        ],
+        "names": "c6559dc00bc77628"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Cylinder": {
+              "radius": "8 mm",
+              "height": "6.6 mm"
+            }
+          },
+          "plane": {
+            "Origin": "XZ"
+          },
+          "origin": [
+            "1 mm",
+            "3 mm",
+            "-5 mm"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4487.4295006294615,
+        "area": 2505.3143793029735,
+        "parts": [
+          277,
+          582
+        ],
+        "names": "e5881635a57dee18"
+      }
+    ]
+  },
+  "d016": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 199.99999999999997,
+        "area": 280.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "91d89558356f5c9c"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 199.99999999999997,
+        "area": 280.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "fe7f29a698a7882a"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1698.4365698124793,
+        "area": 801.061930029452,
+        "parts": [
+          26,
+          48
+        ],
+        "names": "869357b3fcb238bb"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 512.0,
+        "area": 384.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "184392d5c462806f"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1728.0,
+        "area": 864.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "703764166fe44bc7"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 220.00000000000003,
+        "area": 304.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "91d89558356f5c9c"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 220.00000000000003,
+        "area": 304.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "fe7f29a698a7882a"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1698.4365698124793,
+        "area": 801.061930029452,
+        "parts": [
+          26,
+          48
+        ],
+        "names": "869357b3fcb238bb"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 512.0,
+        "area": 384.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "184392d5c462806f"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1728.0,
+        "area": 864.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "703764166fe44bc7"
+      }
+    ]
+  },
+  "d017": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 499.9999999999999,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "742b7e5469d9d14f"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 942.4777960769376,
+        "area": 534.0707511102639,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "fe6472cdf14ed834"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 799.9999999999999,
+        "area": 520.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e30a5874a694aa1b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "SurfaceExtrude": {
+          "sketch": 1,
+          "curves": [],
+          "distance": "11",
+          "symmetric": false
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 550.0000000000002,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "742b7e5469d9d14f"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 942.4777960769376,
+        "area": 534.0707511102639,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "fe6472cdf14ed834"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 799.9999999999999,
+        "area": 520.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e30a5874a694aa1b"
+      }
+    ]
+  },
+  "d018": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "917b57d98a75561b"
+      },
+      {
+        "id": [
+          2,
+          10000000
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2a15e092598bfcd3"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "917b57d98a75561b"
+      },
+      {
+        "id": [
+          2,
+          10000000
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2a15e092598bfcd3"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ]
+  },
+  "d019": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 5999.999999999998,
+        "area": 3000.0,
+        "parts": [
+          10,
+          24
+        ],
+        "names": "919d9c382f9df1ac"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 3,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "30"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "5",
+            "5",
+            "-5"
+          ],
+          "op": "Cut",
+          "targets": [
+            [
+              1,
+              0
+            ]
+          ]
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 5800.000000000002,
+        "area": 3020.0,
+        "parts": [
+          10,
+          24
+        ],
+        "names": "919d9c382f9df1ac"
+      }
+    ]
+  },
+  "d020": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8000.000000000001,
+        "area": 2400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8799.999999999998,
+        "area": 2560.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      }
+    ]
+  },
+  "d021": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 3051.3274122871608,
+        "area": 3436.460153515908,
+        "parts": [
+          10,
+          24
+        ],
+        "names": "0837ed4052281db8"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 3051.3274122871608,
+        "area": 3436.460153515908,
+        "parts": [
+          10,
+          24
+        ],
+        "names": "c64ef5546737771a"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "ContourFlange": {
+          "sketch": 1,
+          "curves": [],
+          "thickness": "2",
+          "bend_radius": "3.3",
+          "width": "20",
+          "flip": false,
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 3046.176968208727,
+        "area": 3430.794665029596,
+        "parts": [
+          10,
+          24
+        ],
+        "names": "0837ed4052281db8"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 3051.3274122871608,
+        "area": 3436.460153515908,
+        "parts": [
+          10,
+          24
+        ],
+        "names": "c64ef5546737771a"
+      }
+    ]
+  },
+  "d022": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7310.716724259794,
+        "area": 14597.159114637216,
+        "parts": [
+          30,
+          106
+        ],
+        "names": "0ea1bc29234ad175"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "40",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7886.716724259773,
+        "area": 15749.159114637221,
+        "parts": [
+          30,
+          106
+        ],
+        "names": "0ea1bc29234ad175"
+      }
+    ]
+  },
+  "d023": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 27000.0,
+        "area": 5400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 125.00000000000001,
+        "area": 150.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "5.5",
+              "y": "5",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "100",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 27000.0,
+        "area": 5400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 137.49999999999997,
+        "area": 160.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      }
+    ]
+  },
+  "d024": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1200.0,
+        "area": 680.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1200.0,
+        "area": 680.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1200.0,
+        "area": 680.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1200.0,
+        "area": 680.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ]
+  },
+  "d025": {
+    "before": [
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 60.0,
+        "area": 112.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b554d16779c187c6"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 60.0,
+        "area": 112.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2c4c2554a92380c8"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 6,
+      "kind": {
+        "Extrude": {
+          "sketch": 5,
+          "profiles": [],
+          "extent": {
+            "Distance": "11"
+          },
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 66.0,
+        "area": 122.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b554d16779c187c6"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 66.0,
+        "area": 122.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2c4c2554a92380c8"
+      }
+    ]
+  },
+  "d026": {
+    "before": [
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 90.0,
+        "area": 126.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b125e1f261e5e104"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 90.0,
+        "area": 126.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b554d16779c187c6"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 5,
+      "kind": {
+        "Extrude": {
+          "sketch": 3,
+          "profiles": [],
+          "extent": {
+            "Distance": "5.5"
+          },
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 99.0,
+        "area": 135.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b125e1f261e5e104"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 90.0,
+        "area": 126.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b554d16779c187c6"
+      }
+    ]
+  },
+  "d027": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 15569.90953064877,
+        "area": 16510.113967694873,
+        "parts": [
+          771,
+          2309
+        ],
+        "names": "a22477ccaedd2d1a"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Cylinder": {
+              "radius": "50",
+              "height": "3.3"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 17126.9004837134,
+        "area": 17123.131395754524,
+        "parts": [
+          771,
+          2309
+        ],
+        "names": "a22477ccaedd2d1a"
+      }
+    ]
+  },
+  "d028": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 15717.256661176933,
+        "area": 4931.946891450772,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "086d3a4c34ac4262"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 565.4866776461627,
+        "area": 433.5397861953907,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "c1443bcab4ee4a53"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "44",
+              "y": "40",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 17317.2566611769,
+        "area": 5331.946891450767,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "086d3a4c34ac4262"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 565.4866776461627,
+        "area": 433.5397861953907,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "c1443bcab4ee4a53"
+      }
+    ]
+  },
+  "d029": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4000.000000000001,
+        "area": 1600.0,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "1285d86f907fed8c"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "-5",
+            "-8",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4400.0,
+        "area": 1720.0,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "1285d86f907fed8c"
+      }
+    ]
+  },
+  "d030": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1599.9999999999998,
+        "area": 1200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "44",
+              "y": "4",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1760.0000000000002,
+        "area": 1312.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      }
+    ]
+  },
+  "d031": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4188.790204786392,
+        "area": 1256.6370614359164,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "0fbbbcde33e3c748"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Sphere": {
+              "radius": "11"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 5575.2797625706835,
+        "area": 1520.530844337458,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "0fbbbcde33e3c748"
+      }
+    ]
+  },
+  "d032": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 467.9999999999999,
+        "area": 432.0,
+        "parts": [
+          11,
+          24
+        ],
+        "names": "aec0df56c89aaeb7"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 518.0000000000001,
+        "area": 462.0,
+        "parts": [
+          11,
+          24
+        ],
+        "names": "aec0df56c89aaeb7"
+      }
+    ]
+  },
+  "d033": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 5962.41396290197,
+        "area": 3277.4552595032487,
+        "parts": [
+          32,
+          84
+        ],
+        "names": "15415d5d46c2e65b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "20",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6562.41396290197,
+        "area": 3577.4552595032533,
+        "parts": [
+          32,
+          84
+        ],
+        "names": "15415d5d46c2e65b"
+      }
+    ]
+  },
+  "d034": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 508.74861096971983,
+        "area": 1025.0978467640275,
+        "parts": [
+          38,
+          76
+        ],
+        "names": "a48a23c87cb7b35d"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Coil": {
+          "sketch": 1,
+          "profiles": [],
+          "axis": {
+            "Origin": "Z"
+          },
+          "pitch": "5.5",
+          "turns": "2",
+          "left_handed": false,
+          "taper": "30 deg",
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 520.1450500283819,
+        "area": 1048.136387572695,
+        "parts": [
+          38,
+          76
+        ],
+        "names": "a48a23c87cb7b35d"
+      }
+    ]
+  },
+  "d035": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 11737.959374684633,
+        "area": 12407.755593094098,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "e826e3bb6fa8e14f"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Extrude": {
+          "sketch": 1,
+          "profiles": [],
+          "extent": {
+            "Distance": "55"
+          },
+          "op": "NewBody",
+          "targets": [],
+          "wall": {
+            "thickness": "2",
+            "side": "Inside"
+          }
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 12911.755312152913,
+        "area": 13601.5793149047,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "e826e3bb6fa8e14f"
+      }
+    ]
+  },
+  "d036": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1000.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1000.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 456.201321072829,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "b3dab5e0be257aa5"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "20",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2199.9999999999995,
+        "area": 1060.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1000.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 433.3912550191916,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "b3dab5e0be257aa5"
+      }
+    ]
+  },
+  "d037": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8000.000000000001,
+        "area": 2400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8000.000000000001,
+        "area": 2400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          9,
+          0
+        ],
+        "kind": "solid",
+        "volume": 600.0,
+        "area": 440.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "495e3c22f52331a7"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8799.999999999998,
+        "area": 2560.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8000.000000000001,
+        "area": 2400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          9,
+          0
+        ],
+        "kind": "solid",
+        "volume": 600.0,
+        "area": 440.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "495e3c22f52331a7"
+      }
+    ]
+  },
+  "d038": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 299.99999999999955,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "e381782fbf9885d1"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 628.3185307179584,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "db9d80f7cd4bca7a"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 376.99111843077344,
+        "parts": [
+          1,
+          5
+        ],
+        "names": "b834fdd0ea1c45cc"
+      },
+      {
+        "id": [
+          8,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 50.00000000000001,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "d47ba767b183035a"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 299.99999999999955,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "e381782fbf9885d1"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 628.3185307179584,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "db9d80f7cd4bca7a"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 376.99111843077344,
+        "parts": [
+          1,
+          5
+        ],
+        "names": "b834fdd0ea1c45cc"
+      },
+      {
+        "id": [
+          8,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 54.99999999999996,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "d47ba767b183035a"
+      }
+    ]
+  },
+  "d039": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 12528.000000000015,
+        "area": 12928.0,
+        "parts": [
+          30,
+          68
+        ],
+        "names": "ad85247079753b4d"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "40",
+              "z": "60"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 25328.000000000007,
+        "area": 17248.0,
+        "parts": [
+          32,
+          74
+        ],
+        "names": "9de502b2811f3f5a"
+      }
+    ]
+  },
+  "d040": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "mesh",
+        "volume": 14762.350397102704,
+        "area": 12118.604976057548,
+        "parts": [
+          34340,
+          17064
+        ],
+        "names": "cbf29ce484222325"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "33",
+              "y": "30",
+              "z": "30"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "mesh",
+        "volume": 16267.471077455915,
+        "area": 13349.313958510787,
+        "parts": [
+          37444,
+          18598
+        ],
+        "names": "cbf29ce484222325"
+      }
+    ]
+  },
+  "d041": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 15000.000000000002,
+        "area": 3847.2135954999576,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "300d7e791657c702"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 2012.46117974981,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "a84c79966b4c0b8e"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 16720.0,
+        "area": 4123.934955049954,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "300d7e791657c702"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 2012.46117974981,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "a84c79966b4c0b8e"
+      }
+    ]
+  },
+  "d042": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 50783.72648665369,
+        "area": 7699.232541435766,
+        "parts": [
+          7,
+          19
+        ],
+        "names": "3803ceaa639321cd"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Cylinder": {
+              "radius": "20",
+              "height": "44"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 55810.27473239827,
+        "area": 8201.88736601059,
+        "parts": [
+          7,
+          19
+        ],
+        "names": "3803ceaa639321cd"
+      }
+    ]
+  },
+  "d043": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7800.0,
+        "area": 5020.0,
+        "parts": [
+          18,
+          40
+        ],
+        "names": "6009ed6b93d7f427"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "44",
+              "y": "30",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8400.0,
+        "area": 5300.0,
+        "parts": [
+          18,
+          40
+        ],
+        "names": "6009ed6b93d7f427"
+      }
+    ]
+  },
+  "d044": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7096.991118430778,
+        "area": 7690.12385965949,
+        "parts": [
+          10,
+          28
+        ],
+        "names": "1f8ce802cd564642"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "40",
+              "y": "33",
+              "z": "2"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7432.991118430786,
+        "area": 8038.123859659492,
+        "parts": [
+          12,
+          32
+        ],
+        "names": "85f03c13706a3357"
+      }
+    ]
+  },
+  "d045": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 17570.79632679491,
+        "area": 8228.31853071796,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "6d8b011437b0e044"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "88",
+              "y": "40",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 19170.79632679488,
+        "area": 8948.318530717954,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "6d8b011437b0e044"
+      }
+    ]
+  },
+  "d046": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 450.0000000000001,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "4eff9cd58a185504"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 414.1592653589799,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "0a610eafccd702ba"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 392.69908169872446,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "fb1e5766cb43ff23"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "SurfaceExtrude": {
+          "sketch": 1,
+          "curves": [],
+          "distance": "11",
+          "symmetric": false
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 480.0,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "4eff9cd58a185504"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 414.1592653589799,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "0a610eafccd702ba"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 392.69908169872446,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "fb1e5766cb43ff23"
+      }
+    ]
+  },
+  "d047": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 21375.999999999993,
+        "area": 11488.0,
+        "parts": [
+          11,
+          24
+        ],
+        "names": "8334834a8dacac4c"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 21376.0,
+        "area": 11488.0,
+        "parts": [
+          11,
+          24
+        ],
+        "names": "7e7c7d57b4e6d218"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6377.433086787278,
+        "area": 5064.247357586745,
+        "parts": [
+          10,
+          20
+        ],
+        "names": "5f92978ca1d90556"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 10899.999999999998,
+        "area": 4440.0,
+        "parts": [
+          14,
+          36
+        ],
+        "names": "dabccf4e1fd6d8fb"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "40",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 26176.0,
+        "area": 12208.0,
+        "parts": [
+          11,
+          24
+        ],
+        "names": "8334834a8dacac4c"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 21376.0,
+        "area": 11488.0,
+        "parts": [
+          11,
+          24
+        ],
+        "names": "7e7c7d57b4e6d218"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6377.433086787278,
+        "area": 5064.247357586745,
+        "parts": [
+          10,
+          20
+        ],
+        "names": "5f92978ca1d90556"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 10899.999999999998,
+        "area": 4440.0,
+        "parts": [
+          14,
+          36
+        ],
+        "names": "dabccf4e1fd6d8fb"
+      }
+    ]
+  },
+  "d048": {
+    "before": [
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 526.8611048280467,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "fe0e09b5552d5875"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 111.80339887498943,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "caff93c2f7facd52"
+      },
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 314.1592652539238,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "ed12475e100d9f78"
+      },
+      {
+        "id": [
+          15,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 628.3185307179499,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "1e7050c7158d717f"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "ConstructionPlane": {
+          "base": {
+            "Origin": "XY"
+          },
+          "offset": "11"
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 569.4001269544781,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "fe0e09b5552d5875"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 120.83045973594574,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "caff93c2f7facd52"
+      },
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 314.1592652539238,
+        "parts": [
+          1,
+          4
+        ],
+        "names": "ed12475e100d9f78"
+      },
+      {
+        "id": [
+          15,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 628.31853071795,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "1e7050c7158d717f"
+      }
+    ]
+  },
+  "d049": {
+    "before": [
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1302.8306041040244,
+        "area": 1062.7600366113197,
+        "about": true,
+        "parts": [
+          182,
+          432
+        ],
+        "names": "acc50aeeaf5f03a1"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 10,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Cylinder": {
+              "radius": "5.5",
+              "height": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "300",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          10,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1604.0029580070488,
+        "area": 1194.9068952346884,
+        "about": true,
+        "parts": [
+          182,
+          432
+        ],
+        "names": "acc50aeeaf5f03a1"
+      }
+    ]
+  },
+  "d050": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 24000.0,
+        "area": 5200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 1920.0000000000018,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "89dadc6465a6e75d"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "44",
+              "y": "30",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 26400.0,
+        "area": 5600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 2040.000000000003,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "89dadc6465a6e75d"
+      }
+    ]
+  },
+  "d051": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9869.604401089367,
+        "area": 3947.8417604357437,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "e6ca2d2317d09e40"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1388.707993412303,
+        "area": 1033.646003293849,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "7bb1eda9ebb8afb6"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Torus": {
+              "major": "22 mm",
+              "minor": "5 mm"
+            }
+          },
+          "plane": {
+            "Origin": "XZ"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 10856.564841198255,
+        "area": 4342.625936479321,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "e6ca2d2317d09e40"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1388.707993412303,
+        "area": 1033.646003293849,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "7bb1eda9ebb8afb6"
+      }
+    ]
+  },
+  "d052": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4799.999999999997,
+        "area": 5199.999999999999,
+        "parts": [
+          10,
+          24
+        ],
+        "names": "ae1a99bfe6e74345"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "44",
+              "y": "60",
+              "z": "2"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 5279.999999999989,
+        "area": 5696.000000000004,
+        "parts": [
+          10,
+          24
+        ],
+        "names": "ae1a99bfe6e74345"
+      }
+    ]
+  },
+  "d053": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 12378.0,
+        "area": 6299.94733192202,
+        "parts": [
+          20,
+          48
+        ],
+        "names": "33bf16bdd889e1b4"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7999.999999999998,
+        "area": 2800.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 12000.0,
+        "area": 4000.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "40",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 13578.0,
+        "area": 6839.94733192202,
+        "parts": [
+          20,
+          48
+        ],
+        "names": "33bf16bdd889e1b4"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7999.999999999998,
+        "area": 2800.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 12000.0,
+        "area": 4000.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ]
+  },
+  "d054": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 39519.999999999985,
+        "area": 11016.0,
+        "parts": [
+          16,
+          36
+        ],
+        "names": "4b1dbc6ac01651c7"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "110",
+              "y": "40",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "-50",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 43519.999999999985,
+        "area": 12016.0,
+        "parts": [
+          16,
+          36
+        ],
+        "names": "4b1dbc6ac01651c7"
+      }
+    ]
+  },
+  "d055": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 5803.650459150644,
+        "area": 2717.809724509616,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "086d3a4c34ac4262"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "10",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6403.650459150641,
+        "area": 2957.809724509621,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "086d3a4c34ac4262"
+      }
+    ]
+  },
+  "d056": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 199.99999999999997,
+        "area": 280.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 199.99999999999997,
+        "area": 280.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 199.99999999999997,
+        "area": 460.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 199.99999999999997,
+        "area": 460.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7cc6cf49c2e262b3"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "2"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 220.00000000000003,
+        "area": 304.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 199.99999999999997,
+        "area": 280.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 199.99999999999997,
+        "area": 460.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 199.99999999999997,
+        "area": 460.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7cc6cf49c2e262b3"
+      }
+    ]
+  },
+  "d057": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "5.5",
+              "y": "20",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2199.9999999999995,
+        "area": 1240.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      }
+    ]
+  },
+  "d058": {
+    "before": [
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2356.1944901923434,
+        "area": 1413.7166941154064,
+        "parts": [
+          4,
+          6
+        ],
+        "names": "6720da85a84d0a65"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 3,
+      "kind": {
+        "Revolve": {
+          "sketch": 2,
+          "profiles": [],
+          "axis": {
+            "Construction": 1
+          },
+          "angle": "324 deg",
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2120.5750411731083,
+        "area": 1372.3450247038672,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "24a78780eb106580"
+      }
+    ]
+  },
+  "d059": {
+    "before": [
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 785.3981600165916,
+        "area": 471.23889668612645,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "74399c56114d054b"
+      },
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "mesh",
+        "volume": 775.5597192203675,
+        "area": 462.26100964186924,
+        "parts": [
+          192,
+          99
+        ],
+        "names": "cbf29ce484222325"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 4,
+      "kind": {
+        "Extrude": {
+          "sketch": 3,
+          "profiles": [],
+          "extent": {
+            "Distance": "11"
+          },
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 863.9379760182487,
+        "area": 502.65482315440664,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "74399c56114d054b"
+      },
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "mesh",
+        "volume": 775.5597192203675,
+        "area": 462.26100964186924,
+        "parts": [
+          192,
+          99
+        ],
+        "names": "cbf29ce484222325"
+      }
+    ]
+  },
+  "d060": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "ab949465404b9ee9"
+      },
+      {
+        "id": [
+          2,
+          1
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2ca2ba2a5e0eeea3"
+      },
+      {
+        "id": [
+          2,
+          2
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "c6e751e1a5014245"
+      },
+      {
+        "id": [
+          2,
+          3
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "40a1118f85c497e3"
+      },
+      {
+        "id": [
+          2,
+          4
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "9be4e636e54789c1"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "2.2",
+              "y": "2",
+              "z": "2"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "9",
+            "-1",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.799999999999997,
+        "area": 25.599999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.799999999999999,
+        "area": 25.599999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "ab949465404b9ee9"
+      },
+      {
+        "id": [
+          2,
+          1
+        ],
+        "kind": "solid",
+        "volume": 8.799999999999997,
+        "area": 25.599999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2ca2ba2a5e0eeea3"
+      },
+      {
+        "id": [
+          2,
+          2
+        ],
+        "kind": "solid",
+        "volume": 8.799999999999999,
+        "area": 25.599999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "c6e751e1a5014245"
+      },
+      {
+        "id": [
+          2,
+          3
+        ],
+        "kind": "solid",
+        "volume": 8.799999999999997,
+        "area": 25.599999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "40a1118f85c497e3"
+      },
+      {
+        "id": [
+          2,
+          4
+        ],
+        "kind": "solid",
+        "volume": 8.799999999999999,
+        "area": 25.599999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "9be4e636e54789c1"
+      }
+    ]
+  },
+  "d061": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 17391.316423366974,
+        "area": 5590.0663555421825,
+        "parts": [
+          9,
+          22
+        ],
+        "names": "918aaa9ff7dd3dae"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 17391.316423366974,
+        "area": 5590.0663555421825,
+        "parts": [
+          9,
+          22
+        ],
+        "names": "fc78af0f62d39856"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "30",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 19191.316423366967,
+        "area": 6070.066355542182,
+        "parts": [
+          9,
+          22
+        ],
+        "names": "918aaa9ff7dd3dae"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 19191.31642336697,
+        "area": 6070.066355542182,
+        "parts": [
+          9,
+          22
+        ],
+        "names": "fc78af0f62d39856"
+      }
+    ]
+  },
+  "d062": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1200.0,
+        "area": 880.0,
+        "parts": [
+          12,
+          24
+        ],
+        "names": "5057cf4f7b5b8d5b"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8100.0,
+        "area": 3940.0,
+        "parts": [
+          22,
+          48
+        ],
+        "names": "d3490b2c2de38f9e"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "10",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1200.0,
+        "area": 880.0,
+        "parts": [
+          12,
+          24
+        ],
+        "names": "5057cf4f7b5b8d5b"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8399.999999999998,
+        "area": 4120.0,
+        "parts": [
+          23,
+          51
+        ],
+        "names": "e2c148466d3240d2"
+      }
+    ]
+  },
+  "d063": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 268.0825731063294,
+        "area": 201.06192982974744,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "803bb2c237789702"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 710.6115168784323,
+        "area": 710.6115168784357,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "37bc3fa5de500add"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "50",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2199.9999999999995,
+        "area": 1300.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 268.0825731063294,
+        "area": 201.06192982974744,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "803bb2c237789702"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 710.6115168784323,
+        "area": 710.6115168784357,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "37bc3fa5de500add"
+      }
+    ]
+  },
+  "d064": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2000.0000000000002,
+        "area": 1200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 20.0,
+        "area": 64.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7cc6cf49c2e262b3"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 27.0,
+        "area": 54.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "703764166fe44bc7"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Copy": [
+              1,
+              1
+            ]
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2199.9999999999995,
+        "area": 1300.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 20.0,
+        "area": 64.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7cc6cf49c2e262b3"
+      },
+      {
+        "id": [
+          6,
+          0
+        ],
+        "kind": "solid",
+        "volume": 27.0,
+        "area": 54.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "703764166fe44bc7"
+      }
+    ]
+  },
+  "d065": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4000.000000000003,
+        "area": 1600.0000000000002,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "b650da230c769224"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1005.3096491487329,
+        "area": 603.1857894892402,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 320.0,
+        "area": 352.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "-5",
+            "-8",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4399.999999999996,
+        "area": 1719.9999999999993,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "b650da230c769224"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1005.3096491487329,
+        "area": 603.1857894892402,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 320.0,
+        "area": 352.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ]
+  },
+  "d066": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 799.9999999999998,
+        "area": 759.9999999999999,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 799.9999999999997,
+        "area": 759.9999999999999,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 799.9999999999999,
+        "area": 760.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "44",
+              "y": "4",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "-2",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 879.9999999999998,
+        "area": 832.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 799.9999999999997,
+        "area": 759.9999999999999,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 799.9999999999999,
+        "area": 760.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ]
+  },
+  "d067": {
+    "before": [
+      {
+        "id": [
+          17,
+          0
+        ],
+        "kind": "solid",
+        "volume": 788.6044606271694,
+        "area": 788.847426043214,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "be55a014b8d5d5bb"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 3,
+      "kind": {
+        "ConstructionPlaneBy": {
+          "def": {
+            "AtAngle": {
+              "axis": {
+                "Origin": "Z"
+              },
+              "reference": {
+                "Origin": "XZ"
+              },
+              "angle": "49.5 deg"
+            }
+          }
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          17,
+          0
+        ],
+        "kind": "solid",
+        "volume": 787.9967095349973,
+        "area": 788.5531611292404,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "be55a014b8d5d5bb"
+      }
+    ]
+  },
+  "d068": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 25696.4600329384,
+        "area": 14976.4600329385,
+        "parts": [
+          96,
+          237
+        ],
+        "names": "702a3b6e9511e45c"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "110",
+              "y": "60",
+              "z": "4"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 28473.45115136911,
+        "area": 16633.451151369285,
+        "parts": [
+          116,
+          287
+        ],
+        "names": "f1e9cfe5b98c2bc6"
+      }
+    ]
+  },
+  "d069": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 5999.999999999999,
+        "area": 2199.9999999999995,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 64.0,
+        "area": 96.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "20",
+              "z": "30"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "50",
+            "60",
+            "70"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6599.999999999999,
+        "area": 2299.9999999999995,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 64.0,
+        "area": 96.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ]
+  },
+  "d070": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 320.0000000000003,
+        "parts": [
+          3,
+          10
+        ],
+        "names": "f91527dbd6a98dc7"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 320.0000000000003,
+        "parts": [
+          3,
+          10
+        ],
+        "names": "27ed720bb9095524"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "SurfaceExtrude": {
+          "sketch": 1,
+          "curves": [],
+          "distance": "8.8",
+          "symmetric": false
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 352.0000000000001,
+        "parts": [
+          3,
+          10
+        ],
+        "names": "f91527dbd6a98dc7"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 352.0000000000001,
+        "parts": [
+          3,
+          10
+        ],
+        "names": "27ed720bb9095524"
+      }
+    ]
+  },
+  "d071": {
+    "before": [
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b91c844d0828e645"
+      },
+      {
+        "id": [
+          4,
+          1
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "9230d804b9018c0b"
+      },
+      {
+        "id": [
+          4,
+          2
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "858600f4e3498369"
+      },
+      {
+        "id": [
+          4,
+          3
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "73bcb4eb63dcd5eb"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 3,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "2.2",
+              "y": "2",
+              "z": "2"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "39",
+            "-1",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.800000000000011,
+        "area": 25.600000000000023,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.800000000000011,
+        "area": 25.600000000000023,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "b91c844d0828e645"
+      },
+      {
+        "id": [
+          4,
+          1
+        ],
+        "kind": "solid",
+        "volume": 8.800000000000011,
+        "area": 25.600000000000023,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "9230d804b9018c0b"
+      },
+      {
+        "id": [
+          4,
+          2
+        ],
+        "kind": "solid",
+        "volume": 8.800000000000013,
+        "area": 25.600000000000023,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "858600f4e3498369"
+      },
+      {
+        "id": [
+          4,
+          3
+        ],
+        "kind": "solid",
+        "volume": 8.800000000000011,
+        "area": 25.600000000000023,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "73bcb4eb63dcd5eb"
+      }
+    ]
+  },
+  "d072": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7900.000000000001,
+        "area": 2357.7032961426903,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "aa07a4489928c161"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7900.000000000001,
+        "area": 2357.7032961426903,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "cf46ae3fa92af187"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7844.1154273188,
+        "area": 2340.488494277747,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "7d4fe1c33c502cc5"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7969.955742875551,
+        "area": 2374.97117274835,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "eed66923ecb81ffb"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8690.0,
+        "area": 2514.4736257569593,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "aa07a4489928c161"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7900.000000000001,
+        "area": 2357.7032961426903,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "cf46ae3fa92af187"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7844.1154273188,
+        "area": 2340.488494277747,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "7d4fe1c33c502cc5"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7969.955742875551,
+        "area": 2374.97117274835,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "eed66923ecb81ffb"
+      }
+    ]
+  },
+  "d073": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 24000.0,
+        "area": 13280.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2160.0,
+        "area": 3600.0,
+        "parts": [
+          270,
+          540
+        ],
+        "names": "608174f07da1c4ca"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "110",
+              "y": "60",
+              "z": "4"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 26400.0,
+        "area": 14560.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2640.0,
+        "area": 4400.0,
+        "parts": [
+          330,
+          660
+        ],
+        "names": "ff53044aa40e2750"
+      }
+    ]
+  },
+  "d074": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "ab949465404b9ee9"
+      },
+      {
+        "id": [
+          2,
+          1
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2ca2ba2a5e0eeea3"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "2.2",
+              "y": "2",
+              "z": "2"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "9",
+            "-1",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.799999999999997,
+        "area": 25.599999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.799999999999999,
+        "area": 25.599999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "ab949465404b9ee9"
+      },
+      {
+        "id": [
+          2,
+          1
+        ],
+        "kind": "solid",
+        "volume": 8.799999999999997,
+        "area": 25.599999999999994,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "2ca2ba2a5e0eeea3"
+      }
+    ]
+  },
+  "d075": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 531.9999999999998,
+        "area": 432.0,
+        "parts": [
+          11,
+          24
+        ],
+        "names": "3c177dcb6e42ea27"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 581.9999999999999,
+        "area": 462.0,
+        "parts": [
+          11,
+          24
+        ],
+        "names": "3c177dcb6e42ea27"
+      }
+    ]
+  },
+  "d076": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7214.601836602557,
+        "area": 2714.1592653589796,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "cb14c9a3e3392005"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 785.3981633974483,
+        "area": 471.23889803846885,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 785.3981633974495,
+        "area": 471.23889803846885,
+        "parts": [
+          3,
+          5
+        ],
+        "names": "39054f3ebc0f2721"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8014.601836602543,
+        "area": 2874.159265358978,
+        "parts": [
+          8,
+          17
+        ],
+        "names": "cb14c9a3e3392005"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 785.3981633974483,
+        "area": 471.23889803846885,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 785.3981633974495,
+        "area": 471.23889803846885,
+        "parts": [
+          3,
+          5
+        ],
+        "names": "39054f3ebc0f2721"
+      }
+    ]
+  },
+  "d077": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 1130.973355292328,
+        "parts": [
+          1,
+          5
+        ],
+        "names": "ff4130e15411b370"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 127.75711962219172,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "051f5687aebeed5d"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "SurfacePrimitive": {
+          "kind": {
+            "Sphere": {
+              "radius": "11"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ]
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 1313.185729200532,
+        "parts": [
+          1,
+          5
+        ],
+        "names": "ff4130e15411b370"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 214.4115256250631,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "051f5687aebeed5d"
+      }
+    ]
+  },
+  "d078": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 98799.99999999997,
+        "area": 24960.0,
+        "parts": [
+          66,
+          156
+        ],
+        "names": "6882ab363c21c1fa"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "110",
+              "y": "100",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 108799.99999999999,
+        "area": 27160.0,
+        "parts": [
+          66,
+          156
+        ],
+        "names": "6882ab363c21c1fa"
+      }
+    ]
+  },
+  "d079": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 18000.0,
+        "area": 8400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 320.0,
+        "area": 352.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "60",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 19800.0,
+        "area": 9180.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 320.0,
+        "area": 352.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      }
+    ]
+  },
+  "d080": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7918.451302090758,
+        "area": 2342.3119776023077,
+        "parts": [
+          8,
+          18
+        ],
+        "names": "5d34c24044c36931"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8710.296432299829,
+        "area": 2497.358662341629,
+        "parts": [
+          8,
+          18
+        ],
+        "names": "5d34c24044c36931"
+      }
+    ]
+  },
+  "d081": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4000.000000000001,
+        "area": 1600.0,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "1285d86f907fed8c"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1005.3096491487329,
+        "area": 603.1857894892402,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 320.0,
+        "area": 352.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "-5",
+            "-8",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4400.0,
+        "area": 1720.0,
+        "parts": [
+          7,
+          15
+        ],
+        "names": "1285d86f907fed8c"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1005.3096491487329,
+        "area": 603.1857894892402,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "db87636e7885d69a"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 320.0,
+        "area": 352.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ]
+  },
+  "d082": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6000.0,
+        "area": 2200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 64.0,
+        "area": 96.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "20",
+              "z": "30"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "50",
+            "60",
+            "70"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 6600.0,
+        "area": 2300.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 64.0,
+        "area": 96.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7a7287de3b7ee1ef"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8.0,
+        "area": 24.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      }
+    ]
+  },
+  "d083": {
+    "before": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 16860.769515458676,
+        "area": 17735.20029607701,
+        "parts": [
+          11,
+          27
+        ],
+        "names": "78b77b5c98208b52"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 2,
+      "kind": {
+        "Extrude": {
+          "sketch": 1,
+          "profiles": [],
+          "extent": {
+            "Distance": "55"
+          },
+          "op": "NewBody",
+          "targets": [],
+          "wall": {
+            "thickness": "2",
+            "side": "Inside"
+          }
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 18546.846467004543,
+        "area": 19441.27724762288,
+        "parts": [
+          11,
+          27
+        ],
+        "names": "78b77b5c98208b52"
+      }
+    ]
+  },
+  "d084": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 11685.840734641031,
+        "area": 4163.362817986666,
+        "parts": [
+          9,
+          22
+        ],
+        "names": "fd50872133c5f834"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "20",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "5",
+            "7",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 12885.840734641026,
+        "area": 4523.362817986675,
+        "parts": [
+          9,
+          22
+        ],
+        "names": "fd50872133c5f834"
+      }
+    ]
+  },
+  "d085": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 239.99999999999955,
+        "area": 375.99999999999955,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 23717.25666117694,
+        "area": 6931.946891450768,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "c81a2761044a4abd"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 452.3893421169305,
+        "area": 358.14156250923605,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "087b22708b484048"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "33",
+              "y": "4",
+              "z": "2"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 264.0,
+        "area": 412.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 23717.25666117694,
+        "area": 6931.946891450768,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "c81a2761044a4abd"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 452.3893421169305,
+        "area": 358.14156250923605,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "087b22708b484048"
+      }
+    ]
+  },
+  "d086": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8000.000000000001,
+        "area": 2400.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 3947.8417604357437,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "ee79b6af21055fb2"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22 mm",
+              "y": "20 mm",
+              "z": "20 mm"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8799.999999999998,
+        "area": 2560.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 3947.8417604357437,
+        "parts": [
+          1,
+          2
+        ],
+        "names": "ee79b6af21055fb2"
+      }
+    ]
+  },
+  "d087": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 240.0,
+        "area": 376.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 23717.25666117694,
+        "area": 6931.946891450768,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "c81a2761044a4abd"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 452.3893421169305,
+        "area": 358.14156250923605,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "087b22708b484048"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "33",
+              "y": "4",
+              "z": "2"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 264.0,
+        "area": 412.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 23717.25666117694,
+        "area": 6931.946891450768,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "c81a2761044a4abd"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 452.3893421169305,
+        "area": 358.14156250923605,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "087b22708b484048"
+      }
+    ]
+  },
+  "d088": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 240.0,
+        "area": 376.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 23717.25666117694,
+        "area": 6931.946891450768,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "c81a2761044a4abd"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 452.3893421169305,
+        "area": 358.14156250923605,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "087b22708b484048"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "33",
+              "y": "4",
+              "z": "2"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 264.0,
+        "area": 412.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 23717.25666117694,
+        "area": 6931.946891450768,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "c81a2761044a4abd"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 452.3893421169305,
+        "area": 358.14156250923605,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "087b22708b484048"
+      }
+    ]
+  },
+  "d089": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9299.999999999996,
+        "area": 4420.0,
+        "parts": [
+          14,
+          36
+        ],
+        "names": "a0343351630d3c96"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "66",
+              "y": "10",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9599.999999999998,
+        "area": 4600.0,
+        "parts": [
+          16,
+          42
+        ],
+        "names": "49d0cafa13108ee3"
+      }
+    ]
+  },
+  "d090": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 24000.0,
+        "area": 5200.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786398,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "e1d0b44e635c04e5"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786398,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "1c64506bd907c84e"
+      },
+      {
+        "id": [
+          3,
+          1
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786398,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "2dde53d99933dcbf"
+      },
+      {
+        "id": [
+          3,
+          2
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786398,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "e7b5caeae5be5380"
+      },
+      {
+        "id": [
+          3,
+          3
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786397,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "e21bce1044d4cd99"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "44",
+              "y": "30",
+              "z": "20"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 26400.0,
+        "area": 5600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          2,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786398,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "e1d0b44e635c04e5"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786398,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "1c64506bd907c84e"
+      },
+      {
+        "id": [
+          3,
+          1
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786398,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "2dde53d99933dcbf"
+      },
+      {
+        "id": [
+          3,
+          2
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786397,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "e7b5caeae5be5380"
+      },
+      {
+        "id": [
+          3,
+          3
+        ],
+        "kind": "solid",
+        "volume": 4.188790204786397,
+        "area": 12.56637061435921,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "e21bce1044d4cd99"
+      }
+    ]
+  },
+  "d091": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7789.194802403168,
+        "area": 3194.8500611875575,
+        "parts": [
+          13,
+          32
+        ],
+        "names": "f566b356bcbb8c2c"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "42.13",
+              "y": "17.3",
+              "z": "12.7"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 8630.684102403173,
+        "area": 3424.6500611875563,
+        "parts": [
+          13,
+          32
+        ],
+        "names": "f566b356bcbb8c2c"
+      }
+    ]
+  },
+  "d092": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1858.628330588461,
+        "area": 1237.6991118430774,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "086d3a4c34ac4262"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000003,
+        "area": 600.0000000000001,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 282.74333882308105,
+        "area": 245.0442269800035,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "3e9a8e7ba60e8f01"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "22",
+              "y": "20",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "50",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 2058.628330588457,
+        "area": 1337.6991118430765,
+        "parts": [
+          7,
+          17
+        ],
+        "names": "086d3a4c34ac4262"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000002,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7d7825ead985935b"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 282.74333882308105,
+        "area": 245.0442269800035,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "3e9a8e7ba60e8f01"
+      }
+    ]
+  },
+  "d093": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9375.0,
+        "area": 4700.0,
+        "parts": [
+          15,
+          35
+        ],
+        "names": "f959b43711d55c80"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 480.0,
+        "area": 376.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7cc6cf49c2e262b3"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9375.0,
+        "area": 4700.0,
+        "parts": [
+          15,
+          35
+        ],
+        "names": "3aa3b02cdaf68afa"
+      },
+      {
+        "id": [
+          5,
+          1
+        ],
+        "kind": "solid",
+        "volume": 480.0,
+        "area": 376.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "1db61d9ee277d7d5"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9375.0,
+        "area": 4700.0,
+        "parts": [
+          15,
+          35
+        ],
+        "names": "46c5621a3cd82a14"
+      },
+      {
+        "id": [
+          8,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9375.000000000002,
+        "area": 4700.0,
+        "parts": [
+          15,
+          35
+        ],
+        "names": "bec7f2a9f15eb5db"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "44",
+              "y": "30",
+              "z": "5"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "20",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9975.0,
+        "area": 5040.0,
+        "parts": [
+          17,
+          41
+        ],
+        "names": "b07e246334d6a95a"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 480.0,
+        "area": 376.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7cc6cf49c2e262b3"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9975.0,
+        "area": 5040.0,
+        "parts": [
+          17,
+          41
+        ],
+        "names": "593eada9680789ca"
+      },
+      {
+        "id": [
+          5,
+          1
+        ],
+        "kind": "solid",
+        "volume": 480.0,
+        "area": 376.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "1db61d9ee277d7d5"
+      },
+      {
+        "id": [
+          7,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9975.0,
+        "area": 5040.0,
+        "parts": [
+          17,
+          41
+        ],
+        "names": "43144b9c046bc148"
+      },
+      {
+        "id": [
+          8,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9975.000000000002,
+        "area": 5040.0,
+        "parts": [
+          17,
+          41
+        ],
+        "names": "9cea11b5a23d29d1"
+      }
+    ]
+  },
+  "d094": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 379.9999999999996,
+        "parts": [
+          2,
+          9
+        ],
+        "names": "3282d6509e1288f2"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 628.3185307179584,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "db9d80f7cd4bca7a"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 376.99111843077344,
+        "parts": [
+          1,
+          5
+        ],
+        "names": "b834fdd0ea1c45cc"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 379.9999999999996,
+        "parts": [
+          2,
+          9
+        ],
+        "names": "3282d6509e1288f2"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 628.3185307179584,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "db9d80f7cd4bca7a"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 376.99111843077344,
+        "parts": [
+          1,
+          5
+        ],
+        "names": "b834fdd0ea1c45cc"
+      }
+    ]
+  },
+  "d095": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1000.0000000000001,
+        "area": 600.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 299.99999999999955,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "e381782fbf9885d1"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 628.3185307179584,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "db9d80f7cd4bca7a"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 376.99111843077344,
+        "parts": [
+          1,
+          5
+        ],
+        "names": "b834fdd0ea1c45cc"
+      },
+      {
+        "id": [
+          8,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 200.00000000000003,
+        "parts": [
+          4,
+          12
+        ],
+        "names": "5180203b60f5694d"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "11",
+              "y": "10",
+              "z": "10"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 1099.9999999999998,
+        "area": 640.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 299.99999999999955,
+        "parts": [
+          1,
+          6
+        ],
+        "names": "e381782fbf9885d1"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 628.3185307179584,
+        "parts": [
+          1,
+          3
+        ],
+        "names": "db9d80f7cd4bca7a"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 376.99111843077344,
+        "parts": [
+          1,
+          5
+        ],
+        "names": "b834fdd0ea1c45cc"
+      },
+      {
+        "id": [
+          8,
+          0
+        ],
+        "kind": "surface",
+        "volume": 0.0,
+        "area": 209.99999999999994,
+        "parts": [
+          4,
+          12
+        ],
+        "names": "5180203b60f5694d"
+      }
+    ]
+  },
+  "d096": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 14400.0,
+        "area": 4080.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 7,
+      "kind": {
+        "PressPull": {
+          "faces": [
+            {
+              "body": [
+                1,
+                0
+              ],
+              "name": "f1:+z",
+              "hint": null
+            }
+          ],
+          "distance": "2.2"
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 14640.0,
+        "area": 4108.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "e922cf82ddfbdac7"
+      }
+    ]
+  },
+  "d097": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 26875.25723549257,
+        "area": 5248.18307631545,
+        "parts": [
+          15,
+          31
+        ],
+        "names": "6c8da06dba7be365"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7960.999643252258,
+        "area": 2322.888027609762,
+        "parts": [
+          5,
+          7
+        ],
+        "names": "2a4477cb54f9af25"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 769.9999999999999,
+        "area": 514.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7cc6cf49c2e262b3"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 863.9379797371932,
+        "area": 502.65482457436656,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "3e9a8e7ba60e8f01"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Box": {
+              "x": "33 mm",
+              "y": "30 mm",
+              "z": "30 mm"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 29572.68201345333,
+        "area": 5604.541162381474,
+        "parts": [
+          15,
+          31
+        ],
+        "names": "6c8da06dba7be365"
+      },
+      {
+        "id": [
+          3,
+          0
+        ],
+        "kind": "solid",
+        "volume": 7960.999643252258,
+        "area": 2322.888027609762,
+        "parts": [
+          5,
+          7
+        ],
+        "names": "2a4477cb54f9af25"
+      },
+      {
+        "id": [
+          4,
+          0
+        ],
+        "kind": "solid",
+        "volume": 769.9999999999999,
+        "area": 514.0,
+        "parts": [
+          6,
+          12
+        ],
+        "names": "7cc6cf49c2e262b3"
+      },
+      {
+        "id": [
+          5,
+          0
+        ],
+        "kind": "solid",
+        "volume": 863.9379797371932,
+        "area": 502.65482457436656,
+        "parts": [
+          3,
+          3
+        ],
+        "names": "3e9a8e7ba60e8f01"
+      }
+    ]
+  },
+  "d098": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9713.09733552922,
+        "area": 5938.849555921535,
+        "parts": [
+          13,
+          29
+        ],
+        "names": "e22f8aab024ffbea"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 9,
+      "kind": {
+        "Extrude": {
+          "sketch": 3,
+          "profiles": [],
+          "extent": {
+            "Distance": "-4.4"
+          },
+          "op": "Cut",
+          "targets": [
+            [
+              1,
+              0
+            ]
+          ]
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 9244.407069082137,
+        "area": 5890.389378290151,
+        "parts": [
+          13,
+          29
+        ],
+        "names": "e22f8aab024ffbea"
+      }
+    ]
+  },
+  "d099": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4188.790204786395,
+        "area": 1256.637061435918,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "0fbbbcde33e3c748"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Sphere": {
+              "radius": "11"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 5575.279762570683,
+        "area": 1520.5308443374597,
+        "parts": [
+          2,
+          7
+        ],
+        "names": "0fbbbcde33e3c748"
+      }
+    ]
+  },
+  "d100": {
+    "before": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 4188.790204786392,
+        "area": 1256.6370614359162,
+        "parts": [
+          2,
+          8
+        ],
+        "names": "4a6836af3aae0ed6"
+      }
+    ],
+    "edit": {
+      "cmd": "edit_feature",
+      "id": 1,
+      "kind": {
+        "Primitive": {
+          "kind": {
+            "Sphere": {
+              "radius": "11"
+            }
+          },
+          "plane": {
+            "Origin": "XY"
+          },
+          "origin": [
+            "0",
+            "0",
+            "0"
+          ],
+          "op": "NewBody",
+          "targets": []
+        }
+      }
+    },
+    "after": [
+      {
+        "id": [
+          1,
+          0
+        ],
+        "kind": "solid",
+        "volume": 5575.279762570686,
+        "area": 1520.530844337458,
+        "parts": [
+          2,
+          8
+        ],
+        "names": "4a6836af3aae0ed6"
+      }
+    ]
+  }
+}

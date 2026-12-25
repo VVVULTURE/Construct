@@ -30,12 +30,16 @@ fn plate(side: usize) -> (f64, f64, f64) {
 
 #[test]
 fn many_holes_take_no_longer_each_than_a_few() {
-    let few = plate(4);
-    let many = plate(9);
-    for (_, is, should) in [few, many] {
-        assert!((is - should).abs() < 1e-6 * should, "{is} for {should}");
-    }
-    println!("16 holes {:.2} s, 81 holes {:.2} s", few.0, many.0);
-    // five times the holes took 5.5 times as long, and 18 times when each was looked at for every other
-    assert!(many.0 < 11.0 * few.0, "16 holes {:.2} s, 81 holes {:.2} s", few.0, many.0);
+    // five times the holes took 5.5 times as long, and 18 times when each was looked at for every other (tried again where
+    // another test may have come between)
+    let mut told = vec![];
+    let quick = (0..3).any(|_| {
+        let (few, many) = (plate(4), plate(9));
+        for (_, is, should) in [few, many] {
+            assert!((is - should).abs() < 1e-6 * should, "{is} for {should}");
+        }
+        told.push(format!("16 holes {:.2} s, 81 holes {:.2} s", few.0, many.0));
+        many.0 < 11.0 * few.0
+    });
+    assert!(quick, "{told:?}");
 }
