@@ -99,3 +99,7 @@ the runs between them were as long as the two stood apart: a ball through a plat
 many turns it is. And a seam walked to the pole and back on one column showed no run missing, where a neighbour that starts
 and ends on the seam had been moved a turn: a dent lost its edge at the pole. The tests are
 `a_ball_through_a_plate_is_laid_once` and `a_dent_keeps_its_edge_at_the_pole` in `construct-kernel-ogeom/tests/poles.rs`.
+
+`unify_same_domain_within` (`src/upgrade.rs`) merges the faces of a group with each other and with nothing beside them:
+what a tool that only touched has parted goes together again, and what was parted before stays so. The test is
+`a_step_keeps_its_rules` in `construct-model/tests/rules.rs`.

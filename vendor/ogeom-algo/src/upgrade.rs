@@ -121,6 +121,28 @@ pub fn unify_same_domain_around(
     unify(model, shape, Some(around), tol)
 }
 
+/// Construct: [`unify_same_domain`] for each of `groups` by itself: the faces of a group are merged with each other where
+/// they lie on one carrier and share an edge, and with nothing else, neither a face beside them nor one of another group.
+///
+/// # Errors
+///
+/// As [`unify_same_domain`].
+pub fn unify_same_domain_within(
+    model: &mut Model,
+    shape: &Shape,
+    groups: &[Vec<Shape>],
+    tol: Tolerances,
+) -> OgeomResult<(Built, usize)> {
+    let sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+    crate::on_own_nodes_with(
+        model,
+        shape,
+        &groups.concat(),
+        |model, shape, parts| unify_own(model, shape, Some(parts), Some(&sizes), tol),
+        |(built, _)| &mut built.history,
+    )
+}
+
 /// Whether faces `a` and `b` lie on one carrier facing one way: the pair
 /// [`unify_same_domain`] merges where they share an edge. An edge between
 /// two such faces is a seam, no edge of the shape's form: the surface runs
@@ -151,7 +173,7 @@ fn unify(
         model,
         shape,
         around.unwrap_or_default(),
-        |model, shape, parts| unify_own(model, shape, around.map(|_| parts), tol),
+        |model, shape, parts| unify_own(model, shape, around.map(|_| parts), None, tol),
         |(built, _)| &mut built.history,
     )
 }
@@ -160,15 +182,23 @@ fn unify_own(
     model: &mut Model,
     shape: &Shape,
     around: Option<&[Shape]>,
+    groups: Option<&[usize]>,
     tol: Tolerances,
 ) -> OgeomResult<(Built, usize)> {
     let faces = explore_unique(model, shape, ShapeType::Face)?;
+    // Construct: the group of each face, where `around` is groups of so many.
+    let of_group: Option<Vec<Option<usize>>> = groups.zip(around).map(|(sizes, around)| {
+        let each = sizes.iter().enumerate().flat_map(|(g, n)| std::iter::repeat_n(g, *n));
+        let group: FastMap<TShapeId, usize> = around.iter().map(Shape::node).zip(each).collect();
+        faces.iter().map(|f| group.get(&f.node()).copied()).collect()
+    });
 
     // The faces in play: every face, or those `around` names and every
     // face their carriers reach across shared edges, found as they are
     // reached.
     let in_play: Vec<bool> = match around {
         None => vec![true; faces.len()],
+        Some(_) if let Some(of) = &of_group => of.iter().map(Option::is_some).collect(),
         Some(seeds) => {
             let mut edge_users: FastMap<TShapeId, Vec<usize>> = FastMap::default();
             for (i, face) in faces.iter().enumerate() {
@@ -250,6 +280,7 @@ fn unify_own(
             // One carrier means one *surface*, not one frame: two halves of
             // a wall carry their own origins on the same flat.
             if let (Some(ca), Some(cb)) = (carriers[a].as_ref(), carriers[b].as_ref())
+                && of_group.as_ref().is_none_or(|of| of[a] == of[b])
                 && same_carrier(ca, cb, tol)
             {
                 let (ra, rb) = (root(&mut group, a), root(&mut group, b));

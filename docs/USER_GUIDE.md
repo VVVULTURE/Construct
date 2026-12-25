@@ -149,6 +149,10 @@ more than 3,000,000, is not shown beforehand: its dialog says how many, and OK m
 belongs together, such as the wall, the top and the hole of a boss, and pull. Rounded edges beside them
 go along, as they do with Press Pull and Draft.
 
+In designs from version 0.1.0.240 or before, a cut or join that only touched a flat face has left its outline there and parted
+the face; such steps stay as they are, so that nothing after them changes. To be rid of an outline, delete that step and
+make it anew.
+
 A click on an edge for Fillet or Chamfer takes the edges that run on from it without a
 corner as well, such as the whole rim of a slot. Clear **Tangent chain** in the dialog to pick
 them one by one.

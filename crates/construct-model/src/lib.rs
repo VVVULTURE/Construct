@@ -54,7 +54,17 @@ pub use construct_sketch as sketch;
 
 /// The newest document format this build knows. Readers accept this and older; what is written is
 /// what the design needs, see [`Document::format_needed`].
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
+
+/// The newest rules a step can be made under. A step keeps those it was made under for good, so that no design comes out
+/// otherwise than when it was drawn; only what is made anew goes by the newest. Set where a step enters a design, in
+/// `Command::AddFeature` and `Command::Bake`, and read in the engine.
+///
+/// - 0: as up to 0.1.0.240. Nothing is written in the file.
+/// - 1: a tool that only touches a face leaves no outline of itself on it (`KernelSession::without_marks`).
+///
+/// Which steps they say something of: [`FeatureKind::cuts_or_joins`].
+pub const RULES: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FeatureId(pub u32);
@@ -555,6 +565,37 @@ impl Default for Placed {
 pub struct DerivedParam {
     pub from: String,
     pub to: String,
+}
+
+impl FeatureKind {
+    /// Whether it cuts, joins or parts bodies with the kernel's boolean, which the rules it was made under have a say in (see
+    /// [`RULES`]); where it only makes a body of its own it does not. Every kind has to be in one of the lists, and the
+    /// engine checks in builds with assertions that no other comes to a boolean.
+    pub fn cuts_or_joins(&self) -> bool {
+        use FeatureKind as K;
+        match self {
+            K::Combine { .. } | K::FeaturePattern { .. } | K::FeatureMirror { .. } | K::Hole { .. }
+            | K::ReplaceFace { .. } | K::Loft { .. } | K::BoundaryFill { .. } | K::SilhouetteSplit { .. }
+            | K::Split { .. } | K::Lip { .. } | K::GeometricPattern { .. } | K::Snap { .. } | K::Boss { .. }
+            | K::Rest { .. } | K::Emboss { .. } | K::Trim { .. } | K::EdgeFlange { .. } | K::JoinByBend { .. }
+            | K::CornerClosure { .. } | K::Rip { .. } | K::Bend { .. } | K::Custom { .. } => true,
+            K::Form { op, .. } | K::Primitive { op, .. } | K::Extrude { op, .. } | K::Revolve { op, .. } | K::Sweep { op, .. }
+            | K::Coil { op, .. } | K::ContourFlange { op, .. } | K::Pipe { op, .. } | K::Thicken { op, .. } | K::Text { op, .. } => *op != BodyOp::NewBody,
+            K::Sketch { .. } | K::ConstructionPlane { .. } | K::ConstructionPlaneBy { .. }
+            | K::ConstructionAxis { .. } | K::ConstructionPoint { .. } | K::ConstructionPattern { .. }
+            | K::SurfacePrimitive { .. } | K::Fillet { .. } | K::Chamfer { .. } | K::Shell { .. } | K::Move { .. }
+            | K::ComponentOrigin { .. } | K::Occurrence { .. } | K::OccurrencePattern { .. } | K::Mirror { .. }
+            | K::Align { .. } | K::SplitFace { .. } | K::Extend { .. } | K::Pattern { .. } | K::MeshEdit { .. }
+            | K::SurfaceLoft { .. } | K::SurfaceSweep { .. } | K::Draft { .. } | K::Thread { .. }
+            | K::PressPull { .. } | K::MoveFaces { .. } | K::DeleteFace { .. } | K::SurfaceExtrude { .. }
+            | K::SurfaceRevolve { .. } | K::Patch { .. } | K::Stitch { .. } | K::Repair { .. }
+            | K::BoundaryPatch { .. } | K::Blend { .. } | K::Ruled { .. } | K::Untrim { .. } | K::Constrain { .. }
+            | K::Unstitch { .. } | K::ReverseNormal { .. } | K::Rib { .. } | K::Joint { .. }
+            | K::OffsetSurface { .. } | K::OffsetBody { .. } | K::Unfold { .. } | K::MeshToBrep { .. }
+            | K::Scale { .. } | K::Derive { .. } | K::Insert { .. } | K::Base { .. } | K::ImportStep { .. }
+            | K::ImportMesh { .. } => false,
+        }
+    }
 }
 
 /// A derived document as embedded: the document and its own embedded files.
@@ -3278,6 +3319,18 @@ pub struct Feature {
     /// The origin of the component that was active when this was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<FeatureId>,
+    /// The rules it was made under, see [`RULES`].
+    #[serde(default, skip_serializing_if = "oldest")]
+    pub rules: u32,
+}
+
+fn oldest(n: &u32) -> bool {
+    *n == 0
+}
+
+/// What to say of a step made under rules this version does not know.
+fn newer_rules(f: &Feature) -> Option<String> {
+    (f.rules > RULES).then(|| format!("{} was made by a newer Construct (rules {}; this build knows them up to {RULES})", f.name, f.rules))
 }
 
 /// Document-level metadata.
@@ -3559,12 +3612,12 @@ impl Document {
                 "this document was written by a newer Construct (format {v}; this build reads up to {FORMAT_VERSION})"
             ));
         }
-        serde_json::from_value(probe)
+        let read = serde_json::from_value(probe).map_err(|e| format!("document.json does not match the format: {e}")).and_then(|d: Document| d.features.iter().find_map(newer_rules).map_or(Ok(d), Err));
+        read
             .map(|mut d: Document| {
                 callout::number(&mut d.callouts, &[], &d.named_views);
                 Document { format_version: FORMAT_VERSION, ..d }
             })
-            .map_err(|e| format!("document.json does not match the format: {e}"))
     }
 
     /// The format the design has to be written in. Versions that only know an older one refuse to
@@ -3574,7 +3627,19 @@ impl Document {
         let since_2 = !self.joins.is_empty() || !self.outcomes.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.callouts.is_empty() || !self.mill_setups.is_empty() || !self.unknown.is_empty();
         // and format 2 where a view chooses its annotations
         let since_3 = self.named_views.iter().any(|v| v.shows.is_some());
-        if since_3 { 3 } else if since_2 { 2 } else { 1 }
+        // and format 3 where a step was made under rules it knows nothing of
+        if self.has_rules() { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
+    }
+
+    /// Whether a step in it, or in a design within it, comes out otherwise by the rules it was made under than by the oldest.
+    fn has_rules(&self) -> bool {
+        self.features.iter().any(|f| {
+            f.rules > 0 && f.kind.cuts_or_joins()
+                || match &f.kind {
+                    FeatureKind::Insert { attachment, .. } | FeatureKind::Derive { attachment, .. } => self.attachments.get(attachment).is_some_and(|b| rules_within(b)),
+                    _ => false,
+                }
+        })
     }
 
     /// What to say about fields this version does not know, when it opens a design with some.
@@ -3585,6 +3650,14 @@ impl Document {
         let names = self.unknown.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
         Some(format!("This design has something this version of Construct does not know ({names}), from a newer one perhaps. It is not shown, but it is kept and saved with the design."))
     }
+}
+
+/// The same of a [`DerivedSource`] as it is stored. It may be large, so it is read only where there may be some.
+fn rules_within(source: &[u8]) -> bool {
+    let after = |key: &str, ok: fn(&[u8]) -> bool| source.windows(key.len()).enumerate().any(|(i, w)| w == key.as_bytes() && ok(source[i + key.len()..].trim_ascii_start()));
+    let numbers = after("\"rules\":", |b| b.first().is_some_and(|c| (b'1'..=b'9').contains(c)));
+    let designs = !after("\"attachments\":", |b| b.strip_prefix(b"{").is_some_and(|b| b.trim_ascii_start().starts_with(b"}")));
+    (numbers || designs) && serde_json::from_slice::<DerivedSource>(source).is_ok_and(|s| Document { attachments: s.attachments, ..s.document }.has_rules())
 }
 
 /// Appearance textures a body can show (procedural: no image files): "None" is plain.

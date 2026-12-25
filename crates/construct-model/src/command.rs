@@ -417,6 +417,7 @@ impl Command {
                         suppressed: false,
                         kind,
                         home: None,
+                        rules: RULES,
                     },
                 );
                 if let Some(r) = doc.rollback.as_mut()
@@ -521,7 +522,7 @@ impl Command {
                 let active = doc.active().iter().filter(|f| all.contains(&f.id)).count();
                 doc.features.retain(|f| !all.contains(&f.id));
                 let kind = FeatureKind::Base { attachment: attachment.clone(), bodies: bodies.clone() };
-                doc.features.insert(first, Feature { id, name: String::new(), suppressed: false, kind, home: None });
+                doc.features.insert(first, Feature { id, name: String::new(), suppressed: false, kind, home: None, rules: RULES });
                 doc.features[first].name = doc.next_name("Base");
                 if let Some(r) = doc.rollback.as_mut() {
                     *r = (*r + 1).saturating_sub(active).min(doc.features.len());

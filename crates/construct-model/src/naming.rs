@@ -207,6 +207,8 @@ pub enum Resolution<T> {
     Exact(T),
     /// The named face was split; the piece nearest the hint was taken.
     Piece(T),
+    /// The named one was a piece, and what it was a piece of is whole again.
+    Whole(T),
     /// No name matched; geometry near the hint did.
     Geometric(T),
     Lost,
@@ -215,7 +217,7 @@ pub enum Resolution<T> {
 impl<T: Copy> Resolution<T> {
     pub fn get(&self) -> Option<T> {
         match self {
-            Resolution::Exact(t) | Resolution::Piece(t) | Resolution::Geometric(t) => Some(*t),
+            Resolution::Exact(t) | Resolution::Piece(t) | Resolution::Whole(t) | Resolution::Geometric(t) => Some(*t),
             Resolution::Lost => None,
         }
     }
@@ -225,6 +227,10 @@ impl<T: Copy> Resolution<T> {
             Resolution::Piece(_) => Some(format!(
                 "{what} was split by an earlier change; the piece nearest the original was used"
             )),
+            Resolution::Whole(_) => {
+                let sort = if what.starts_with("edge") { "an edge" } else { "a face" };
+                Some(format!("{what} was a part of {sort} that is whole again; all of it was used"))
+            }
             Resolution::Geometric(_) => Some(format!(
                 "{what} could not be found by name and was matched by position; check it"
             )),
@@ -315,7 +321,8 @@ pub fn resolve_face(k: &dyn KernelSession, names: &Names, r: &FaceRef) -> Resolu
                 .min_by_key(|h| names.face(*h).cloned()),
         };
         if let Some(b) = best {
-            return if several { Resolution::Exact(b) } else { Resolution::Piece(b) };
+            let whole = r.name.contains('#') && pieces.len() == 1 && names.face(b).is_some_and(|n| !n.contains('#'));
+            return if several { Resolution::Exact(b) } else if whole { Resolution::Whole(b) } else { Resolution::Piece(b) };
         }
     }
     if let Some(hint) = &r.hint {
@@ -386,7 +393,8 @@ pub fn resolve_edge(k: &dyn KernelSession, names: &Names, r: &EdgeRef) -> Resolu
                 .min_by_key(|h| names.edge(*h).cloned()),
         };
         if let Some(b) = best {
-            return if several { Resolution::Exact(b) } else { Resolution::Piece(b) };
+            let whole = r.name.contains('#') && pieces.len() == 1 && names.edge(b).is_some_and(|n| !n.contains('#'));
+            return if several { Resolution::Exact(b) } else if whole { Resolution::Whole(b) } else { Resolution::Piece(b) };
         }
     }
     if let Some(hint) = &r.hint {

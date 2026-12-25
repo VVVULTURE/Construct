@@ -24,7 +24,7 @@ use ogeom::geom::{Curve, SurfaceGeometry};
 use ogeom::math::{Axis, Direction, Frame, Point, Vector};
 use ogeom::mesh::Deflection;
 use ogeom::topo::{Model, PartnerKey, SameKey, Shape, ShapeType, explore_unique};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const T: Tolerances = Tolerances::millimetres();
 
@@ -1566,6 +1566,66 @@ impl OgeomSession {
         Ok(out)
     }
 
+    /// A tool that only touches a face leaves its outline on it, and one face is two that go on into each other: pieces of
+    /// one face with an edge between them. Those are one face again.
+    fn unmarked(&mut self, out: OpOut) -> KResult<OpOut> {
+        let mut pieces: HashMap<FaceH, Vec<FaceH>> = HashMap::new();
+        for (f, from) in &out.lineage.faces {
+            for p in from {
+                if let Parent::Face(p) = p {
+                    pieces.entry(*p).or_default().push(*f);
+                }
+            }
+        }
+        // (where two bodies go on into each other in one plane each has a piece of its own, and keeps it)
+        let all = pieces.clone();
+        pieces.retain(|_, f| f.len() > 1 && all.values().all(|g| !g.iter().any(|x| f.contains(x)) || g.iter().all(|x| f.contains(x))));
+        if pieces.is_empty() {
+            return Ok(out);
+        }
+        // each face with its own pieces: one that was in pieces before stays so
+        let mut marked: BTreeMap<Vec<FaceH>, BTreeSet<FaceH>> = BTreeMap::new();
+        for (_, beside) in self.edge_face_map(out.body)? {
+            if let [a, b] = beside[..] && let Some(f) = pieces.values().find(|f| f.contains(&a) && f.contains(&b)) {
+                marked.entry(f.clone()).or_default().extend([a, b]);
+            }
+        }
+        if marked.is_empty() {
+            return Ok(out);
+        }
+        let (s, fs, _) = self.body_faces_edges(out.body)?;
+        let marked = marked.into_values().map(|f| self.shapes(&f.into_iter().collect::<Vec<_>>())).collect::<KResult<Vec<_>>>()?;
+        // (what cannot be put together stays as it is: it is no worse than it was)
+        let Ok((mut one, _)) = ogeom_algo::unify_same_domain_within(&mut self.model, &s, &marked, T) else { return Ok(out) };
+        if self.faces_of(&one.shape)?.len() >= fs.len() {
+            return Ok(out);
+        }
+        // nor does it leave its corners on the edges of the face
+        if let Ok(Some(whole)) = seams::edges_in_one(&mut self.model, &one.shape) {
+            one = Built::new(whole.shape, one.history.then(&whole.history));
+        }
+        let mut next = self.finish(one, &fs, &[])?;
+        let was = self.mass(out.body)?.volume;
+        if (self.mass(next.body)?.volume - was).abs() > 1e-9 * was.abs() || (!self.check(next.body)?.is_empty() && self.check(out.body)?.is_empty()) {
+            return Ok(out);
+        }
+        // from what those came from
+        for (_, from) in &mut next.lineage.faces {
+            let mut each = std::mem::take(from).into_iter().filter_map(|p| match p {
+                Parent::Face(h) => out.lineage.faces.iter().find(|(g, _)| *g == h).map(|(_, q)| q.clone()),
+                _ => None,
+            });
+            // the pieces have the face in common that they were; what only touched there is not in it
+            let mut all = each.next().unwrap_or_default();
+            for more in each {
+                all.retain(|q| more.contains(q));
+            }
+            *from = all;
+        }
+        next.warnings = out.warnings.clone();
+        Ok(next)
+    }
+
     /// Whether a body has a face of no width, or a flat one that is not drawn as large as it is.
     fn has_folded_faces(&mut self, body: BodyH) -> KResult<bool> {
         let m = self.tessellate(body, Quality::default())?;
@@ -2452,6 +2512,10 @@ impl KernelSession for OgeomSession {
             lineage,
             warnings: vec![],
         })
+    }
+
+    fn without_marks(&mut self, out: OpOut) -> KResult<OpOut> {
+        self.unmarked(out)
     }
 
     fn boolean(&mut self, a: BodyH, b: BodyH, op: BoolOp) -> KResult<OpOut> {

@@ -333,6 +333,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed, important: Lightest for a 3D print could say "it holds" of a shape whose held or loaded faces were partly missing, because they hang in the air: the loads were put on what was left. Such a shape does not hold now, and it says how much is missing. Prints made with Lightest from version 0.1.0.202 on have to be looked at for missing faces.
 * Delete Face, and rounds beside free-form faces, no longer go on for minutes where a curve cannot be fitted any closer.
 * Draft on bodies with round or free-form faces is many times as fast: single steps on small bodies could take over a minute.
+* A cut or join whose tool only touches a flat face no longer leaves its outline there; it parted the face, and Draft, Shell and others refused it or took a part for the whole. Designs made before stay exactly as they are; make the step anew to be rid of the outline.
+* Designs with new cuts and joins cannot be opened by versions before this one; those say that a newer Construct made them.
 * Fixed, important: Shell on bodies with rounded edges could leave out parts of the wall (0.1.0.241, 0.1.0.243 and 0.1.0.244), with the warning "the hollow does not reach into a small bump". Look again at shells made with these versions that have this warning. It names the bump now, and comes only where there is one.
 * Fixed: rounded offsets and shells that those versions refused although they are right.
 * Shell refuses, with words, when a wall would cover all of an opening; and it fills a small bump the hollow cannot reach into, with a warning.

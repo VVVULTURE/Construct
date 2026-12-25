@@ -917,3 +917,47 @@ fn a_turned_edge_alone_is_no_fault() {
         }
     }
 }
+
+/// A cut that takes nothing away, or a join that adds nothing, leaves the body as it was: the outline of a tool that only
+/// touched stayed on its face, in a face of its own, and Draft refused the sides. Plates that go on into each other in one
+/// plane keep a face each.
+#[test]
+fn a_tool_that_only_touches_leaves_no_mark() {
+    let block = Primitive::Box { dx: 8.0, dy: 7.0, dz: 5.0 };
+    let rod = Primitive::Cylinder { r: 4.0, h: 6.0 };
+    let cone = Primitive::Cone { r1: 4.0, r2: 1.0, h: 6.0 };
+    for (tool, x, y, z, op) in [
+        (&rod, 14.0, 12.0, 12.0, BoolOp::Subtract),
+        (&cone, 14.0, 12.0, 12.0, BoolOp::Subtract),
+        (&block, 10.0, 9.0, 12.0, BoolOp::Subtract),
+        (&block, -3.0, 9.0, 12.0, BoolOp::Subtract),
+        (&block, -3.0, -2.0, 12.0, BoolOp::Subtract),
+        (&block, -8.0, 9.0, 3.0, BoolOp::Subtract),
+        (&block, -8.0, 9.0, 7.0, BoolOp::Subtract),
+        (&block, 9.0, 9.0, -5.0, BoolOp::Subtract),
+        (&block, 9.0, 9.0, 7.0, BoolOp::Union),
+    ] {
+        let mut k = OgeomSession::new();
+        let b = k.primitive(&Primitive::Box { dx: 30.0, dy: 25.0, dz: 12.0 }, &Frame3::WORLD).unwrap().body;
+        let mine = k.faces(b).unwrap();
+        let c = k.primitive(tool, &Frame3 { origin: DVec3::new(x, y, z), ..Frame3::WORLD }).unwrap().body;
+        let o = k.boolean(b, c, op).unwrap();
+        // (left to itself it leaves one: old steps go by that)
+        assert!(k.faces(o.body).unwrap().len() > 6 || k.edges(o.body).unwrap().len() > 12);
+        let o = k.without_marks(o).unwrap();
+        let told = format!("{tool:?} at {x} {y} {z}");
+        assert_eq!((k.faces(o.body).unwrap().len(), k.edges(o.body).unwrap().len()), (6, 12), "{told}");
+        assert!((k.mass(o.body).unwrap().volume - 9000.0).abs() < 1e-9 && k.check(o.body).unwrap().is_empty(), "{told}");
+        // each comes from one face of the plate, and from nothing else
+        let from: Vec<FaceH> = o.lineage.faces.iter().filter_map(|(_, p)| match p[..] { [Parent::Face(f)] => Some(f), _ => None }).collect();
+        assert!(from.len() == 6 && mine.iter().all(|f| from.contains(f)), "{told}: {:?}", o.lineage.faces);
+        let sides: Vec<FaceH> = k.faces(o.body).unwrap().into_iter().filter(|f| k.face_info(*f).unwrap().normal.z.abs() < 0.1).collect();
+        assert!(k.draft(o.body, &sides, &Frame3::WORLD, DVec3::Z, 0.03).is_ok(), "{told}");
+    }
+    let mut k = OgeomSession::new();
+    let b = k.primitive(&Primitive::Box { dx: 30.0, dy: 25.0, dz: 12.0 }, &Frame3::WORLD).unwrap().body;
+    let c = k.primitive(&Primitive::Box { dx: 20.0, dy: 25.0, dz: 12.0 }, &Frame3 { origin: DVec3::new(20.0, 0.0, 0.0), ..Frame3::WORLD }).unwrap().body;
+    let o = k.boolean(b, c, BoolOp::Union).unwrap();
+    let o = k.without_marks(o).unwrap().body;
+    assert_eq!(k.faces(o).unwrap().len(), 14);
+}

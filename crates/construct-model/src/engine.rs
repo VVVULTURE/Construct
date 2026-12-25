@@ -331,6 +331,13 @@ pub struct Engine {
     /// Features the rules of the design leave out now.
     left_out: BTreeSet<FeatureId>,
     mesh_cache: HashMap<BodyH, Arc<BodyMesh>>,
+    /// The rules the step at hand was made under, see [`crate::RULES`].
+    rules: u32,
+    /// Whether it is one they have a say in.
+    cuts: bool,
+    /// The rules for every step, whatever it says: for what a script makes, which is made anew each time and goes by the
+    /// step that has the script.
+    under: Option<u32>,
     mass_cache: HashMap<BodyH, Option<MassProps>>,
     problems_cache: HashMap<BodyH, Vec<String>>,
     pub quality: Quality,
@@ -492,6 +499,9 @@ impl Engine {
             cache: Vec::new(),
             left_out: BTreeSet::new(),
             mesh_cache: HashMap::new(),
+            rules: 0,
+            cuts: false,
+            under: None,
             mass_cache: HashMap::new(),
             problems_cache: HashMap::new(),
             quality: Quality::default(),
@@ -586,6 +596,13 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// A boolean by the rules of the step at hand.
+    fn boolean(&mut self, a: BodyH, b: BodyH, op: BoolOp) -> Result<OpOut, KernelError> {
+        debug_assert!(self.cuts, "a step that comes to a boolean has to be on the list of FeatureKind::cuts_or_joins");
+        let out = self.kernel.boolean(a, b, op)?;
+        if self.rules >= 1 { self.kernel.without_marks(out) } else { Ok(out) }
     }
 
     /// The volume two solids share. Where the kernel cannot cut one with the other as they stand,
@@ -745,7 +762,12 @@ impl Engine {
             self.at = Some(hashes[i]);
             if let Some(why) = self.broke.get(&hashes[i]).filter(|_| !f.suppressed) {
                 status.errors.push(format!("the geometry kernel broke down on this feature: {why}"));
+            } else if let Some(why) = crate::newer_rules(f).filter(|_| !f.suppressed) {
+                // (a design inside this one, which is not looked at when this is opened)
+                status.errors.push(why);
             } else if !f.suppressed {
+                self.rules = self.under.unwrap_or(f.rules);
+                self.cuts = f.kind.cuts_or_joins();
                 let mut next = state.clone();
                 next.shifted.clear();
                 match self.run(doc, &ev, f, &mut next, &mut status).and_then(|()| self.follow(doc, &state, &mut next, &mut status)) {
@@ -1415,7 +1437,7 @@ impl Engine {
         let corner = Frame3 { origin: centre - fr.x * size / 2.0 - fr.y * size / 2.0 + fr.z() * if side > 0.0 { 0.0 } else { -size }, ..*fr };
         let bx = self.kernel.primitive(&Primitive::Box { dx: size, dy: size, dz: size }, &corner).map_err(ke)?;
         let bnames = self.name(fid, &bx, vec![])?;
-        match self.kernel.boolean(b.h, bx.body, BoolOp::Subtract) {
+        match self.boolean(b.h, bx.body, BoolOp::Subtract) {
             Ok(out) => {
                 let names = self.name(fid, &out, vec![&b.names, &bnames])?;
                 let h = out.body;
@@ -1580,14 +1602,14 @@ impl Engine {
         };
         let (base, _) = clear(self, false)?;
         let (top, top_face) = clear(self, true)?;
-        let column = self.kernel.boolean(top.h, base.h, BoolOp::Subtract).map_err(|_| aside())?;
+        let column = self.boolean(top.h, base.h, BoolOp::Subtract).map_err(|_| aside())?;
         let names = self.name(fid, &column, vec![&top.names, &base.names])?;
         let lid: Vec<FaceH> = column.lineage.faces.iter().filter(|(_, ps)| ps.contains(&Parent::Face(top_face))).map(|f| f.0).collect();
         let column = BodyState { h: column.body, names };
         let pieces = self.cut_onto(fid, &column, onto)?;
         let mut under = pieces.into_iter().filter(|(o, _)| !o.lineage.faces.iter().any(|(_, ps)| lid.iter().any(|l| ps.contains(&Parent::Face(*l))))).map(|p| p.1);
         let (Some(add), None) = (under.next(), under.next()) else { return Err(aside()) };
-        let both = self.kernel.boolean(base.h, add.h, BoolOp::Union).map_err(ke)?;
+        let both = self.boolean(base.h, add.h, BoolOp::Union).map_err(ke)?;
         let names = self.name(fid, &both, vec![&base.names, &add.names])?;
         let done = self.kernel.unify(both.body).map_err(ke)?;
         let names = self.name(fid, &done, vec![&names])?;
@@ -1762,7 +1784,7 @@ impl Engine {
         let span = (hi - lo).length() * 2.0 + 10.0;
         let cut = |s: &mut Self, y0: f64, y1: f64| -> FResult<Option<BodyH>> {
             let bx = s.kernel.primitive(&Primitive::Box { dx: span, dy: y1 - y0, dz: span }, &Frame3 { origin: DVec3::new(lo.x - span / 4.0, y0, -span / 2.0), x: DVec3::X, y: DVec3::Y }).map_err(ke)?;
-            match s.kernel.boolean(local.body, bx.body, BoolOp::Intersect) {
+            match s.boolean(local.body, bx.body, BoolOp::Intersect) {
                 Ok(o) => Ok(Some(o.body)),
                 Err(KernelError::Failed(m)) if m.contains("empty") => Ok(None),
                 Err(e) => Err(ke(e)),
@@ -1798,8 +1820,8 @@ impl Engine {
         };
         // the kernel turns one way only: downward is about the axis the other way round
         let bend = self.kernel.revolve(&sec, &[region], DVec3::new(0.0, 0.0, cz), DVec3::X * th.signum(), th.abs()).map_err(ke)?;
-        let joined = self.kernel.boolean(near, bend.body, BoolOp::Union).map_err(ke)?;
-        let joined = self.kernel.boolean(joined.body, far_moved.body, BoolOp::Union).map_err(ke)?;
+        let joined = self.boolean(near, bend.body, BoolOp::Union).map_err(ke)?;
+        let joined = self.boolean(joined.body, far_moved.body, BoolOp::Union).map_err(ke)?;
         // one face per side of the sheet again (the unions leave the sides in pieces)
         let joined = self.kernel.unify(joined.body).map_err(ke)?;
         self.kernel.transform(joined.body, &w).map_err(ke)
@@ -1889,7 +1911,7 @@ impl Engine {
     fn insert(&mut self, file: &str, bytes: &[u8]) -> FResult<Arc<Inserted>> {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut h);
-        self.brought(h.finish(), "the inserted design", |_| {
+        self.brought(h.finish(), "the inserted design", None, |_| {
             let src: DerivedSource = serde_json::from_slice(bytes).map_err(|e| format!("the inserted design {file} is unreadable: {e}"))?;
             Ok(Document { attachments: src.attachments, ..src.document })
         })
@@ -1935,11 +1957,12 @@ impl Engine {
     }
 
     /// Makes an engine for a design within this one, wherever it is wanted.
-    fn nested(&self) -> Box<dyn FnOnce() -> Engine + Send> {
+    fn nested(&self, under: Option<u32>) -> Box<dyn FnOnce() -> Engine + Send> {
         let (make, depth, decoder, scripts, stop) = (self.make.clone(), self.depth + 1, self.mesh_decoder, self.scripts, self.stop.clone());
         Box::new(move || {
             let mut e = Engine::new(Box::new(move || make()));
             (e.depth, e.tessellate, e.mesh_decoder, e.scripts, e.stop) = (depth, false, decoder, scripts, stop);
+            e.under = under;
             e
         })
     }
@@ -1959,16 +1982,17 @@ impl Engine {
             })
             .collect();
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        ("script", name, script, &values, format!("{units:?}")).hash(&mut h);
-        self.brought(h.finish(), "what the script made:", |e| {
-            let make = e.nested();
+        ("script", name, script, &values, format!("{units:?}"), self.rules).hash(&mut h);
+        let rules = Some(self.rules);
+        self.brought(h.finish(), "what the script made:", rules, |e| {
+            let make = e.nested(rules);
             let doc = (scripts.run)(&ScriptCall { name, text: script, values: &values, units, stop: &e.stop }, make)?;
             if e.stopped() { Err("stopped".into()) } else { Ok(doc) }
         })
     }
 
     /// The bodies of another design, worked out once for each `key`.
-    fn brought(&mut self, key: u64, what: &str, design: impl FnOnce(&mut Self) -> FResult<Document>) -> FResult<Arc<Inserted>> {
+    fn brought(&mut self, key: u64, what: &str, under: Option<u32>, design: impl FnOnce(&mut Self) -> FResult<Document>) -> FResult<Arc<Inserted>> {
         if let Some(i) = self.inserted.iter().position(|p| p.0 == key) {
             let p = self.inserted.remove(i);
             self.inserted.push(p.clone());
@@ -1978,7 +2002,7 @@ impl Engine {
             return Err("designs are inserted in each other more than 8 deep".into());
         }
         let doc = design(self)?;
-        let mut sub = self.nested()();
+        let mut sub = self.nested(under)();
         let scene = sub.recompute(&doc);
         if scene.stopped {
             return Err("stopped".into());
@@ -2208,7 +2232,7 @@ impl Engine {
     /// A body with a new piece put on or taken off, the faces of both keeping their names.
     fn joined(&mut self, fid: FeatureId, b: BodyState, piece: OpOut, op: BoolOp) -> FResult<BodyState> {
         let names = self.name(fid, &piece, vec![])?;
-        let out = self.kernel.boolean(b.h, piece.body, op).map_err(ke)?;
+        let out = self.boolean(b.h, piece.body, op).map_err(ke)?;
         let names = self.name(fid, &out, vec![&b.names, &names])?;
         Ok(BodyState { h: out.body, names })
     }
@@ -2721,7 +2745,7 @@ impl Engine {
         want += volume(self.kernel.as_ref(), bend.body)?;
         let [first, second]: [BodyState; 2] = sheets.try_into().map_err(|_| "two sheets are needed")?;
         let out = self.joined(fid, first, bend, BoolOp::Union)?;
-        let both = self.kernel.boolean(out.h, second.h, BoolOp::Union).map_err(ke)?;
+        let both = self.boolean(out.h, second.h, BoolOp::Union).map_err(ke)?;
         let names = self.name(fid, &both, vec![&out.names, &second.names])?;
         let done = self.kernel.unify(both.body).map_err(ke)?;
         let names = self.name(fid, &done, vec![&names])?;
@@ -2806,7 +2830,7 @@ impl Engine {
                 let tool = self.kernel.extrude(frame, &[r], from, to).map_err(ke)?;
                 asked += volume(self.kernel.as_ref(), tool.body)?;
                 let names = self.name(fid, &tool, vec![])?;
-                let out = self.kernel.boolean(b.h, tool.body, op).map_err(ke)?;
+                let out = self.boolean(b.h, tool.body, op).map_err(ke)?;
                 let names = self.name(fid, &out, vec![&b.names, &names])?;
                 b = BodyState { h: out.body, names };
             }
@@ -2872,7 +2896,7 @@ impl Engine {
             }
             for (tool, op) in tools {
                 let names = self.name(fid, &tool, vec![])?;
-                let out = self.kernel.boolean(b.h, tool.body, op).map_err(ke)?;
+                let out = self.boolean(b.h, tool.body, op).map_err(ke)?;
                 let names = self.name(fid, &out, vec![&b.names, &names])?;
                 b = BodyState { h: out.body, names };
             }
@@ -2884,7 +2908,7 @@ impl Engine {
 
     /// What two bodies share; none when they do not overlap.
     fn shared(&mut self, a: BodyH, b: BodyH) -> FResult<Option<OpOut>> {
-        match self.kernel.boolean(a, b, BoolOp::Intersect) {
+        match self.boolean(a, b, BoolOp::Intersect) {
             Ok(o) => Ok(Some(o)),
             Err(KernelError::Failed(m)) if m.contains("empty result") => Ok(None),
             Err(e) => Err(ke(e)),
@@ -2944,7 +2968,7 @@ impl Engine {
             let other = self.kernel.offset_body(b.h, d, false).map_err(ke)?;
             let names = self.name(fid, &other, vec![&b.names])?;
             let (big, small) = if d > 0.0 { (other.body, b.h) } else { (b.h, other.body) };
-            let out = self.kernel.boolean(big, small, BoolOp::Subtract).map_err(ke)?;
+            let out = self.boolean(big, small, BoolOp::Subtract).map_err(ke)?;
             let names = self.name(fid, &out, vec![&b.names, &names])?;
             skins.push(BodyState { h: out.body, names });
         } else {
@@ -3027,7 +3051,7 @@ impl Engine {
                 let pad = self.name(fid, p, vec![names])?;
                 let before = self.kernel.mass(b.h).map_err(ke)?.volume;
                 let all = self.kernel.mass(p.body).map_err(ke)?.volume;
-                let out = self.kernel.boolean(b.h, p.body, op).map_err(ke)?;
+                let out = self.boolean(b.h, p.body, op).map_err(ke)?;
                 let names = self.name(fid, &out, vec![&b.names, &pad])?;
                 b = BodyState { h: out.body, names };
                 let change = (self.kernel.mass(b.h).map_err(ke)?.volume - before) * d.signum();
@@ -3063,7 +3087,7 @@ impl Engine {
         let pad = self.kernel.wrap(face, plane, r, dir, reach).map_err(ke)?;
         let names = self.name(fid, &pad, vec![])?;
         let op = if d > 0.0 { BoolOp::Union } else { BoolOp::Subtract };
-        let Ok(joined) = self.kernel.boolean(b.h, pad.body, op) else { return Ok(None) };
+        let Ok(joined) = self.boolean(b.h, pad.body, op) else { return Ok(None) };
         let [was, all, now] = [b.h, pad.body, joined.body].map(|h| self.kernel.mass(h));
         let (was, all, now) = (was.map_err(ke)?, all.map_err(ke)?, now.map_err(ke)?);
         // a skin of r to r + t over an area A of the cylinder holds A t (1 + t / 2r)
@@ -3137,7 +3161,7 @@ impl Engine {
             let leaning = if draft > 0.0 {
                 let ring = |e: &mut Self, from: f64, to: f64| -> FResult<OpOut> {
                     let (o, i) = (lean(e, &whole, from, to)?, lean(e, &clear, from, to)?);
-                    e.kernel.boolean(o.body, i.body, BoolOp::Subtract).map_err(ke)
+                    e.boolean(o.body, i.body, BoolOp::Subtract).map_err(ke)
                 };
                 Some([ring(self, at, over)?, ring(self, at - t, under)?])
             } else {
@@ -3147,7 +3171,7 @@ impl Engine {
                 let mut a = column(self, std::slice::from_ref(&whole), at - t, at)?;
                 for (from, to) in [(at, over), (at - t, under)] {
                     let more = lean(self, &whole, from, to)?;
-                    a = self.kernel.boolean(a.body, more.body, BoolOp::Union).map_err(ke)?;
+                    a = self.boolean(a.body, more.body, BoolOp::Union).map_err(ke)?;
                 }
                 a
             } else {
@@ -3156,7 +3180,7 @@ impl Engine {
             let off = || "the profile must lie over a wall of the body all the way round, with no opening in it there".to_string();
             let solid = self.shared(b.h, all.body)?.ok_or_else(off)?;
             let solid = self.kernel.solids(solid.body).map_err(ke)?;
-            let air = self.kernel.boolean(all.body, b.h, BoolOp::Subtract).map_err(ke)?;
+            let air = self.boolean(all.body, b.h, BoolOp::Subtract).map_err(ke)?;
             let air = self.kernel.solids(air.body).map_err(ke)?;
             // the air above reaches the top of the column, and must not reach its foot
             let reaches = |e: &Self, o: &OpOut, h: f64| -> FResult<bool> {
@@ -3210,18 +3234,18 @@ impl Engine {
                 Some(two) => {
                     let mut r = column(self, &walls, at - t, at)?;
                     for w in two {
-                        r = self.kernel.boolean(r.body, w.body, BoolOp::Union).map_err(ke)?;
+                        r = self.boolean(r.body, w.body, BoolOp::Union).map_err(ke)?;
                     }
                     r
                 }
                 None => column(self, &walls, under, over)?,
             };
-            let opening = self.kernel.boolean(wall.body, round.body, BoolOp::Subtract).map_err(ke)?;
+            let opening = self.boolean(wall.body, round.body, BoolOp::Subtract).map_err(ke)?;
             let mut tools = vec![(opening, BoolOp::Subtract)];
             tools.extend(add.into_iter().map(|a| (a, BoolOp::Union)));
             for (tool, op) in tools {
                 let names = self.name(fid, &tool, vec![&b.names])?;
-                let out = self.kernel.boolean(b.h, tool.body, op).map_err(ke)?;
+                let out = self.boolean(b.h, tool.body, op).map_err(ke)?;
                 let names = self.name(fid, &out, vec![&b.names, &names])?;
                 b = BodyState { h: out.body, names };
             }
@@ -3240,7 +3264,7 @@ impl Engine {
     fn prism(&mut self, fid: FeatureId, on: &BodyState, plane: &Frame3, region: &PRegion, half: f64, op: BoolOp) -> FResult<BodyState> {
         let tool = self.kernel.extrude(plane, std::slice::from_ref(region), -half, half).map_err(ke)?;
         let names = self.name(fid, &tool, vec![])?;
-        let out = self.kernel.boolean(on.h, tool.body, op).map_err(ke)?;
+        let out = self.boolean(on.h, tool.body, op).map_err(ke)?;
         let names = self.name(fid, &out, vec![&on.names, &names])?;
         Ok(BodyState { h: out.body, names })
     }
@@ -3312,7 +3336,7 @@ impl Engine {
 
     /// `a op b` as separate solids; nothing when the result is empty.
     fn bool_pieces(&mut self, fid: FeatureId, a: &BodyState, b: &BodyState, op: BoolOp) -> FResult<Vec<BodyState>> {
-        match self.kernel.boolean(a.h, b.h, op) {
+        match self.boolean(a.h, b.h, op) {
             Ok(out) => self.solid_pieces(fid, &out, vec![&a.names, &b.names]),
             Err(KernelError::Failed(m)) if m.contains("empty") => Ok(vec![]),
             Err(e) => Err(ke(e)),
@@ -3465,7 +3489,7 @@ impl Engine {
         // the kept cells together, as one tool
         let mut acc = chosen[0].clone();
         for c in &chosen[1..] {
-            let out = self.kernel.boolean(acc.h, c.h, BoolOp::Union).map_err(ke)?;
+            let out = self.boolean(acc.h, c.h, BoolOp::Union).map_err(ke)?;
             let names = self.name(fid, &out, vec![&acc.names, &c.names])?;
             acc = BodyState { h: out.body, names };
         }
@@ -3594,7 +3618,7 @@ impl Engine {
                 } else {
                     st.bodies.remove(t).unwrap()
                 };
-                let out = self.kernel.boolean(acc.h, other.h, bop).map_err(ke)?;
+                let out = self.boolean(acc.h, other.h, bop).map_err(ke)?;
                 status.warnings.extend(out.warnings.iter().cloned());
                 let names = self.name(fid, &out, vec![&acc.names, &other.names])?;
                 acc = BodyState { h: out.body, names };
@@ -3613,7 +3637,7 @@ impl Engine {
             {
                 continue;
             }
-            match self.kernel.boolean(b.h, tool.body, bop) {
+            match self.boolean(b.h, tool.body, bop) {
                 Ok(out) => {
                     status.warnings.extend(out.warnings.iter().cloned());
                     let names = self.name(fid, &out, vec![&b.names, &tool_names])?;
@@ -4399,7 +4423,7 @@ impl Engine {
                         .get(t)
                         .ok_or_else(|| format!("body {t} is not available"))?
                         .clone();
-                    let out = self.kernel.boolean(acc.h, tb.h, bop).map_err(ke)?;
+                    let out = self.boolean(acc.h, tb.h, bop).map_err(ke)?;
                     status.warnings.extend(out.warnings.iter().cloned());
                     let names = self.name(fid, &out, vec![&acc.names, &tb.names])?;
                     acc = BodyState { h: out.body, names };
@@ -4718,7 +4742,7 @@ impl Engine {
                     let h = how(self, false, l)?;
                     let hole = self.kernel.loft(l, &h).map_err(|e| format!("a hole: {}", ke(e)))?;
                     let inner = self.name(fid, &hole, vec![])?;
-                    out = self.kernel.boolean(out.body, hole.body, BoolOp::Subtract).map_err(ke)?;
+                    out = self.boolean(out.body, hole.body, BoolOp::Subtract).map_err(ke)?;
                     names = self.name(fid, &out, vec![&names, &inner])?;
                 }
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
@@ -4867,7 +4891,7 @@ impl Engine {
                 };
                 if let Some((t, face)) = by {
                     let outs = if face.is_none() && !self.kernel.is_sheet(t.h) {
-                        let cut = |k: &mut Self, op| match k.kernel.boolean(b.h, t.h, op) {
+                        let cut = |k: &mut Self, op| match k.boolean(b.h, t.h, op) {
                             Err(KernelError::Failed(m)) if m.contains("empty") => Err("the bodies do not cross".to_string()),
                             r => r.map_err(ke),
                         };
@@ -5436,7 +5460,7 @@ impl Engine {
                     TrimTool::Body(t) => {
                         let tb = st.bodies.get(t).ok_or_else(|| format!("body {t} is not available"))?.clone();
                         let op = if *flip { BoolOp::Intersect } else { BoolOp::Subtract };
-                        let out = self.kernel.boolean(b.h, tb.h, op).map_err(ke)?;
+                        let out = self.boolean(b.h, tb.h, op).map_err(ke)?;
                         let names = self.name(fid, &out, vec![&b.names, &tb.names])?;
                         (out, names)
                     }
@@ -5449,7 +5473,7 @@ impl Engine {
                         let corner = Frame3 { origin: centre - fr.x * size / 2.0 - fr.y * size / 2.0 + fr.z() * if *flip { -size } else { 0.0 }, ..fr };
                         let bx = self.kernel.primitive(&Primitive::Box { dx: size, dy: size, dz: size }, &corner).map_err(ke)?;
                         let bnames = self.name(fid, &bx, vec![])?;
-                        let out = self.kernel.boolean(b.h, bx.body, BoolOp::Subtract).map_err(ke)?;
+                        let out = self.boolean(b.h, bx.body, BoolOp::Subtract).map_err(ke)?;
                         let names = self.name(fid, &out, vec![&b.names, &bnames])?;
                         (out, names)
                     }
@@ -5864,7 +5888,7 @@ impl Engine {
                 let src: DerivedSource = serde_json::from_slice(bytes).map_err(|e| format!("the derived document {attachment} is unreadable: {e}"))?;
                 let mut sub_doc = src.document;
                 sub_doc.attachments = src.attachments;
-                let mut sub = self.nested()();
+                let mut sub = self.nested(None)();
                 let scene = sub.recompute(&sub_doc);
                 if scene.stopped {
                     return Err("stopped".into());
@@ -6087,7 +6111,7 @@ impl Engine {
         let cur = st.bodies.get(body).cloned().ok_or_else(|| format!("body {body} is not available"))?;
         // material added and material removed (None when nothing)
         let delta = |k: &mut Self, a: BodyH, b: BodyH| -> FResult<Option<BodyH>> {
-            match k.kernel.boolean(a, b, BoolOp::Subtract) {
+            match k.boolean(a, b, BoolOp::Subtract) {
                 Ok(o) => Ok(Some(o.body)),
                 Err(e) if e.to_string().contains("empty result") => Ok(None),
                 Err(e) => Err(format!("what to repeat could not be worked out; of a hole, pocket or boss, pick every face ({})", ke(e))),
@@ -6108,7 +6132,7 @@ impl Engine {
             for (tool, op) in [(removed, BoolOp::Subtract), (added, BoolOp::Union)] {
                 let Some(t) = tool else { continue };
                 let moved = self.kernel.transform(t, m).map_err(ke)?;
-                let out = match self.kernel.boolean(acc.h, moved.body, op) {
+                let out = match self.boolean(acc.h, moved.body, op) {
                     Ok(o) => o,
                     Err(e) => return Err(format!("an instance could not be applied: {}", ke(e))),
                 };

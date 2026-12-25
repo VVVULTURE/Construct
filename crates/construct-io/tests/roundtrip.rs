@@ -2797,7 +2797,8 @@ fn annotations_on_the_model_follow_it() {
     assert_eq!(Document::from_json(&doc.to_json()).unwrap().callouts, numbered);
     assert!(!Document::new("x").to_json().contains("callouts"));
     // an older version, which would drop them, refuses it
-    assert_eq!((doc.format_needed(), Document::new("x").format_needed()), (2, 1));
+    let alone = Document { callouts: doc.callouts.clone(), ..Document::new("x") };
+    assert_eq!((alone.format_needed(), Document::new("x").format_needed()), (2, 1));
     // what cannot be is refused
     for bad in [size(SizeOf::Distance, &[&left]), size(SizeOf::Diameter, &[&hole, &left]), Callout { offset: glam::DVec3::NAN, ..note(&top) }, Callout { says: Says::Symbol(AnnotationKind::Holes), ..note(&top) }] {
         assert!(h.apply(&mut doc, &Command::SetCallouts { callouts: vec![bad] }).is_err());

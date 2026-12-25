@@ -128,3 +128,21 @@ fn faults_and_endless_ones_end() {
     assert!(s.stopped || !s.status[&id].errors.is_empty());
     assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
 }
+
+/// A script is run anew each time, and what it makes goes by the rules of the step that has it, not by the newest: the
+/// outline of a tool that only touches is there in an old step and not in a new one.
+#[test]
+fn what_it_makes_goes_by_the_rules_of_its_step() {
+    let text = "cut(block(30, 25, 12, [0, 0, 0]), cylinder(4, 6, [14, 12, 12]));\n// for the test of rules\n";
+    construct_script::allow(text);
+    let (mut doc, mut h) = (Document::new("x"), History::new());
+    let id = add(&mut doc, &mut h, custom(text, &[], BodyOp::NewBody, vec![]));
+    let mut e = engine();
+    for (rules, faces) in [(RULES, 6), (0, 7), (RULES, 6)] {
+        doc.feature_mut(id).unwrap().rules = rules;
+        let s = e.recompute(&doc);
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        assert_eq!(s.bodies[0].face_names.len(), faces, "rules {rules}");
+        assert!((volume(&s) - 9000.0).abs() < 1e-6);
+    }
+}

@@ -906,6 +906,10 @@ pub trait KernelSession: Send {
     fn patchwork(&mut self, _of: &Patchwork) -> KResult<OpOut> {
         Err(KernelError::Unsupported("patches".into()))
     }
+    /// What a boolean made, without the outlines of what only touched a face: they part a face that is one into pieces.
+    fn without_marks(&mut self, out: OpOut) -> KResult<OpOut> {
+        Ok(out)
+    }
     /// Merges faces that lie on the same surface (coplanar pieces left by booleans).
     fn unify(&mut self, body: BodyH) -> KResult<OpOut> {
         Ok(OpOut { body, lineage: Lineage::default(), warnings: vec![] })
