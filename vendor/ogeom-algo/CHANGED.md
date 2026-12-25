@@ -108,3 +108,8 @@ what a tool that only touched has parted goes together again, and what was parte
 tip, and does not give up the face for them: the edges it shares with others say which way it faces. The solid was asked
 in its place, and where that did not help either the whole body was weighed by its mesh. The test is
 `a_mirrored_body_weighs_the_same` in `construct-kernel-ogeom/tests/poles.rs`.
+
+`bounded_to_face` (`src/convert.rs`), which says how much of its surface a baked face needs, looks at a border closely and not
+at nine places only. A border that turns back between two of those ran out of the surface of a mirrored rod, and the body was
+weighed by a mesh. What was wide enough stays as it was. The test is `a_mirrored_rod_reaches_as_far_as_its_border` in
+`construct-kernel-ogeom/tests/poles.rs`.

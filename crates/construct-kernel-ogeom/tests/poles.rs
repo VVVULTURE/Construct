@@ -186,3 +186,26 @@ fn a_mirrored_body_weighs_the_same() {
     }
     assert_eq!(all, 72);
 }
+
+/// The mirror image of a part of a rod had the length of its surface read at nine places of its border. One that turns back
+/// between two of them ran out of it, the exact sum failed, and the body was weighed by a mesh.
+#[test]
+fn a_mirrored_rod_reaches_as_far_as_its_border() {
+    let mirror = DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0));
+    for (op, r, s, turn, lean, spin, off) in [
+        (BoolOp::Intersect, 5.4906, 4.4264, 1.0645, 0.6217, 5.6906, 2.6311),
+        (BoolOp::Subtract, 2.4498, 2.0884, 4.3814, 0.5054, 5.5654, 1.3687),
+        (BoolOp::Intersect, 5.3584, 2.7105, 5.3272, 0.6571, 5.7672, 6.3071),
+        (BoolOp::Intersect, 5.7496, 2.5274, 2.0589, 0.5619, 3.6799, 5.7589),
+    ] {
+        let mut k = OgeomSession::new();
+        let rod = |k: &mut OgeomSession, r: f64| k.primitive(&Primitive::Cylinder { r, h: 40.0 }, &Frame3 { origin: DVec3::new(0.0, 0.0, -20.0), ..Frame3::WORLD }).unwrap().body;
+        let (one, two) = (rod(&mut k, r), rod(&mut k, s));
+        let place = DMat4::from_rotation_z(turn) * DMat4::from_rotation_x(std::f64::consts::FRAC_PI_2 - lean) * DMat4::from_rotation_z(spin) * DMat4::from_translation(DVec3::X * off);
+        let two = k.transform(two, &place).unwrap().body;
+        let body = k.boolean(one, two, op).unwrap().body;
+        let image = k.transform(body, &mirror).unwrap().body;
+        let (p, q) = (k.mass(body).unwrap(), k.mass(image).unwrap());
+        assert!(!p.about && !q.about && (p.volume - q.volume).abs() < 1e-9 * p.volume, "{op:?} {r} {s}: {} {} and {} {}", p.volume, p.about, q.volume, q.about);
+    }
+}

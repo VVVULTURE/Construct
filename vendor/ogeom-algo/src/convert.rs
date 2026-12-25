@@ -2129,6 +2129,8 @@ fn bounded_to_face(
 ) -> OgeomResult<(SurfaceGeometry, ChartWindow)> {
     let (mut u0, mut u1) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut v0, mut v1) = (f64::INFINITY, f64::NEG_INFINITY);
+    // Construct: and as far as the border truly runs, looked at closely.
+    let mut close = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
     for edge in explore(model, face, Filter::OfType(ShapeType::Edge))? {
         let Some(data) = model.node(&edge).and_then(|n| n.data().as_edge()) else {
             continue;
@@ -2145,6 +2147,20 @@ fn bounded_to_face(
                 u1 = u1.max(p.x);
                 v0 = v0.min(p.y);
                 v1 = v1.max(p.y);
+            }
+            let mut stops = vec![range.0, range.1];
+            if let ogeom_geom::PlanarCurve::BSpline(spline) = pcurve {
+                let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
+                stops.extend(spline.knots().distinct().into_iter().map(|(k, _)| k).filter(|k| *k > lo && *k < hi));
+                stops.sort_by(f64::total_cmp);
+            }
+            let pieces = 64_usize.div_ceil(stops.len() - 1).max(8);
+            for w in stops.windows(2) {
+                for i in 0..=pieces {
+                    #[allow(clippy::cast_precision_loss)]
+                    let p = pcurve.point_at(w[0] + (w[1] - w[0]) * (i as f64 / pieces as f64), tol)?;
+                    close = [close[0].min(p.x), close[1].max(p.x), close[2].min(p.y), close[3].max(p.y)];
+                }
             }
             Ok(())
         };
@@ -2176,6 +2192,13 @@ fn bounded_to_face(
     };
     let (u0, u1, v0, v1) = (u0 * su, u1 * su, v0 * sv, v1 * sv);
     let margin = ((u1 - u0) + (v1 - v0)) * 0.05 + tol.confusion();
+    // Construct: a border that turns back between two of the nine places looked at reaches farther than the margin. The
+    // window goes on from there by a hundredth; one that was wide enough stays what it was.
+    let more = ((close[1] - close[0]) * su + (close[3] - close[2]) * sv) * 0.01;
+    let past = |end: f64, true_end: f64, way: f64| if (true_end - (end + margin * way)) * way > 0.0 { true_end + (more - margin) * way } else { end };
+    let (u0, u1) = (past(u0, close[0] * su, -1.0), past(u1, close[1] * su, 1.0));
+    let seen = (v0, v1);
+    let (v0, v1) = (past(v0, close[2] * sv, -1.0), past(v1, close[3] * sv, 1.0));
     let bounded: SurfaceGeometry = match placed {
         SurfaceGeometry::Plane(p) => ogeom_geom::PlaneSurface::over(
             p.plane(),
@@ -2223,7 +2246,9 @@ fn bounded_to_face(
         // its conversion is held to.
         SurfaceGeometry::Revolution(_) => {
             let ((du0, du1), _) = placed.domain();
-            return Ok((placed.clone(), ((du0, du1), (v0, v1))));
+            // Construct: (these rows have no margin)
+            let rows = (if v0 < seen.0 { close[2] } else { v0 }, if v1 > seen.1 { close[3] } else { v1 });
+            return Ok((placed.clone(), ((du0, du1), rows)));
         }
         other => other.clone(),
     };

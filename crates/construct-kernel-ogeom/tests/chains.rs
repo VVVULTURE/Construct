@@ -218,7 +218,8 @@ fn step(k: &mut OgeomSession, d: &mut Dice, b: BodyH, old: &Skin) -> Result<Step
             let copy = k.transform(b, &m).map_err(|e| refused("mirror", e))?.body;
             let (v, w) = (k.mass(b).unwrap().volume, k.mass(copy).map_err(|e| format!("WRONG mirror: no volume: {e}"))?.volume);
             if (v - w).abs() > 1e-7 * v {
-                no.push(format!("the copy has {w} for {v}"));
+                let about = k.mass(copy).unwrap().about;
+                no.push(format!("the copy has {w} for {v}{}", if about { ", and is said to be about that" } else { "" }));
             }
             if d.of(2) == 0 {
                 return Ok(Step("mirror".into(), copy, no));
