@@ -14,7 +14,6 @@ construct-model.workspace = true
 construct-kernel-ogeom.workspace = true
 construct-io.workspace = true
 construct-drawing.workspace = true
-construct-slice.workspace = true
 construct-script.workspace = true
 construct-fea.workspace = true
 construct-generative.workspace = true

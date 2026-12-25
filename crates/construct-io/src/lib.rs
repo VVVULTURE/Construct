@@ -17,7 +17,6 @@
 
 mod hand;
 pub mod addin;
-pub mod milling;
 pub mod labels;
 pub mod named;
 pub mod advice;

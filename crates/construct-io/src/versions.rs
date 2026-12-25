@@ -309,9 +309,6 @@ pub fn changes(from: &Document, to: &Document) -> Vec<String> {
     if from.callouts != to.callouts {
         out.push("Changed the annotations on the model".into());
     }
-    if from.mill_setups != to.mill_setups {
-        out.push("Changed the milling setups".into());
-    }
     if from.analyses != to.analyses {
         out.push("Changed the analyses".into());
     }

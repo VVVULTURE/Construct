@@ -17,6 +17,7 @@ mod sketcher;
 mod versions;
 mod slicer;
 mod worker;
+mod report;
 mod update;
 mod workspace;
 

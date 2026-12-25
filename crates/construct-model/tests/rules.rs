@@ -215,3 +215,19 @@ fn older_versions_refuse_joins_they_would_misread() {
     assert_eq!(with(j.clone(), JoinOutcome { unloaded: true, ..o.clone() }), 4);
     assert_eq!(with(j, JoinOutcome { smoothing: 1, ..o }), 4);
 }
+
+/// Milling setups, from when Construct made programs for machines, stay in a design as they were, and it is said that they are there.
+#[test]
+fn milling_setups_are_kept_and_told() {
+    let text = Document::new("x").to_json();
+    let old = text.replacen('{', r#"{"mill_setups": [{"id": 1, "name": "Top", "operations": [{"tool": 6.0}]}],"#, 1);
+    let mut doc = Document::from_json(&old).unwrap();
+    let note = doc.unknown_note().unwrap();
+    assert!(note.contains("has milling setups") && note.contains("kept") && !note.contains("newer"), "{note}");
+    assert_eq!(doc.format_needed(), 2);
+    add(&mut doc, prim(block("3", "4", "5"), ["0"; 3], BodyOp::NewBody));
+    let saved: serde_json::Value = serde_json::from_str(&doc.to_json()).unwrap();
+    assert_eq!(saved["mill_setups"], serde_json::from_str::<serde_json::Value>(&old).unwrap()["mill_setups"]);
+    let both = Document::from_json(&old.replacen('{', r#"{"later": 5,"#, 1)).unwrap().unknown_note().unwrap();
+    assert!(both.contains("(later)") && both.contains("milling setups"), "{both}");
+}

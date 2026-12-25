@@ -740,7 +740,7 @@ fn a_draft_on_a_rounded_body_meshes_it_for_no_point() {
     let sides: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.z.abs() < 0.1)).collect();
     let meshed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = meshed.clone();
-    let watch = ogeom::core::progress::Watch::with_sink(move |stage| drop(count.fetch_add(usize::from(stage.starts_with("draft: the whole solid meshed")), std::sync::atomic::Ordering::Relaxed)));
+    let watch = ogeom::core::progress::Watch::with_sink(move |stage| { count.fetch_add(usize::from(stage.starts_with("draft: the whole solid meshed")), std::sync::atomic::Ordering::Relaxed); });
     let o = ogeom::core::progress::watched(&watch, || k.draft(b, &sides, &Frame3::WORLD, DVec3::Z, 0.05)).unwrap().body;
     // a frustum, and sixteen half balls on it
     let (a, z) = (1600.0, (40.0 - 24.0 * 0.05f64.tan()).powi(2));

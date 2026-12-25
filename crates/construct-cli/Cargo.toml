@@ -19,7 +19,6 @@ construct-generative.workspace = true
 construct-geom.workspace = true
 serde_json.workspace = true
 construct-drawing.workspace = true
-construct-slice.workspace = true
 construct-script.workspace = true
 construct-sketch.workspace = true
 glam.workspace = true

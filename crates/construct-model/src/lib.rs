@@ -27,7 +27,6 @@ pub mod measure;
 pub mod animation;
 pub mod motion;
 pub mod rendering;
-pub mod milling;
 pub mod views;
 pub mod sheetmetal;
 pub mod naming;
@@ -3428,9 +3427,6 @@ pub struct Document {
     /// What came out of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<generative::JoinOutcome>,
-    /// How the design is milled (not part of the timeline).
-    #[serde(default, deserialize_with = "milling::from_file", serialize_with = "milling::to_file", skip_serializing_if = "Vec::is_empty")]
-    pub mill_setups: Vec<milling::MillSetup>,
     /// The design is worked on without its history: what is done to bodies goes into one base
     /// feature.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3504,7 +3500,6 @@ impl Default for Document {
             joins: Vec::new(),
             outcomes: Vec::new(),
             unknown: Default::default(),
-            mill_setups: Vec::new(),
             direct: false,
             drawings: Vec::new(),
             sheet_rule: None,
@@ -3631,8 +3626,9 @@ impl Document {
     /// The format the design has to be written in. Versions that only know an older one refuse to
     /// open a newer one, so it is the newer one just where they would drop something without a word.
     pub fn format_needed(&self) -> u32 {
-        // format 1 ends where studies that make shapes, named views, storyboards, annotations and milling setups begin
-        let since_2 = !self.joins.is_empty() || !self.outcomes.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.callouts.is_empty() || !self.mill_setups.is_empty() || !self.unknown.is_empty();
+        // format 1 ends where studies that make shapes, named views, storyboards and annotations begin, and where there is something
+        // this version does not know, the milling setups of versions up to 0.1.0.246 too
+        let since_2 = !self.joins.is_empty() || !self.outcomes.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.callouts.is_empty() || !self.unknown.is_empty();
         // and format 2 where a view chooses its annotations
         let since_3 = self.named_views.iter().any(|v| v.shows.is_some());
         // and format 3 where a step was made under rules it knows nothing of, or a join is of a kind it does not know: it
@@ -3657,8 +3653,13 @@ impl Document {
         if self.unknown.is_empty() {
             return None;
         }
-        let names = self.unknown.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
-        Some(format!("This design has something this version of Construct does not know ({names}), from a newer one perhaps. It is not shown, but it is kept and saved with the design."))
+        // (what was in the program once is told by its name)
+        let mills = self.unknown.contains_key("mill_setups").then_some("This design has milling setups. Construct makes no programs for machines any more: they are not shown, but they are kept and saved with the design.");
+        let names = self.unknown.keys().map(String::as_str).filter(|n| *n != "mill_setups").collect::<Vec<_>>().join(", ");
+        if names.is_empty() {
+            return mills.map(String::from);
+        }
+        Some(format!("This design has something this version of Construct does not know ({names}), from a newer one perhaps. It is not shown, but it is kept and saved with the design.{}", mills.map(|m| format!(" {m}")).unwrap_or_default()))
     }
 }
 

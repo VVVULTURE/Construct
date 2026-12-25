@@ -731,7 +731,6 @@ dependencies = [
  "construct-render",
  "construct-script",
  "construct-sketch",
- "construct-slice",
  "dirs",
  "eframe",
  "egui",
@@ -763,7 +762,6 @@ dependencies = [
  "construct-render",
  "construct-script",
  "construct-sketch",
- "construct-slice",
  "glam 0.34.3",
  "serde_json",
 ]
@@ -835,7 +833,6 @@ dependencies = [
  "construct-params",
  "construct-render",
  "construct-script",
- "construct-slice",
  "epaint",
  "glam 0.34.3",
  "serde",
@@ -928,18 +925,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "construct-slice"
-version = "0.1.0"
-dependencies = [
- "construct-mesh",
- "glam 0.34.3",
- "png",
- "serde",
- "serde_json",
- "zip",
 ]
 
 [[package]]

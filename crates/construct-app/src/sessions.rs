@@ -147,8 +147,6 @@ enum Step {
     File(usize),
     /// Another program changes a file that others are linked to.
     Source(usize, u32),
-    /// Milling setups made at random from the bodies there are.
-    Setups(u64),
     /// Bodies with edges to go from one to the other, made at random.
     Bodies(u64),
 }
@@ -167,9 +165,7 @@ const SCRIPTS: [&str; 5] = [
 ];
 
 const SECOND: u64 = 1_000_000;
-/// From here on: milling setups.
-const MILLING: u64 = 3_000_000;
-/// From here on: drawing sheets, printing and milling, linked designs and forms.
+/// From here on: drawing sheets, printing, linked designs and forms.
 const THIRD: u64 = 2_000_000;
 
 /// From here on: skins between bodies, and rims rounded in one go.
@@ -303,7 +299,7 @@ fn third_round(d: &mut Dice) -> Vec<Step> {
                 }
             }
             1 => {
-                v.extend([Step::Space(space("manufacture")), Step::Tool(["print", "mill"][d.below(2)])]);
+                v.extend([Step::Space(space("manufacture")), Step::Tool({ d.below(2); "print" })]);
                 for _ in 0..3 + d.below(8) {
                     v.push(match d.below(8) {
                         0 => Step::Type(VALUES[d.below(VALUES.len())]),
@@ -620,84 +616,6 @@ fn sizes_hold(doc: &Document) -> Result<[usize; 2], String> {
     Ok([good, at.elapsed().as_millis() as usize])
 }
 
-/// Milling setups made at random or by hand, worked out, written, and the design changed under them.
-fn milling_round(d: &mut Dice) -> Vec<Step> {
-    let mut v = vec![Step::File(d.below(9))];
-    for _ in 0..1 + d.below(3) {
-        v.extend([Step::Tool(["box", "cylinder", "box", "box", "torus", "cone"][d.below(6)]), Step::Click(d.aim(), false)]);
-        if d.below(2) == 0 {
-            v.extend([Step::Dialog(d.part(), d.part()), Step::Type(VALUES[d.below(4)])]);
-        }
-        v.push(Step::Ok);
-        if d.below(2) == 0 {
-            v.extend([Step::Click(d.aim(), false), Step::Tool(["hole", "fillet", "chamfer", "shell"][d.below(4)]), Step::Click(d.aim(), false), Step::Ok]);
-        }
-    }
-    v.push(Step::Tool("mill"));
-    v.push(if d.below(4) > 0 { Step::Setups(d.next()) } else { Step::Called("+ Setup", 0) });
-    for _ in 0..4 + d.below(8) {
-        match d.below(12) {
-            0..3 => v.push(Step::Called("Work out", 0)),
-            3 => v.extend([Step::Called("Work out", 0), Step::Called(["Save programs", "Setup sheet"][d.below(2)], 0)]),
-            4 => v.extend([Step::Called(["Pick bodies", "Use selected", "Pick another"][d.below(3)], d.next() as u32), Step::Click(d.aim(), false), Step::Click(d.aim(), false)]),
-            5 => v.extend([Step::Named(Side::Panel, d.next() as u32, How::Once), Step::Type(VALUES[d.below(VALUES.len())]), Step::Press(Key::Enter)]),
-            6 => v.push(Step::Called(["+ Other side", "+ Setup", "+ Drill", "+ Finish", "+ Clear", "Keep as"][d.below(6)], 0)),
-            7 => v.extend([Step::Called("…", d.next() as u32), Step::Called(["Move up", "Move down", "Copy", "Delete"][d.below(4)], 0)]),
-            8 => v.extend([Step::Space(0), Step::Click(d.aim(), false), Step::Tool(["hole", "fillet", "chamfer", "box"][d.below(4)]), Step::Click(d.aim(), false), Step::Ok, Step::Tool("mill")]),
-            9 => v.push([Step::Undo, Step::Redo][d.below(2)].clone()),
-            10 => v.push(Step::Setups(d.next())),
-            _ => v.push(Step::Named(Side::Panel, d.next() as u32, How::Once)),
-        }
-    }
-    v.push(Step::Called("Work out", 0));
-    v
-}
-
-/// Setups that make sense in themselves; whether they fit the bodies is another matter.
-fn setups(d: &mut Dice, s: &Scene) -> Vec<construct_model::milling::MillSetup> {
-    use construct_model::milling::*;
-    let bodies: Vec<BodyId> = s.bodies.iter().filter(|b| matches!(b.kind, SceneBodyKind::Solid { .. })).map(|b| b.id).collect();
-    let mm = |v: f64| format!("{v} mm");
-    let mut all: Vec<MillSetup> = vec![];
-    for id in 1..2 + d.below(3) as u32 {
-        let side = |d: &mut Dice| [Side::Low, Side::Middle, Side::High][d.below(3)];
-        let sides = |d: &mut Dice| [side(d), side(d), side(d)];
-        let part: Vec<BodyId> = if bodies.is_empty() || d.below(2) == 0 { vec![] } else { vec![bodies[d.below(bodies.len())]] };
-        let fixtures = bodies.iter().filter(|b| !part.is_empty() && !part.contains(b)).copied().filter(|_| d.below(2) == 0).collect();
-        let stock = match d.below(6) {
-            0 => Stock::Box { size: [40.0, 40.0, 40.0].map(|v| mm(v + d.below(30) as f64)), at: sides(d) },
-            1 => Stock::Cylinder { diameter: mm(50.0 + d.below(30) as f64), height: mm(30.0 + d.below(20) as f64), at: side(d) },
-            2 | 3 if id > 1 => Stock::LeftBy(1 + d.below(id as usize - 1) as u32),
-            _ => Stock::Around { side: mm(d.below(12) as f64), above: mm(d.below(5) as f64 / 2.0), below: ["", "1 mm"][d.below(2)].into() },
-        };
-        let axis = [OriginAxis::Z, OriginAxis::Z, OriginAxis::X, OriginAxis::Y][d.below(4)];
-        let mut operations = vec![];
-        for n in 1..2 + d.below(4) as u32 {
-            let step = mm(1.0 + d.below(5) as f64);
-            let (shape, kind) = match d.below(6) {
-                0 | 1 => (CutterShape::Flat, MillKind::Clear(Clear { even: d.below(3) == 0, stepover: 0.1 + 0.1 * d.below(5) as f64 + if d.below(4) == 0 { 0.5 } else { 0.0 }, stepdown: step, leave: mm(0.1 * d.below(6) as f64), bottom: String::new() })),
-                2 | 3 => (CutterShape::Flat, MillKind::Walls(Walls { stepdown: step, ..Default::default() })),
-                4 => (CutterShape::Drill, MillKind::Drill(Drill { largest: ["", "12 mm"][d.below(2)].into(), peck: step })),
-                _ => ([CutterShape::Flat, CutterShape::Ball][d.below(2)], MillKind::Finish(Finish { stepover: mm(0.5 + d.below(4) as f64 / 2.0), along_y: d.below(2) == 0, steep: ["", "", "45 deg", "30 deg", "70 deg"][d.below(5)].into(), ..Default::default() })),
-            };
-            let diameter = [2.0, 3.0, 6.0, 8.0, 10.0][d.below(5)];
-            // (an even load with a thin one takes the machine a day, and the planner minutes)
-            let diameter = if matches!(kind, MillKind::Clear(Clear { even: true, .. })) { f64::max(diameter, 6.0) } else { diameter };
-            // (a number for each sort and size)
-            let number = 100 * shape as u32 + diameter as u32;
-            operations.push(MillOperation { id: n, name: format!("Step {n}"), off: d.below(6) == 0, cutter: Cutter { name: "any".into(), shape, diameter, flute_length: 80.0, number, ..Default::default() }, kind, ..Default::default() });
-        }
-        let zero = match d.below(4) { 0 => Zero::Origin, 1 => Zero::Part(sides(d)), 2 => Zero::Point(AlignOn::Place { place: ["width", "3 mm", "0"].map(String::from) }), _ => Zero::Stock(sides(d)) };
-        all.push(MillSetup { id, name: format!("Setup {id}"), bodies: part, fixtures, stock, up: Up::Along { axis, against: d.below(2) == 0 }, turned: ["", "", "90 deg", "30 deg"][d.below(4)].into(), zero, wcs: 54 + d.below(6) as u8, operations, ..Default::default() });
-    }
-    all
-}
-
-/// A refusal that is the planner's own fault: it made a program that must not be run.
-fn unsound(e: &str) -> bool {
-    [" cuts ", "is a rapid move", "in material over", "cannot be read", "is not known here", "broke down", "kernel failed"].iter().any(|w| e.contains(w))
-}
-
 /// Files for a session to take: designs that have others in them, and changed ones.
 fn linked(dir: &Path) {
     for (n, name) in ["bracket", "pin", "tray"].iter().enumerate() {
@@ -731,9 +649,6 @@ fn plan(seed: u64) -> Vec<Step> {
     }
     if seed >= SKINS {
         return skin_round(&mut d);
-    }
-    if seed >= MILLING {
-        return milling_round(&mut d);
     }
     if seed >= THIRD {
         return third_round(&mut d);
@@ -1251,22 +1166,6 @@ impl Run {
                 self.a.fit();
                 self.a.cam.pitch = 0.6;
             }
-            Step::Setups(n) => {
-                // nothing is milled from a design with errors
-                while self.a.sketch.is_none() && self.a.dialog.is_none() && self.a.scene.as_ref().is_some_and(|s| s.errors() > 0) && self.a.hist.undo_len() > 0 {
-                    self.a.undo();
-                    self.shown();
-                }
-                if let Some(s) = self.a.scene.clone().filter(|_| self.a.sketch.is_none() && self.a.dialog.is_none()) {
-                    let all = setups(&mut Dice(*n), &s);
-                    let first = all[*n as usize % all.len()].id;
-                    self.a.apply(Command::SetMillSetups { setups: all });
-                    self.a.mills_open(first);
-                    self.shown();
-                    // the panel asks the engine once it is drawn
-                    (0..3).for_each(|_| self.frame(vec![]));
-                }
-            }
             Step::Called(name, n) => {
                 let there: Vec<super::logic::Widget> = self.there().into_iter().filter(|w| w.name.starts_with(name)).collect();
                 if !there.is_empty() {
@@ -1305,7 +1204,7 @@ impl Run {
     /// Lets what runs beside the app come to its end: sheets, simulations, exports.
     fn settle(&mut self) {
         let since = Instant::now();
-        while self.a.sheet_waits() || self.a.sim_rx.is_some() || self.a.mills_wait() {
+        while self.a.sheet_waits() {
             self.a.pump();
             assert!(since.elapsed().as_secs() < 120, "a sheet or a simulation goes on and on");
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1482,13 +1381,6 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
     rfd::written();
     if seed >= THIRD {
         linked(&folder("linked"));
-        // long enough for what is milled here
-        r.a.mill_settings.tool.flute_length = 60.0;
-        if seed >= MILLING {
-            // the whole panel at once
-            r.size = egui::vec2(2600.0, 2200.0);
-            r.frame(vec![]);
-        }
     }
     for (i, s) in steps.iter().enumerate() {
         let began = Instant::now();
@@ -1565,9 +1457,6 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
                 return Err(format!("a program that must not be run: step {i} {s:?}: {t}"));
             }
         }
-        if let Some(e) = r.a.mills_refusal().filter(|e| unsound(e)) {
-            return Err(format!("a milling program that must not be run: step {i} {s:?}: {e}"));
-        }
         logged = r.a.log.len();
         for p in rfd::written() {
             // some are written by the worker, after this
@@ -1620,23 +1509,6 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
     *seen.made.entry("Solids as large as drawn".into()).or_default() += good;
     *seen.made.entry("Milliseconds for that".into()).or_default() += took;
     baking_holds(&last, seed, seen)?;
-    if (MILLING..SKINS).contains(&seed) {
-        // every setup, from the file, with an engine that knows nothing yet
-        let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
-        construct_io::wire_engine(&mut e);
-        let scene = e.recompute(&read);
-        for s in &read.mill_setups {
-            if construct_model::milling::mark(&read, s.id) != construct_model::milling::mark(&last, s.id) {
-                return Err(format!("{} counts as changed after saving and opening", s.name));
-            }
-            let post = construct_slice::tools::Post::ALL[seed as usize % 4];
-            match construct_io::milling::job(&read, &scene, &mut e, &s.name).and_then(|j| j.work(post)) {
-                Ok(_) => *seen.made.entry("Milling programs".into()).or_default() += 1,
-                Err(e) if unsound(&e) => return Err(format!("a milling program that must not be run: {e}")),
-                Err(e) => seen.said.entry(sort_of(&e)).or_insert((0, seed, e.clone())).0 += 1,
-            }
-        }
-    }
     let last_view = r.view();
     let steps = r.a.hist.undo_len();
     for k in 0..steps {
@@ -1712,7 +1584,7 @@ fn shorten(seed: u64, mut steps: Vec<Step>, fault: String) -> (Vec<Step>, String
 /// A few in every run of the tests.
 #[test]
 fn a_few_random_sessions() {
-    for seed in (0..14).chain(SECOND..SECOND + 14).chain(THIRD..THIRD + 8).chain(MILLING..MILLING + 6).chain(SKINS..SKINS + 10).chain(ROUNDS..ROUNDS + 10).chain([10767]) {
+    for seed in (0..14).chain(SECOND..SECOND + 14).chain(THIRD..THIRD + 8).chain(SKINS..SKINS + 10).chain(ROUNDS..ROUNDS + 10).chain([10767]) {
         if let Err(e) = tried(seed, &plan(seed), &mut Seen::default()) {
             let (steps, e) = shorten(seed, plan(seed), e);
             panic!("session {seed}: {e}\n{steps:#?}");

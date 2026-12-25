@@ -2,7 +2,7 @@
 //! say what is required, what is optional and what is still missing. Faces can be picked before
 //! or after the step that uses them.
 use super::*;
-use construct_slice::report;
+use crate::report;
 use construct_fea::Field;
 use construct_params::Dim;
 
@@ -1643,7 +1643,7 @@ impl App {
 
     /// True while a study is being solved.
     pub(super) fn solving(&self) -> bool {
-        self.stress_rx.is_some() || self.swing_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.milling() || self.sim.light.running() || self.sim.join.running() || self.sim.tries.running()
+        self.stress_rx.is_some() || self.swing_rx.is_some() || self.thermal_rx.is_some() || self.buckle_rx.is_some() || self.interference_rx.is_some() || self.sim.light.running() || self.sim.join.running() || self.sim.tries.running()
     }
 
     /// A click on the model while a step is picking its faces. False when none is.

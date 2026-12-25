@@ -22,8 +22,6 @@ use std::time::Instant;
 mod sim;
 #[path = "light.rs"]
 mod light;
-#[path = "millui.rs"]
-mod millui;
 #[path = "direct.rs"]
 mod direct;
 #[path = "finder.rs"]
@@ -36,8 +34,6 @@ mod blendui;
 mod chain;
 #[path = "roundui.rs"]
 mod roundui;
-#[path = "postui.rs"]
-mod postui;
 #[path = "scanui.rs"]
 mod scanui;
 #[path = "organicui.rs"]
@@ -311,7 +307,6 @@ pub struct App {
     slow: slow::Slow,
     clock: Arc<crate::clock::Asked>,
     started: Instant,
-    camlib: CamLib,
     confirm_bake: bool,
     /// The state whose last step was asked to go into the base feature.
     settling: Option<u64>,
@@ -330,14 +325,6 @@ pub struct App {
     motion: motion::MotionUi,
     stage: animate::Stage,
     convert: Option<sheetrule::ConvertUi>,
-    mill_settings: construct_slice::cam::MillSettings,
-    cam_preview: Option<construct_slice::cam::Toolpath>,
-    mills: millui::Mills,
-    sim_rx: Option<std::sync::mpsc::Receiver<Result<construct_slice::cam::Simulation, String>>>,
-    /// The last stock simulation, with the settings and the model (`scene_rev`) it was run for.
-    simulated: Option<(construct_slice::cam::MillSettings, u64, Option<construct_slice::cam::Simulation>)>,
-    cut_kerf: f64,
-    cut_tabs: construct_slice::tabs::Tabs,
     /// While sketching: clicks project body faces and edges into the sketch.
     project_mode: bool,
     sim: sim::SimUi,
@@ -401,8 +388,6 @@ pub struct App {
     confirm: Option<Confirm>,
     /// The version history window, when open.
     pub(crate) versions: Option<crate::versions::Versions>,
-    /// The machines of one's own that milling programs are written for.
-    posts: postui::Posts,
     scan: scanui::ScanUi,
     organic: organicui::OrganicUi,
     /// The meshes to print, looked over.
@@ -556,14 +541,11 @@ impl App {
         }
         apply_style(&cc.egui_ctx);
         let ui_cfg = crate::workspace::UiSettings::load();
-        let (posts, base) = postui::Posts::load(crate::workspace::UiSettings::path().and_then(|p| p.parent().map(|d| d.join("posts.json"))));
         let mut app = App {
             worker: Worker::spawn(cc.egui_ctx.clone()),
             wgpu: cc.wgpu_render_state.clone(),
             watch: cc.wgpu_render_state.as_ref().map(|rs| card::Watch::over(rs, &cc.egui_ctx)).unwrap_or_default(),
             ui_cfg,
-            posts,
-            camlib: CamLib { post: base, ..CamLib::load() },
             home_ui: HomeUi::new(crate::home::data_dir()),
             addins: addin_dir().map(|d| construct_io::addin::scan(&d)).unwrap_or_default(),
             scripts: addin_dir().map(|d| script::scan(&d)).unwrap_or_default(),
@@ -647,7 +629,6 @@ impl App {
             wgpu: None,
             model_extent: 100.0,
             model_box: (glam::Vec3::splat(-30.0), glam::Vec3::splat(30.0)),
-            camlib: CamLib::of(None),
             confirm_bake: false,
             settling: None,
             addins: vec![],
@@ -662,13 +643,6 @@ impl App {
             motion: Default::default(),
             stage: Default::default(),
             convert: None,
-            mill_settings: construct_slice::cam::MillSettings::default(),
-            cam_preview: None,
-            mills: Default::default(),
-            sim_rx: None,
-            simulated: None,
-            cut_kerf: 0.2,
-            cut_tabs: Default::default(),
             project_mode: false,
             sim: Default::default(),
             cube_hold: None,
@@ -716,7 +690,6 @@ impl App {
             search_rows: vec![],
             confirm: None,
             versions: None,
-            posts: Default::default(),
             scan: Default::default(),
             organic: Default::default(),
             checks: Default::default(),
@@ -968,7 +941,6 @@ impl App {
                 }
                 Done::Stopped { rev } => self.work_stopped(rev),
                 Done::Sheet { face, result } => self.sheet_checked(face, result),
-                Done::Milling { number, result } => self.mills_given(number, result),
                 Done::Settled { rev, result } => self.settled(rev, result),
                 Done::Measured { number, result } => self.measured(number, result),
                 Done::Fine { number, result } => self.scan_model(number, result),
@@ -1057,10 +1029,9 @@ impl App {
             ui_cfg: old.ui_cfg, customize: old.customize, prefs: old.prefs, prefs_changed: old.prefs_changed, update: old.update, scale_set: old.scale_set,
             show_params: old.show_params, home: old.home, home_ui: old.home_ui, left: old.left, deleting: old.deleting, confirm: old.confirm,
             allow_close: old.allow_close, last_autosave: old.last_autosave, titled: old.titled, busy_at: old.busy_at, last_tool: old.last_tool,
-            addins: old.addins, scripts: old.scripts, script: old.script.without_run(), camlib: old.camlib, posts: old.posts, slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
+            addins: old.addins, scripts: old.scripts, script: old.script.without_run(), slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
             cube_hold: old.cube_hold, show_grid: old.show_grid, show_sketches: old.show_sketches,
-            mill_settings: old.mill_settings,
-            cut_kerf: old.cut_kerf, cut_tabs: old.cut_tabs, clearance: old.clearance,
+            clearance: old.clearance,
             export_chord: old.export_chord, stress_view: old.stress_view, thermal_view: old.thermal_view, script_events: old.script_events,
             script_last: old.script_last, script_held: old.script_held, script_resume: old.script_resume, script_solving: old.script_solving,
             ..App::blank()
@@ -3772,7 +3743,7 @@ impl App {
                     self.dialog_pick(hit, local(p));
                 } else if self.select.boundary.is_some() {
                     self.bound_click(&hit);
-                } else if self.sim_click(&hit) || self.mills_click(&hit) || self.look_click(&hit) {
+                } else if self.sim_click(&hit) || self.look_click(&hit) {
                 } else if let Some(x) = self.over_part.take() {
                     self.toggle_sel(x, modifiers.shift || modifiers.ctrl);
                 } else if let Some(f) = self.over_feature {
@@ -4004,7 +3975,7 @@ impl App {
         self.sim_arrows(&painter);
         self.scan_scale(&painter);
         self.generative_canvas(ui, &painter, rect, size);
-        if let Some(t) = self.sim_prompt().or_else(|| self.mills_prompt()) {
+        if let Some(t) = self.sim_prompt() {
             painter.text(rect.center_top() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(15.0), Color32::from_rgb(255, 220, 120));
         }
         if let Some((_, what)) = &self.waiting {
@@ -5048,7 +5019,6 @@ impl App {
         self.drawn_of().hash(&mut h);
         (self.ui_cfg.visual_style, self.cam_rev).hash(&mut h);
         self.scan_key().hash(&mut h);
-        self.mills_key().hash(&mut h);
         // (bodies that only stand elsewhere are drawn as they are, where they stand)
         (self.stage.on, if self.stage.quick { 0 } else { self.stage.count }).hash(&mut h);
         self.ui_cfg.space.hash(&mut h);
@@ -5214,32 +5184,7 @@ impl App {
             }
             self.draw_around(&mut tris, &mut dd);
             self.scan_draw(&mut tris);
-            self.mills_draw(&mut dd);
             self.generative_draw(&mut dd, &mut tris);
-            // CAM toolpath preview
-            if let Some(tp) = &self.cam_preview {
-                for p in &tp.passes {
-                    let col = match p.kind {
-                        construct_slice::cam::MoveKind::Rough => [0.95, 0.65, 0.2],
-                        construct_slice::cam::MoveKind::Finish => [0.3, 0.9, 0.4],
-                        construct_slice::cam::MoveKind::Drill => [0.9, 0.3, 0.9],
-                    };
-                    if p.kind == construct_slice::cam::MoveKind::Drill {
-                        let c = p.pts[0];
-                        for z in [p.z, tp.stock_max.z + 2.0] {
-                            dd.lines.push(Vtx { pos: [c.x as f32, c.y as f32, z as f32], nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col });
-                        }
-                        continue;
-                    }
-                    let n = p.pts.len();
-                    let segs = if p.closed { n } else { n.saturating_sub(1) };
-                    for i in 0..segs {
-                        for q in [p.pts[i], p.pts[(i + 1) % n]] {
-                            dd.lines.push(Vtx { pos: [q.x as f32, q.y as f32, p.z as f32], nrm: [0.0; 3], fin: crate::gpu::NO_FINISH, col });
-                        }
-                    }
-                }
-            }
             // joints: a short axis line at each joint origin
             for (o, d) in s.joints.values() {
                 for p in [*o - *d * 8.0, *o + *d * 8.0] {
@@ -8346,297 +8291,6 @@ impl App {
         }
     }
 
-    /// Saved print settings, and filaments that set temperatures and speed.
-    fn make_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for (i, (icon, l)) in [("print", "Additive"), ("mill", "Subtractive")].iter().enumerate() {
-                let on = self.camlib.tab == i as u8;
-                let r = ui.add(egui::Button::selectable(on, format!("    {l}")).min_size(egui::vec2(120.0, 28.0)));
-                crate::icons::paint(ui.painter(), egui::Rect::from_min_size(r.rect.min + egui::vec2(6.0, 5.0), egui::vec2(18.0, 18.0)), icon);
-                if r.clicked() {
-                    self.camlib.tab = i as u8;
-                }
-            }
-        });
-        ui.separator();
-        if self.camlib.tab == 1 {
-            ui.heading("Make · Mill");
-            let Some(s) = self.scene.clone() else { return };
-            self.mills_ui(ui, &s);
-            ui.separator();
-            let more = egui::CollapsingHeader::new("Without a setup").show(ui, |ui| {
-                ui.label(RichText::new("2.5D roughing, wall finishing and drilling with one cutter, Z up and zero at the design's origin. These settings are not kept with the design.").weak().small());
-                let r = ui.button("Keep as a setup").on_hover_text("a setup in the design with this stock, cutter and these speeds");
-                sim::mark(ui, "mill-keep", &r);
-                if r.clicked() {
-                    self.keep_as_setup();
-                }
-                self.mill_ui(ui, &s);
-            });
-            sim::mark(ui, "mill-without", &more.header_response);
-            return;
-        }
-        self.print_ui(ui);
-    }
-
-    /// Cutter library, starting speeds and feeds, and the post-processor.
-    fn cam_library_ui(&mut self, ui: &mut egui::Ui) {
-        use construct_slice::tools::{WORK_MATERIALS, speeds_feeds};
-        let lib = &mut self.camlib;
-        let mut picked = None;
-        ui.horizontal(|ui| {
-            ui.label("Cutter");
-            egui::ComboBox::from_id_salt("cam_tool")
-                .width(190.0)
-                .selected_text(lib.selected.and_then(|i| lib.tools.get(i)).map(|t| t.name.as_str()).unwrap_or("Custom"))
-                .show_ui(ui, |ui| {
-                    for (i, t) in lib.tools.iter().enumerate() {
-                        if ui.selectable_label(lib.selected == Some(i), &t.name).on_hover_text(format!("T{} · {} · Ø{} mm · {} flutes · {} mm flutes", t.number, t.kind.label(), t.diameter, t.flutes, t.flute_length)).clicked() {
-                            picked = Some(i);
-                        }
-                    }
-                });
-        });
-        if let Some(i) = picked {
-            lib.selected = Some(i);
-            self.mill_settings.tool = lib.tools[i].cam_tool();
-        }
-        ui.horizontal(|ui| {
-            ui.label("Material");
-            egui::ComboBox::from_id_salt("cam_work").width(150.0).selected_text(WORK_MATERIALS[lib.material].0).show_ui(ui, |ui| {
-                for (i, m) in WORK_MATERIALS.iter().enumerate() {
-                    ui.selectable_value(&mut lib.material, i, m.0);
-                }
-            });
-            ui.label("max rpm");
-            ui.add(egui::DragValue::new(&mut lib.max_rpm).range(1000.0..=60000.0).speed(100.0));
-        });
-        let tool = lib.selected.and_then(|i| lib.tools.get(i)).cloned();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(tool.is_some(), egui::Button::new("Set speeds & feeds")).on_hover_text("Starting values for the cutter and material; adjust for your machine").clicked()
-                && let Some(t) = &tool
-                && let Some(sf) = speeds_feeds(t, WORK_MATERIALS[lib.material].0, lib.max_rpm)
-            {
-                let m = &mut self.mill_settings;
-                m.spindle_rpm = sf.rpm;
-                m.feed = sf.feed;
-                m.plunge_feed = sf.plunge;
-                m.stepdown = sf.stepdown;
-                if sf.stepover > 0.0 {
-                    m.stepover = sf.stepover;
-                }
-                lib.note = format!("{:.0} rpm{}, {:.0} mm/min, {} mm deep", sf.rpm, if sf.rpm_limited { " (spindle limit)" } else { "" }, sf.feed, sf.stepdown);
-            }
-        });
-        if !lib.note.is_empty() {
-            ui.label(RichText::new(&lib.note).small().weak());
-        }
-        let mut save_err = None;
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut lib.new_name).hint_text("name").desired_width(120.0));
-            if ui.add_enabled(!lib.new_name.trim().is_empty(), egui::Button::new("Save cutter")).on_hover_text("Add the current tool settings to the library").clicked() {
-                let t = &self.mill_settings.tool;
-                let name = lib.new_name.trim().to_string();
-                let number = lib.tools.iter().map(|t| t.number).max().unwrap_or(0) + 1;
-                let entry = construct_slice::tools::LibTool { name: name.clone(), kind: construct_slice::tools::CutterKind::FlatEnd, diameter: t.diameter, flutes: t.flutes, flute_length: t.flute_length, stickout: t.flute_length + t.diameter * 2.0, carbide: true, number };
-                match lib.tools.iter().position(|x| x.name == name) {
-                    Some(i) => {
-                        lib.tools[i] = construct_slice::tools::LibTool { number: lib.tools[i].number, ..entry };
-                        lib.selected = Some(i);
-                    }
-                    None => {
-                        lib.tools.push(entry);
-                        lib.selected = Some(lib.tools.len() - 1);
-                    }
-                }
-                lib.new_name.clear();
-                save_err = lib.save().err();
-            }
-        });
-        if let Some(e) = save_err {
-            self.error(format!("Could not save the tool library: {e}"));
-        }
-    }
-
-    fn save_setup_sheet(&mut self, s: &Scene) {
-        let tp = match construct_slice::cam::plan(&construct_io::print_mesh(s), &self.mill_settings) {
-            Ok(tp) => tp,
-            Err(e) => return self.error(e),
-        };
-        let (_, st) = construct_slice::cam::mill_gcode(&tp);
-        // only what still holds: the cutter as the library has it, the simulation of this very job
-        let cutter = self.camlib.selected.and_then(|i| self.camlib.tools.get(i)).filter(|t| t.cam_tool() == self.mill_settings.tool);
-        let simulation = self.simulated.as_ref().filter(|(m, rev, _)| *m == self.mill_settings && *rev == self.scene_rev).and_then(|x| x.2.as_ref());
-        let job = construct_slice::sheet::Job { design: &self.doc.meta.name, cutter: cutter.map(|t| (t.number, t.name.as_str())), post: self.camlib.post.label(), simulation };
-        let page = construct_slice::sheet::setup_sheet(&tp, &st, &job);
-        // a scripted run saves beside its picture instead of opening a window
-        let path = match &self.shot {
-            Some(p) => Some(p.path.with_extension("html")),
-            None => rfd::FileDialog::new().add_filter("Web page", &["html"]).set_file_name(format!("{} - setup sheet.html", self.doc.meta.name)).save_file(),
-        };
-        if let Some(p) = path {
-            match std::fs::write(&p, page) {
-                Ok(()) => self.info(format!("Saved {}", p.display())),
-                Err(e) => self.error(format!("{}: {e}", p.display())),
-            }
-        }
-        self.cam_rev += 1;
-        self.cam_preview = Some(tp);
-    }
-
-    fn mill_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
-        self.machine_ui(ui);
-        ui.strong("Tool and material");
-        self.cam_library_ui(ui);
-        let m = &mut self.mill_settings;
-        ui.add(egui::Slider::new(&mut m.tool.diameter, 0.5..=25.0).text("tool Ø mm"));
-        ui.add(egui::Slider::new(&mut m.tool.flute_length, 2.0..=80.0).text("flute length mm"));
-        let mut so = m.stepover * 100.0;
-        if ui.add(egui::Slider::new(&mut so, 5.0..=100.0).text("stepover % of Ø")).changed() {
-            m.stepover = so / 100.0;
-        }
-        ui.add(egui::Slider::new(&mut m.stepdown, 0.1..=10.0).text("stepdown mm"));
-        ui.add(egui::Slider::new(&mut m.allowance, 0.0..=2.0).text("roughing allowance mm"));
-        ui.checkbox(&mut m.finish, "finishing pass on walls");
-        ui.add(egui::Slider::new(&mut m.stock_margin, 0.0..=30.0).text("stock margin mm"));
-        ui.add(egui::Slider::new(&mut m.stock_top, 0.0..=10.0).text("stock above part mm"));
-        ui.add(egui::Slider::new(&mut m.drill_max_diameter, 0.0..=25.0).text("drill holes up to Ø mm"));
-        ui.add(egui::Slider::new(&mut m.spindle_rpm, 1000.0..=30000.0).text("spindle rpm"));
-        ui.add(egui::Slider::new(&mut m.feed, 50.0..=5000.0).text("feed mm/min"));
-        ui.add(egui::Slider::new(&mut m.plunge_feed, 20.0..=2000.0).text("plunge mm/min"));
-        ui.horizontal(|ui| {
-            if ui.button("Preview toolpaths").clicked() {
-                match construct_slice::cam::plan(&construct_io::print_mesh(s), &self.mill_settings) {
-                    Ok(tp) => {
-                        let (_, st) = construct_slice::cam::mill_gcode(&tp);
-                        self.info(format!("{} passes, {} holes, about {:.1} min{}", tp.passes.len(), tp.holes.len(), st.time_min, if tp.narrow > 0 { format!("; not drilled, as narrower than the tool: {}", tp.narrow) } else { String::new() }));
-                        if let Some(t) = tp.comes_loose() {
-                            self.info(format!("Mind how the part is held: {t}"));
-                        }
-                        self.cam_rev += 1;
-                        self.cam_preview = Some(tp);
-                    }
-                    Err(e) => self.error(e),
-                }
-            }
-            let b = ui.add_enabled(self.sim_rx.is_none(), egui::Button::new("Simulate stock")).on_hover_text("cut the stock along the toolpath and look for gouges and material left");
-            sim::mark(ui, "cam-sim", &b);
-            if b.clicked() {
-                let mesh = construct_io::print_mesh(s);
-                let ms = self.mill_settings.clone();
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let r = construct_slice::cam::plan(&mesh, &ms).and_then(|tp| construct_slice::cam::simulate(&mesh, &tp, (ms.tool.diameter / 30.0).max(0.05), 2.0 * ms.cell));
-                    let _ = tx.send(r);
-                });
-                self.sim_rx = Some(rx);
-                self.simulated = Some((self.mill_settings.clone(), self.scene_rev, None));
-            }
-            if self.cam_preview.is_some() && ui.button("Hide").clicked() {
-                self.cam_rev += 1;
-                self.cam_preview = None;
-            }
-            if ui.button("Save G-code…").clicked() {
-                let mesh = construct_io::print_mesh(s);
-                match construct_slice::cam::plan(&mesh, &self.mill_settings) {
-                    Ok(tp) => {
-                        let (g, st) = construct_slice::cam::mill_gcode(&tp);
-                        let number = self.camlib.selected.and_then(|i| self.camlib.tools.get(i)).map(|t| t.number).unwrap_or(1);
-                        let g = construct_slice::tools::post_process(&g, self.camlib.post, number);
-                        // the program as it will be written, followed as the machine would
-                        let bad = construct_slice::cam::check(&mesh, &tp, &g).map_or_else(Some, |sim| sim.fault());
-                        if let Some(why) = bad {
-                            self.error(format!("Not saved, as it must not be run: {why}"));
-                        } else if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode", "tap", self.posts.ending()]).set_file_name(format!("{}.{}", self.doc.meta.name, self.posts.ending())).save_file() {
-                            let t = self.camlib.selected.and_then(|i| self.camlib.tools.get(i));
-                            let used = construct_slice::ownpost::Named { number, name: t.map(|t| t.name.clone()).unwrap_or_default(), diameter: self.mill_settings.tool.diameter };
-                            let g = self.posts.write(&g, &self.doc.meta.name, &[used]);
-                            match g.map_err(std::io::Error::other).and_then(|g| std::fs::write(&p, g)) {
-                                Ok(()) => {
-                                    self.info(format!("cutting {:.0} mm, about {:.1} min: {}", st.cutting_length, st.time_min, p.display()));
-                                    if let Some(t) = tp.comes_loose() {
-                                        self.info(format!("Mind how the part is held: {t}"));
-                                    }
-                                }
-                                Err(e) => self.error(format!("{}: {e}", p.display())),
-                            }
-                        }
-                        self.cam_rev += 1;
-                        self.cam_preview = Some(tp);
-                    }
-                    Err(e) => self.error(e),
-                }
-            }
-        });
-        let b = ui.button("Setup sheet…").on_hover_text("a page for the machine: the stock, where zero is, the cutter, and each step with its time");
-        sim::mark(ui, "cam-sheet", &b);
-        self.take_marks(ui);
-        if b.clicked() {
-            self.save_setup_sheet(s);
-        }
-        if let Some(rx) = &self.sim_rx {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("simulating…");
-            });
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            if let Ok(r) = rx.try_recv() {
-                self.sim_rx = None;
-                match r {
-                    Ok(sim) => {
-                        let msg = format!(
-                            "{:.0} mm³ removed; {}; up to {:.3} mm left on the part (mean {:.3}); of what this cutter can reach {:.0} mm³ left, up to {:.3} mm",
-                            sim.removed_volume,
-                            if sim.gouged_cells == 0 { "no gouges".to_string() } else { format!("GOUGES in {} cells, up to {:.3} mm", sim.gouged_cells, sim.max_gouge) },
-                            sim.max_rest,
-                            sim.mean_rest,
-                            sim.uncut_volume,
-                            sim.max_uncut
-                        );
-                        if sim.gouged_cells == 0 {
-                            self.info(msg);
-                        } else {
-                            self.error(msg);
-                        }
-                        if let Some(x) = &mut self.simulated {
-                            x.2 = Some(sim);
-                        }
-                    }
-                    Err(e) => self.error(e),
-                }
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.cut_kerf).range(0.0..=5.0).speed(0.01).prefix("kerf ").suffix(" mm"));
-            let t = &mut self.cut_tabs;
-            ui.add(egui::DragValue::new(&mut t.count).range(0..=50).speed(0.05).prefix("tabs ")).on_hover_text("bridges left uncut on each outline, so that the part stays in the sheet; 0 for none");
-            if t.count > 0 {
-                ui.add(egui::DragValue::new(&mut t.width).range(0.0..=50.0).speed(0.05).prefix("each ").suffix(" mm"));
-            }
-            if ui.button("Profile cut G-code (laser/waterjet)…").clicked() {
-                let c = construct_slice::cam::CutSettings { kerf: self.cut_kerf, tabs: self.cut_tabs, ..Default::default() };
-                let mesh = construct_io::print_mesh(s);
-                let job = construct_slice::cam::profile_cut(&mesh, &c).and_then(|j| construct_slice::check::cut(&mesh, &c, &j.1).map(|_| j).map_err(|e| format!("not written: {e}")));
-                match job {
-                    Ok((loops, g, len)) => {
-                        let small = construct_slice::cam::cut_left_out(&mesh, &c, &loops);
-                        if let Some((at, size)) = small.first() {
-                            self.error(format!("not cut: {} too small for this cut; the first is {size:.2} mm large at x {:.2}, y {:.2}", if small.len() == 1 { "1 place".into() } else { format!("{} places", small.len()) }, at.x, at.y));
-                        }
-                        if let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["nc", "gcode"]).set_file_name(format!("{}-cut.nc", self.doc.meta.name)).save_file() {
-                            match std::fs::write(&p, g) {
-                                Ok(()) => self.info(format!("{} contours, {len:.0} mm of cut: {}", loops.len(), p.display())),
-                                Err(e) => self.error(format!("{}: {e}", p.display())),
-                            }
-                        }
-                    }
-                    Err(e) => self.error(e),
-                }
-            }
-        });
-        ui.label(RichText::new("Check toolpaths in a simulator before cutting: no machine has run them yet.").weak().small());
-    }
-
     fn params_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_params;
         let s = self.scene.clone();
@@ -9452,7 +9106,6 @@ impl App {
         if self.ui_cfg.space != sp {
             self.ui_cfg.space = sp;
             self.sim.pick = None;
-            self.mills_leave();
             self.looks.brush = None;
             self.save_ui();
         }
@@ -9515,10 +9168,7 @@ impl App {
                 self.sim.pick = None;
                 self.sim.tab = ["stress", "thermal", "interference", "lightest"].iter().position(|x| *x == k).unwrap_or(0) as u8;
             }
-            "print" | "mill" => {
-                self.set_space(Space::Manufacture);
-                self.camlib.tab = (k == "mill") as u8;
-            }
+            "print" => self.set_space(Space::Manufacture),
             "appearance" | "scene" => self.set_space(Space::Render),
             "capture" => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name("render.png").save_file() {
@@ -10883,9 +10533,6 @@ impl App {
                     self.pick_sketch_plane = false;
                     self.waiting = None;
                     self.sim.pick = None;
-                    if self.mills_leave() {
-                        continue;
-                    }
                     self.sim.join.stop_picking();
                     self.measuring.on = false;
                     if self.looks.brush.take().is_none() && self.dialog.is_none() {
@@ -11591,7 +11238,7 @@ impl eframe::App for App {
                         self.sketch_panel(ui);
                     } else {
                         match self.ui_cfg.space {
-                            Space::Manufacture => self.make_panel(ui),
+                            Space::Manufacture => self.print_ui(ui),
                             Space::Simulation => {
                                 self.simulation_panel(ui);
                             }
@@ -11618,7 +11265,6 @@ impl eframe::App for App {
         if self.versions.is_some() {
             self.versions_window(&ctx);
         }
-        self.post_window(&ctx);
         self.scan_window(&ctx);
         self.organic_window(&ctx);
         self.prefs_window(&ctx);
@@ -11988,14 +11634,8 @@ impl App {
                 self.win_start = Some(w);
             }
             if let Some(sp) = shot.space.take() {
-                // "mill" opens Manufacture on its subtractive tab
-                let key = if sp == "mill" { "manufacture" } else { sp.as_str() };
-                if let Some(s) = Space::ALL.into_iter().find(|s| s.key() == key) {
+                if let Some(s) = Space::ALL.into_iter().find(|s| s.key() == sp) {
                     self.ui_cfg.space = s;
-                }
-                if sp == "mill" {
-                    self.camlib.tab = 1;
-                    self.camlib.selected = Some(4);
                 }
             }
             let shot = self.shot.as_mut().unwrap();
@@ -12038,7 +11678,7 @@ impl App {
             shot.input_ready = true;
         }
         // scripted input: one step a frame, each once the model has caught up
-        if self.script_solving && !self.solving() && self.sim_rx.is_none() {
+        if self.script_solving && !self.solving() {
             (self.script_solving, self.script_resume) = (false, None);
         }
         let shot = self.shot.as_mut().unwrap();
@@ -13354,36 +12994,6 @@ impl RayTrace {
 /// Where add-ins live: next to the toolbar settings.
 fn addin_dir() -> Option<std::path::PathBuf> {
     crate::workspace::UiSettings::path().and_then(|p| p.parent().map(|d| d.join("addins")))
-}
-
-struct CamLib {
-    /// Manufacture panel tab: 0 additive, 1 subtractive
-    tab: u8,
-    tools: Vec<construct_slice::tools::LibTool>,
-    selected: Option<usize>,
-    material: usize,
-    max_rpm: f64,
-    post: construct_slice::tools::Post,
-    new_name: String,
-    note: String,
-    path: Option<std::path::PathBuf>,
-}
-
-impl CamLib {
-    /// The saved library (next to the toolbar settings), or the built-in one.
-    fn load() -> CamLib {
-        CamLib::of(crate::workspace::UiSettings::path().and_then(|p| p.parent().map(|d| d.join("tools.json"))))
-    }
-    fn of(path: Option<PathBuf>) -> CamLib {
-        let tools = path.as_deref().and_then(|p| construct_slice::tools::load_library(p).ok()).unwrap_or_else(construct_slice::tools::builtin_library);
-        CamLib { tab: 0, tools, selected: None, material: 0, max_rpm: 24000.0, post: construct_slice::tools::Post::Generic, new_name: String::new(), note: String::new(), path }
-    }
-    fn save(&self) -> Result<(), String> {
-        match &self.path {
-            Some(p) => construct_slice::tools::save_library(p, &self.tools),
-            None => Err("no settings folder".into()),
-        }
-    }
 }
 
 #[cfg(test)]

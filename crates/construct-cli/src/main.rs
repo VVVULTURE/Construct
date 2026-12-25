@@ -4,7 +4,6 @@ use construct_io::ExportFormat;
 use construct_model::Document;
 use construct_model::command::{Command, History};
 use construct_model::engine::{Engine, Scene, SceneBodyKind};
-use construct_slice::ownpost::{Named, OwnPost};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -34,15 +33,6 @@ USAGE:
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--bolt-circles] [--no-dims] [--parts] [--explode F] [--named NAME]... [--annotations FILE.json] [--logo FILE.png] [--row NAME=TEXT]... [--force]
   construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
-  construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
-                  [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
-                  [--tool-name NAME [--material MAT --max-rpm N]] [--post generic|grbl|linuxcnc|fanuc]
-                  [--sheet OUT.html]   a setup sheet: stock, zero, cutter, steps and times, with a plan
-  construct mill <file.construct> <out.nc> --setup NAME [--post generic|grbl|linuxcnc|fanuc | --post-file MINE.json]
-                  [--sheet OUT.html] [--force]   a milling setup kept in the design, all its steps;
-                  for grbl, which changes no cutters, a file for each: out-1.nc, out-2.nc
-  construct cut <file.construct> <out.nc> [--kerf MM] [--feed MM_MIN] [--power S] [--z MM] [--tabs N --tab-width MM] [--force]
-                  (--tabs: so many bridges on each outline stay uncut and hold the part in the sheet; the same for nest)
   construct interference <file.construct> [--clearance MM]
   construct import-sketch <in.construct> <drawing.dxf|svg> <out.construct> [--force]
   construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
@@ -82,9 +72,6 @@ USAGE:
                   [--far MM] [--laid OUT.stl [--overwrite]]   how far a scanned part is off its model
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
-  construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --tabs N --tab-width MM --force]
-                  (lays each part flat and nests the copies on a sheet for laser/router cutting; --sheets N
-                  goes on over up to N sheets, writing out.nc, out-2.nc, ...)
   construct features <file.construct> [--body N] [-o OUT] [--force]   (finds holes, chamfers and rounded edges in bodies, and makes features of them)
   construct bake <file.construct> (-o OUT | --in-place) [--force]   (replace the features before the marker with their bodies, which keep their names)
   construct render <file.construct> <out.png | --turntable N FOLDER> [--view iso|front|top|... | --named NAME] [--size WxH]
@@ -105,12 +92,6 @@ USAGE:
                   (drives a parameter through a range and checks for collisions at each step)
   construct motion <file.construct> --study NAME [--every N] [--clearance MM]
                   (the same along a motion study of the design, at every N-th step; 5 without --every)
-  construct turn <file.construct> <out.nc> [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--nose RADIUS] [--max-rpm N]
-                  (lathe roughing and finishing of the part's turned profile)
-                  (a part that is not round is refused, with how far it is from round; --round-anyway turns it as wide as it is at
-                  its widest. --max-rpm: what chuck and stock bear at most, by their makers)
-  construct finish <file.construct> <out.nc> [--cutter ball|flat] [--tool D] [--stepover MM] [--along-y] [--margin MM]
-                  (3D parallel finishing by drop-cutter)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
   construct derive <host.construct> <source.construct> [--bodies NAME,NAME] [--params NAME,NAME|all] [--at X,Y,Z]   (embed another design's bodies and parameters)
   construct insert <host.construct> <part.construct> [--in COMPONENT] [--at X,Y,Z]   (another design as a component, linked to its file)
@@ -151,20 +132,12 @@ fn opt(args: &[String], name: &str) -> Option<String> {
         .and_then(|i| args.get(i + 1).cloned())
 }
 
-/// The options of the commands that write programs for a machine: those with a value, and those without.
-const MACHINE: [(&str, &[&str], &[&str]); 6] = [
-    ("mill", &["--tool", "--flute", "--stepover", "--stepdown", "--allowance", "--drill", "--rpm", "--feed", "--tool-name", "--material", "--max-rpm", "--post", "--post-file", "--sheet", "--setup"], &["--no-finish", "--no-sim", "--force"]),
-    ("cut", &["--kerf", "--feed", "--power", "--z", "--tabs", "--tab-width"], &["--force"]),
-    ("compare", &["--body", "--lay", "--tolerance", "--far", "--laid"], &["--overwrite"]),
-    ("nest", &["--sheet", "--spacing", "--kerf", "--feed", "--qty", "--svg", "--sheets", "--tabs", "--tab-width"], &["--no-rotate", "--force"]),
-    ("turn", &["--axis", "--stock", "--doc", "--allowance", "--plunge", "--nose", "--rpm", "--max-rpm"], &["--force", "--round-anyway"]),
-    ("finish", &["--cutter", "--tool", "--stepover", "--step", "--margin", "--floor", "--tolerance", "--rpm", "--feed"], &["--along-y", "--force"]),
-];
+/// The options of commands that are strict about them: those with a value, and those without.
+const STRICT: [(&str, &[&str], &[&str]); 1] = [("compare", &["--body", "--lay", "--tolerance", "--far", "--laid"], &["--overwrite"])];
 
-/// Refuses what such a command does not know. A mistyped option would be left out without a word, and the machine
-/// would run with a speed or a depth nobody asked for.
+/// Refuses what such a command does not know. A mistyped option would be left out without a word.
 fn only_known(args: &[String]) -> Result<(), String> {
-    let Some((name, values, flags)) = args.first().and_then(|a| MACHINE.iter().find(|m| m.0 == a)) else { return Ok(()) };
+    let Some((name, values, flags)) = args.first().and_then(|a| STRICT.iter().find(|m| m.0 == a)) else { return Ok(()) };
     let mut seen: Vec<&str> = Vec::new();
     let mut rest = args[1..].iter().enumerate();
     while let Some((n, a)) = rest.next() {
@@ -173,7 +146,7 @@ fn only_known(args: &[String]) -> Result<(), String> {
             continue;
         }
         if n < 2 {
-            return Err(format!("construct {name} needs the design and the file to write first, before {a}"));
+            return Err(format!("construct {name} needs both files first, before {a}"));
         }
         if !values.contains(&a) && !flags.contains(&a) {
             return Err(format!("construct {name} does not know {a}; it takes {}", values.iter().chain(*flags).copied().collect::<Vec<_>>().join(", ")));
@@ -1495,364 +1468,6 @@ fn main() -> ExitCode {
             println!("{hits} of {} positions clash", study.len());
             Ok(if hits > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
-        "cut" => {
-            let p = args.get(1).ok_or("missing file")?;
-            let out = args.get(2).ok_or("missing output .nc")?;
-            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
-                return Err(format!("{out} exists; pass --force to replace it"));
-            }
-            let mut c = construct_slice::cam::CutSettings::default();
-            let num = |name: &str| -> Result<Option<f64>, String> {
-                opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
-            };
-            if let Some(v) = num("--kerf")? { c.kerf = v; }
-            if let Some(v) = num("--feed")? { c.feed = v; }
-            if let Some(v) = num("--power")? { c.power = v; }
-            c.z = num("--z")?;
-            c.tabs = tabs_of(&args)?;
-            let doc = load(p)?;
-            let mut e = engine();
-            let scene = e.recompute(&doc);
-            if scene.errors() > 0 {
-                return Err("the document has feature errors; fix them first".into());
-            }
-            let mesh = construct_io::print_mesh(&scene);
-            let (loops, g, len) = construct_slice::cam::profile_cut(&mesh, &c)?;
-            construct_slice::check::cut(&mesh, &c, &g).map_err(|e| format!("not written: {e}"))?;
-            std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
-            println!("wrote {out}: {} contours, cut length {len:.0} mm, about {:.1} min", loops.len(), len / c.feed);
-            if c.tabs.count > 0 {
-                let got = construct_slice::cam::cut_tabs(&mesh, &c, &loops)?;
-                println!("{} tabs hold it in the sheet: break or file them off afterwards", got.iter().map(Vec::len).sum::<usize>());
-                if let Some(n) = got.iter().map(Vec::len).filter(|n| *n > 0 && *n < c.tabs.count as usize).min() {
-                    eprintln!("warning: there is place for {n} of {} tabs only on an outline", c.tabs.count);
-                }
-            }
-            for (at, size) in construct_slice::cam::cut_left_out(&mesh, &c, &loops) {
-                eprintln!("warning: not cut: {size:.2} mm large at x {:.2}, y {:.2}, too small for this cut", at.x, at.y);
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        "nest" => {
-            // construct nest FILE out.nc [--sheet WxH] [--spacing MM] [--kerf MM] [--qty N] [--svg out.svg] [--no-rotate] [--force]
-            let p = args.get(1).ok_or("missing file")?;
-            let out = args.get(2).ok_or("missing output .nc")?;
-            let force = args.iter().any(|a| a == "--force");
-            let svg = opt(&args, "--svg");
-            for f in std::iter::once(out.clone()).chain(svg.clone()) {
-                if Path::new(&f).exists() && !force {
-                    return Err(format!("{f} exists; pass --force to replace it"));
-                }
-            }
-            let num = |name: &str| -> Result<Option<f64>, String> {
-                opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
-            };
-            let mut ns = construct_slice::nest::NestSettings::default();
-            if let Some(v) = opt(&args, "--sheet") {
-                let (w, h) = v.split_once(['x', 'X']).ok_or("--sheet is WIDTHxHEIGHT in mm")?;
-                ns.sheet = [w.trim().parse().map_err(|_| "--sheet width")?, h.trim().parse().map_err(|_| "--sheet height")?];
-            }
-            if let Some(v) = num("--spacing")? { ns.spacing = v; }
-            if args.iter().any(|a| a == "--no-rotate") { ns.rotations = vec![0.0]; }
-            let mut c = construct_slice::cam::CutSettings::default();
-            if let Some(v) = num("--kerf")? { c.kerf = v; }
-            if let Some(v) = num("--feed")? { c.feed = v; }
-            c.tabs = tabs_of(&args)?;
-            let mult = num("--qty")?.unwrap_or(1.0).max(0.0) as usize;
-            let doc = load(p)?;
-            let mut e = engine();
-            let scene = e.recompute(&doc);
-            if scene.errors() > 0 {
-                return Err("the document has feature errors; fix them first".into());
-            }
-            // one part per BOM row (identical bodies are copies), each laid flat on its widest side
-            let mut parts = Vec::new();
-            for row in construct_io::bom(&scene, &doc).into_iter().filter(|r| !r.bodies.is_empty()) {
-                let meshes = construct_io::scene_meshes(&scene, Some(&row.bodies[..1]), true);
-                let mut m = construct_mesh::TriMesh::default();
-                for (_, x) in &meshes {
-                    let base = m.positions.len() as u32;
-                    m.positions.extend_from_slice(&x.positions);
-                    m.indices.extend(x.indices.iter().map(|i| i + base));
-                }
-                if let Some(o) = construct_mesh::best_orientation(&m, 45.0) {
-                    m = construct_mesh::rotated(&m, &o);
-                }
-                parts.push(construct_slice::nest::NestPart { name: row.name.clone(), mesh: m, qty: row.qty as usize * mult });
-            }
-            let most = match opt(&args, "--sheets") {
-                Some(v) => v.parse::<usize>().map_err(|_| format!("--sheets: not a whole number: {v}"))?,
-                None => 1,
-            };
-            let sheets = construct_slice::nest::nest_sheets(&parts, &ns, most)?;
-            // the first sheet's files are named as asked, the next ones NAME-2, NAME-3, ...
-            let files = |f: &str| -> Vec<std::path::PathBuf> {
-                let p = Path::new(f);
-                let part = |s: Option<&std::ffi::OsStr>| s.map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                (1..=sheets.len()).map(|i| if i == 1 { p.to_path_buf() } else { p.with_file_name(format!("{}-{i}.{}", part(p.file_stem()), part(p.extension()))) }).collect()
-            };
-            let (gs, svgs) = (files(out), svg.as_deref().map(files));
-            for f in gs.iter().chain(svgs.iter().flatten()) {
-                if f.exists() && !force {
-                    return Err(format!("{} exists; pass --force to replace it", f.display()));
-                }
-            }
-            for p in &parts {
-                for (_, size) in construct_slice::cam::cut_left_out(&p.mesh, &c, &construct_slice::cam::profile_cut(&p.mesh, &c)?.0) {
-                    eprintln!("warning: not cut: a hole of {size:.2} mm in {}, too small for this cut", p.name);
-                }
-            }
-            // all of them are checked before the first is written
-            let mut programs = Vec::new();
-            for (i, n) in sheets.iter().enumerate() {
-                let p = construct_slice::nest::nest_gcode(&parts, n, &c)?;
-                construct_slice::check::nested(&parts, n, &ns, &c, &p.0).map_err(|e| format!("not written: sheet {}, {e}", i + 1))?;
-                programs.push(p);
-            }
-            for (i, (n, (g, len))) in sheets.iter().zip(programs).enumerate() {
-                let write = |f: &Path, t: String| std::fs::write(f, t).map_err(|e| format!("{}: {e}", f.display()));
-                write(&gs[i], g)?;
-                if let Some(s) = &svgs {
-                    write(&s[i], construct_slice::nest::nest_svg(&parts, n, &ns)?)?;
-                }
-                println!(
-                    "wrote {}: {} parts on a {}x{} mm sheet ({:.1}% used), cut length {len:.0} mm, about {:.1} min",
-                    gs[i].display(),
-                    n.placements.len(),
-                    ns.sheet[0],
-                    ns.sheet[1],
-                    n.utilisation * 100.0,
-                    len / c.feed
-                );
-                for (pi, k) in &n.unplaced {
-                    println!("  did not fit: {} x {}", k, parts[*pi].name);
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        "turn" => {
-            // construct turn FILE OUT.nc [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--nose MM] [--rpm N] [--force]
-            let p = args.get(1).ok_or("missing file")?;
-            let out = args.get(2).ok_or("missing output .nc")?;
-            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
-                return Err(format!("{out} exists; pass --force to replace it"));
-            }
-            let mut t = construct_slice::turn::TurnSettings::default();
-            let num = |name: &str| -> Result<Option<f64>, String> { opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose() };
-            if let Some(v) = num("--stock")? { t.stock_diameter = v; }
-            if let Some(v) = num("--doc")? { t.depth_of_cut = v; }
-            if let Some(v) = num("--allowance")? { t.allowance = v; }
-            if let Some(v) = num("--plunge")? { t.max_plunge_angle = v; }
-            if let Some(v) = num("--rpm")? { t.spindle_rpm = v; }
-            if let Some(v) = num("--nose")? { t.nose_radius = v; }
-            if let Some(most) = num("--max-rpm")?.filter(|m| !(t.spindle_rpm <= *m)) {
-                return Err(format!("not written: it would turn at {:.0} rpm, and --max-rpm says that chuck and stock bear {most:.0}", t.spindle_rpm));
-            }
-            let doc = load(p)?;
-            let mut e = engine();
-            let scene = e.recompute(&doc);
-            if scene.errors() > 0 {
-                return Err("the document has feature errors; fix them first".into());
-            }
-            let mut mesh = construct_io::print_mesh(&scene);
-            // the spindle axis becomes z, through the middle of the part's box
-            let axis = opt(&args, "--axis").unwrap_or_else(|| "z".into());
-            for v in mesh.positions.iter_mut() {
-                *v = match axis.as_str() {
-                    "z" => *v,
-                    "x" => [v[1], v[2], v[0]],
-                    "y" => [v[2], v[0], v[1]],
-                    o => return Err(format!("--axis: x, y or z, not {o}")),
-                };
-            }
-            let (lo, hi) = mesh.positions.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), p| ([l[0].min(p[0]), l[1].min(p[1])], [h[0].max(p[0]), h[1].max(p[1])]));
-            let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-            for v in mesh.positions.iter_mut() {
-                v[0] -= c[0];
-                v[1] -= c[1];
-            }
-            // (the mesh of a round part is itself that far from round)
-            let off = construct_slice::turn::off_round(&mesh, 0.01, e.quality.chord + 0.005);
-            if let Some((off, z)) = off.filter(|_| !args.iter().any(|a| a == "--round-anyway")) {
-                return Err(format!("not written: the part is not round about {axis}: {off:.2} mm from it at {axis} = {z:.2}. A lathe makes it as wide as it is at its widest, all round; --round-anyway writes that"));
-            }
-            let path = construct_slice::turn::plan(&mesh, &t)?;
-            let mut g = construct_slice::turn::gcode(&path);
-            if let Some((off, z)) = off {
-                let head = g.find('\n').map_or(g.len(), |k| k + 1);
-                g.insert_str(head, &format!("(the part is not round, by {off:.2} mm at Z{z:.2}: it comes out as wide all round as it is at its widest)\n"));
-                eprintln!("warning: the part is not round: {off:.2} mm from it at {axis} = {z:.2}. It comes out as wide all round as it is at its widest");
-            }
-            construct_slice::check::turned(&path, &g).map_err(|e| format!("not written: {e}"))?;
-            std::fs::write(out, g).map_err(|e| e.to_string())?;
-            let filled = path.unreached();
-            println!(
-                "stock Ø{:.2}, {} roughing passes, finish {} points{} -> {out}",
-                path.stock_radius * 2.0,
-                path.rough.len(),
-                path.finish.len(),
-                if filled > 0.0 { format!("; {filled:.1} mm of recess the tool cannot dive into at {}°", t.max_plunge_angle) } else { String::new() }
-            );
-            Ok(ExitCode::SUCCESS)
-        }
-        "finish" => {
-            // construct finish FILE OUT.nc [--cutter ball|flat] [--tool D] [--stepover MM] [--step MM] [--along-y] [--margin MM] [--floor Z] [--tolerance MM] [--rpm] [--feed] [--force]
-            let p = args.get(1).ok_or("missing file")?;
-            let out = args.get(2).ok_or("missing output .nc")?;
-            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
-                return Err(format!("{out} exists; pass --force to replace it"));
-            }
-            use construct_slice::cam3d::{Cutter, Finish3d};
-            let mut f = Finish3d::default();
-            let num = |name: &str| -> Result<Option<f64>, String> { opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose() };
-            f.cutter = match opt(&args, "--cutter").as_deref() {
-                None | Some("ball") => Cutter::Ball,
-                Some("flat") => Cutter::Flat,
-                Some(o) => return Err(format!("--cutter: ball or flat, not {o}")),
-            };
-            if let Some(v) = num("--tool")? { f.diameter = v; }
-            if let Some(v) = num("--stepover")? { f.stepover = v; }
-            if let Some(v) = num("--step")? { f.step = v; }
-            if let Some(v) = num("--margin")? { f.margin = v; }
-            if let Some(v) = num("--floor")? { f.floor = v; }
-            if let Some(v) = num("--tolerance")? { f.tolerance = v; }
-            if let Some(v) = num("--rpm")? { f.spindle_rpm = v; }
-            if let Some(v) = num("--feed")? { f.feed = v; }
-            f.along_y = args.iter().any(|a| a == "--along-y");
-            let doc = load(p)?;
-            let mut e = engine();
-            let scene = e.recompute(&doc);
-            if scene.errors() > 0 {
-                return Err("the document has feature errors; fix them first".into());
-            }
-            let mesh = construct_io::print_mesh(&scene);
-            let path = construct_slice::cam3d::finish(&mesh, &f)?;
-            let (g, len) = construct_slice::cam3d::finish_gcode(&path);
-            construct_slice::check::finished(&mesh, &path, &g).map_err(|e| format!("not written: {e}"))?;
-            std::fs::write(out, g).map_err(|e| e.to_string())?;
-            let pts: usize = path.lines.iter().map(|l| l.len()).sum();
-            println!("{} lines, {} points, {:.0} mm of cutting (about {:.1} min) -> {out}", path.lines.len(), pts, len, len / f.feed);
-            Ok(ExitCode::SUCCESS)
-        }
-        "mill" => {
-            let p = args.get(1).ok_or("missing file")?;
-            let out = args.get(2).ok_or("missing output .nc")?;
-            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
-                return Err(format!("{out} exists; pass --force to replace it"));
-            }
-            let sheet = opt(&args, "--sheet");
-            if let Some(h) = &sheet {
-                if h == out {
-                    return Err("--sheet: give the setup sheet another name than the G-code".into());
-                }
-                if Path::new(h).exists() && !args.iter().any(|a| a == "--force") {
-                    return Err(format!("{h} exists; pass --force to replace it"));
-                }
-            }
-            if let Some(name) = opt(&args, "--setup") {
-                return mill_setup(p, out, &name, sheet.as_deref(), &args);
-            }
-            let mut m = construct_slice::cam::MillSettings::default();
-            let num = |name: &str| -> Result<Option<f64>, String> {
-                opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
-            };
-            // a library cutter, and speeds and feeds for a workpiece material, first; explicit
-            // numbers after override them
-            let mut tool_number = 1;
-            let mut cutter = None;
-            if let Some(name) = opt(&args, "--tool-name") {
-                let lib = construct_slice::tools::load_library(&tool_library_path())?;
-                let t = lib.iter().find(|t| t.name.eq_ignore_ascii_case(&name)).ok_or_else(|| {
-                    format!("no tool named {name}; the library has: {}", lib.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "))
-                })?;
-                m.tool = t.cam_tool();
-                tool_number = t.number;
-                cutter = Some((t.number, t.name.clone()));
-                if let Some(mat) = opt(&args, "--material") {
-                    let max = num("--max-rpm")?.unwrap_or(24000.0);
-                    let sf = construct_slice::tools::speeds_feeds(t, &mat, max).ok_or_else(|| {
-                        format!("unknown material {mat}; one of: {}", construct_slice::tools::WORK_MATERIALS.iter().map(|m| m.0).collect::<Vec<_>>().join(", "))
-                    })?;
-                    m.spindle_rpm = sf.rpm;
-                    m.feed = sf.feed;
-                    m.plunge_feed = sf.plunge;
-                    m.stepdown = sf.stepdown;
-                    if sf.stepover > 0.0 {
-                        m.stepover = sf.stepover;
-                    }
-                    println!("{} in {mat}: {:.0} rpm{}, feed {:.0} mm/min, plunge {:.0}, depth of cut {} mm (starting values)", t.name, sf.rpm, if sf.rpm_limited { " (spindle limit)" } else { "" }, sf.feed, sf.plunge, sf.stepdown);
-                }
-            } else if opt(&args, "--material").is_some() {
-                return Err("--material needs --tool-name".into());
-            }
-            let (post, mine) = the_post(&args)?;
-            if let Some(v) = num("--tool")? { m.tool.diameter = v; }
-            if let Some(v) = num("--flute")? { m.tool.flute_length = v; }
-            if let Some(v) = num("--stepover")? { m.stepover = v / 100.0; }
-            if let Some(v) = num("--stepdown")? { m.stepdown = v; }
-            if let Some(v) = num("--allowance")? { m.allowance = v; }
-            if let Some(v) = num("--drill")? { m.drill_max_diameter = v; }
-            if let Some(v) = num("--rpm")? { m.spindle_rpm = v; }
-            if let Some(v) = num("--feed")? { m.feed = v; }
-            m.finish = !args.iter().any(|a| a == "--no-finish");
-            let doc = load(p)?;
-            let mut e = engine();
-            let scene = e.recompute(&doc);
-            if scene.errors() > 0 {
-                return Err("the document has feature errors; fix them first".into());
-            }
-            let mesh = construct_io::print_mesh(&scene);
-            let tp = construct_slice::cam::plan(&mesh, &m)?;
-            let (g, st) = construct_slice::cam::mill_gcode(&tp);
-            let g = construct_slice::tools::post_process(&g, post, tool_number);
-            // the program as it will be written, followed as the machine would
-            let sim = construct_slice::cam::check(&mesh, &tp, &g)?;
-            if let Some(why) = sim.fault() {
-                return Err(format!("not written, as it must not be run: {why}"));
-            }
-            let mut simulation = None;
-            if !args.iter().any(|a| a == "--no-sim") {
-                println!(
-                    "simulated: {:.0} mm3 removed; {}; material left on the part up to {:.3} mm (mean {:.3}); of what this cutter can reach {:.0} mm3 left, up to {:.3} mm",
-                    sim.removed_volume,
-                    if sim.gouged_cells == 0 { "no gouges".to_string() } else { format!("GOUGES in {} cells, up to {:.3} mm deep", sim.gouged_cells, sim.max_gouge) },
-                    sim.max_rest,
-                    sim.mean_rest,
-                    sim.uncut_volume,
-                    sim.max_uncut
-                );
-                simulation = Some(sim);
-            }
-            let label = mine.as_ref().map_or(post.label(), |p| &p.name);
-            let used = Named { number: tool_number, name: cutter.as_ref().map(|c| c.1.to_string()).unwrap_or_default(), diameter: m.tool.diameter };
-            let g = match &mine {
-                Some(o) => o.write(&g, &doc.meta.name, &[used])?,
-                None => g,
-            };
-            std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
-            println!(
-                "wrote {out} ({} post): {} passes, {} holes drilled, cutting {:.0} mm, about {:.1} min",
-                label,
-                tp.passes.len(),
-                tp.holes.len(),
-                st.cutting_length,
-                st.time_min
-            );
-            if let Some(t) = tp.comes_loose() {
-                eprintln!("warning: {t}");
-            }
-            if tp.narrow > 0 {
-                eprintln!("warning: {} hole{} narrower than the {} mm tool: not drilled", tp.narrow, if tp.narrow == 1 { " is" } else { "s are" }, m.tool.diameter);
-            }
-            if let Some(h) = sheet {
-                // a cutter changed by hand is no longer the library's
-                let own = ["--tool", "--flute"].iter().any(|f| opt(&args, f).is_some());
-                let job = construct_slice::sheet::Job { design: &doc.meta.name, cutter: cutter.as_ref().filter(|_| !own).map(|c| (c.0, c.1.as_str())), post: label, simulation: simulation.as_ref() };
-                std::fs::write(&h, construct_slice::sheet::setup_sheet(&tp, &st, &job)).map_err(|e| format!("{h}: {e}"))?;
-                println!("wrote {h} (setup sheet)");
-            }
-            Ok(ExitCode::SUCCESS)
-        }
         "mcp" => {
             mcp::serve(engine()).map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
@@ -2154,77 +1769,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Holding tabs for a beam: how many on each outline, and how wide.
-fn tabs_of(args: &[String]) -> Result<construct_slice::tabs::Tabs, String> {
-    let mut t = construct_slice::tabs::Tabs::default();
-    if let Some(n) = opt(args, "--tabs") {
-        t.count = n.parse().map_err(|_| format!("--tabs: how many on each outline, not {n}"))?;
-        let w = opt(args, "--tab-width").ok_or("--tabs needs --tab-width, how wide each is in mm")?;
-        t.width = w.parse().map_err(|_| format!("--tab-width: not a number: {w}"))?;
-    } else if args.iter().any(|a| a == "--tab-width") {
-        return Err("--tab-width goes with --tabs, how many on each outline".into());
-    }
-    Ok(t)
-}
-
-/// The machine a milling program is for: a family, or a post of one's own from a file.
-fn the_post(args: &[String]) -> Result<(construct_slice::tools::Post, Option<OwnPost>), String> {
-    let Some(f) = opt(args, "--post-file") else {
-        let post = match opt(args, "--post") {
-            Some(v) => construct_slice::tools::Post::parse(&v).ok_or("--post is generic, grbl, linuxcnc or fanuc")?,
-            None => construct_slice::tools::Post::Generic,
-        };
-        return Ok((post, None));
-    };
-    if opt(args, "--post").is_some() {
-        return Err("--post-file says itself which family it is based on: leave --post out".into());
-    }
-    let text = std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?;
-    let own: OwnPost = serde_json::from_str(&text).map_err(|e| format!("{f}: {e}"))?;
-    own.check().map_err(|e| format!("{f}: {e}"))?;
-    Ok((own.base, Some(own)))
-}
-
 /// Benchmarks: full and incremental recompute of a parametric part with N drilled holes.
-/// Writes the programs of a milling setup kept in the design, and its sheet.
-fn mill_setup(p: &str, out: &str, name: &str, sheet: Option<&str>, args: &[String]) -> Result<ExitCode, String> {
-    // what the setup says is not to be thought changed from here
-    if let Some(a) = args.iter().find(|a| a.starts_with("--") && !["--setup", "--post", "--post-file", "--sheet", "--force"].contains(&a.as_str())) {
-        return Err(format!("{a} does not go with --setup: the setup in the design says that"));
-    }
-    let (post, mine) = the_post(args)?;
-    let doc = load(p)?;
-    let mut e = engine();
-    let scene = e.recompute(&doc);
-    let m = construct_io::milling::job(&doc, &scene, &mut e, name)?.work(post).map_err(|e| format!("not written: {e}"))?;
-    let files = construct_io::milling::file_names(Path::new(out), m.work.programs.len());
-    if !args.iter().any(|a| a == "--force")
-        && let Some(f) = files.iter().find(|f| f.exists())
-    {
-        return Err(format!("{} exists; pass --force to replace it", f.display()));
-    }
-    println!("{}: zero, G{}, is {}; up is {}", m.name, m.wcs, m.zero, m.up);
-    for (d, o) in m.work.done.iter().map(|d| (d, &m.operations[d.op])) {
-        println!("  {}: T{} {}, cutting {:.0} mm, about {:.1} min", o.name, o.cutter.number, o.cutter.name, d.stats.length, d.stats.time_min);
-        d.load().iter().for_each(|l| println!("    even load: {l}"));
-        d.notes.iter().for_each(|n| println!("    check: {n}"));
-    }
-    println!("followed: nothing cuts into the part; up to {:.3} mm of material left on it", m.work.left.rest);
-    let label = mine.as_ref().map_or(post.label(), |p| &p.name);
-    let used: Vec<Named> = m.operations.iter().map(|o| Named { number: o.cutter.number, name: o.cutter.name.clone(), diameter: o.cutter.diameter }).collect();
-    let texts = m.work.programs.iter().map(|p| mine.as_ref().map_or(Ok(p.text.clone()), |o| o.write(&p.text, &doc.meta.name, &used))).collect::<Result<Vec<_>, _>>()?;
-    for (f, t) in files.iter().zip(&texts) {
-        std::fs::write(f, t).map_err(|e| format!("{}: {e}", f.display()))?;
-        println!("wrote {} ({label} post)", f.display());
-    }
-    if let Some(h) = sheet {
-        let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
-        std::fs::write(h, m.sheet(&doc.meta.name, label, &names)).map_err(|e| format!("{h}: {e}"))?;
-        println!("wrote {h} (setup sheet)");
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
 fn bench(runs: usize) {
     use construct_model::*;
     fn part(holes: usize, width: f64) -> Document {
@@ -2346,34 +1891,21 @@ fn bench(runs: usize) {
     }
 }
 
-/// The cutter library shared with the app (next to its settings).
-fn tool_library_path() -> std::path::PathBuf {
-    let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(std::path::PathBuf::from)
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
-    };
-    base.unwrap_or_else(|| std::path::PathBuf::from(".")).join("Construct").join("tools.json")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// `turn --depth 50` wrote a program with the depth it had by itself, and said nothing: it is called --doc.
+    /// A mistyped option is told, and not left out without a word.
     #[test]
-    fn a_mistyped_option_writes_no_program() {
+    fn a_mistyped_option_is_refused() {
         let say = |line: &str| only_known(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
-        for good in [
-            "mill a.construct b.nc", "mill a.construct b.nc --tool 6 --rpm 9000 --no-sim --force", "mill a.construct b.nc --setup Top --post-file my.json --sheet s.html", "turn a.construct b.nc --axis x --doc 0.5",
-            "finish a.construct b.nc --floor -5 --along-y", "cut a.construct b.nc --z -2.5", "nest a.construct b.nc --sheet 600x400 --no-rotate --sheets 3", "info a.construct --whatever", "",
-        ] {
+        for good in ["compare a.construct b.stl", "compare a.construct b.stl --body Lid --tolerance 0.2 --overwrite", "compare a.construct b.stl --far -5", "info a.construct --whatever", ""] {
             assert_eq!(say(good), Ok(()), "{good}");
         }
         for (bad, why) in [
-            ("turn a.construct b.nc --depth 50", "does not know --depth"), ("mill a.construct b.nc --rmp 500", "does not know --rmp"), ("mill a.construct b.nc --rpm=500", "does not know --rpm=500"),
-            ("mill a.construct b.nc -rpm 500", "does not know -rpm"), ("cut a.construct b.nc 0.2", "does not know 0.2"), ("nest a.construct b.nc --power 200", "does not know --power"),
-            ("mill a.construct b.nc --rpm", "needs a value"), ("mill a.construct b.nc --rpm --force", "needs a value"), ("mill a.construct b.nc --feed 100 --feed 900", "given twice"), ("finish a.construct --force", "file to write first"),
+            ("compare a.construct b.stl --tolerence 5", "does not know --tolerence"), ("compare a.construct b.stl --far=5", "does not know --far=5"), ("compare a.construct b.stl -far 5", "does not know -far"),
+            ("compare a.construct b.stl 0.2", "does not know 0.2"), ("compare a.construct b.stl --far", "needs a value"), ("compare a.construct b.stl --far --overwrite", "needs a value"),
+            ("compare a.construct b.stl --far 1 --far 9", "given twice"), ("compare a.construct --overwrite", "both files first"),
         ] {
             assert!(say(bad).is_err_and(|e| e.contains(why)), "{bad}: {:?}", say(bad));
         }
@@ -2386,7 +1918,7 @@ mod tests {
         let mut found = 0;
         for l in USAGE.lines() {
             if let Some(c) = l.strip_prefix("  construct ") {
-                of = MACHINE.iter().find(|m| c.split_whitespace().next() == Some(m.0));
+                of = STRICT.iter().find(|m| c.split_whitespace().next() == Some(m.0));
             }
             let Some((name, values, flags)) = of else { continue };
             for o in l.split(|c: char| !(c.is_ascii_lowercase() || c == '-')).filter(|o| o.starts_with("--") && o.len() > 2) {
@@ -2394,6 +1926,6 @@ mod tests {
                 found += 1;
             }
         }
-        assert!(found > 40, "{found}");
+        assert!(found > 4, "{found}");
     }
 }
