@@ -198,7 +198,7 @@ pub fn offset_shape(
             {
                 let rounds = consumed_rounds(model, solid, &[], offset.abs(), offset > 0.0, tol)?;
                 if !rounds.is_empty()
-                    && let Ok(sharp) = ogeom_bool::remove_faces(model, solid, &rounds, tol)
+                    && let Ok(sharp) = without_rounds(model, solid, &rounds, tol)
                     && let Ok(mut out) = offset_shape(model, &sharp.shape, offset, tol)
                 {
                     out.history = sharp.history.then(&out.history);
@@ -395,6 +395,83 @@ fn end_consumed(
     Ok(lower - moves.1 >= beyond - tol.confusion())
 }
 
+/// Construct: `solid` without `rounds`, and where that does not close, without
+/// the flat ends of those that are cylinders as well: a rod that lies in a
+/// face ends in a part of its own disc, every place of which is nearer to the
+/// side that is gone than the move goes.
+fn without_rounds(
+    model: &mut Model,
+    solid: &Shape,
+    rounds: &[Shape],
+    tol: Tolerances,
+) -> OgeomResult<Built> {
+    use ogeom_geom::Curve3d as _;
+
+    let refused = match ogeom_bool::remove_faces(model, solid, rounds, tol) {
+        Err(refused @ ogeom_core::OgeomError::Construction(_)) => refused,
+        done => return done,
+    };
+    let mut gone = rounds.to_vec();
+    for round in rounds {
+        let Some(data) = model.node(round).and_then(|n| n.data().as_face()) else {
+            continue;
+        };
+        let Some(SurfaceGeometry::Cylinder(wall)) = model.geometry().surface(data.surface) else {
+            continue;
+        };
+        let wall = wall.cylinder();
+        let place = round.transform(model.datums())? * data.location.composed(model.datums())?;
+        let axis = place.apply_direction(wall.frame().z(), tol)?.vector();
+        let foot = place.apply(wall.frame().origin());
+        let own: Vec<TShapeId> = explore_unique(model, round, ShapeType::Edge)?
+            .iter()
+            .map(Shape::node)
+            .collect();
+        for face in explore_unique(model, solid, ShapeType::Face)? {
+            if gone.iter().any(|g| g.is_same(&face)) {
+                continue;
+            }
+            let flat = model
+                .node(&face)
+                .and_then(|n| n.data().as_face())
+                .and_then(|d| model.geometry().surface(d.surface));
+            if !matches!(flat, Some(SurfaceGeometry::Plane(_))) {
+                continue;
+            }
+            let (_, out) = ogeom_algo::face_normal(model, &face, tol)?;
+            let edges = explore_unique(model, &face, ShapeType::Edge)?;
+            if out.cross(axis).magnitude() > tol.angular()
+                || !edges.iter().any(|e| own.contains(&e.node()))
+            {
+                continue;
+            }
+            let mut within = true;
+            for edge in &edges {
+                let Some((curve, range)) = ogeom_algo::placed_edge_curve(model, edge, tol)? else {
+                    within = false;
+                    break;
+                };
+                for k in 0..=8 {
+                    let t = range.0 + (range.1 - range.0) * f64::from(k) / 8.0;
+                    let off = curve.point_at(t, tol)? - foot;
+                    within &= (off - axis * off.dot(axis)).magnitude()
+                        <= wall.radius() + tol.confusion() * 10.0;
+                }
+            }
+            if within {
+                gone.push(face);
+            }
+        }
+    }
+    if gone.len() == rounds.len() {
+        return Err(refused);
+    }
+    match ogeom_bool::remove_faces(model, solid, &gone, tol) {
+        Err(ogeom_core::OgeomError::Construction(_)) => Err(refused),
+        done => done,
+    }
+}
+
 /// `solid` hollowed as [`make_thick_solid_with`] hollows it, through the
 /// solid without the convex rounds a wall of `thickness` consumes: the
 /// cavity is that sharp solid's, and the walls are its shell taken in
@@ -413,7 +490,7 @@ fn shell_past_rounds(
     if rounds.is_empty() {
         return Ok(None);
     }
-    let Ok(sharp) = ogeom_bool::remove_faces(model, solid, &rounds, tol) else {
+    let Ok(sharp) = without_rounds(model, solid, &rounds, tol) else {
         return Ok(None);
     };
     let mut openings = Vec::with_capacity(removed.len());

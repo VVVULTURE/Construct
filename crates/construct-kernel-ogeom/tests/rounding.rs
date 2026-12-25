@@ -431,3 +431,47 @@ fn a_round_as_large_as_its_wall_is_high() {
     }
     println!("{said:#?}");
 }
+
+/// The rim of a conical hole in a hollow block, in two pieces: the round goes round both, and each part came with an end
+/// of its own where they meet, back to back inside the body.
+#[test]
+fn a_round_in_two_parts_has_no_skin_between_them() {
+    for r in [0.3, 0.6] {
+        let mut k = OgeomSession::new();
+        let b = k.primitive(&Primitive::Box { dx: 20.7, dy: 18.7, dz: 7.9 }, &Frame3::WORLD).unwrap().body;
+        let c = k.primitive(&Primitive::Cone { r1: 4.3, r2: 2.3, h: 11.6 }, &Frame3 { origin: DVec3::new(9.2, 12.3, 4.4), ..Frame3::WORLD }).unwrap().body;
+        let b = k.boolean(b, c, BoolOp::Subtract).unwrap().body;
+        let edge = |k: &OgeomSession, b: BodyH, p: DVec3| {
+            let off = |e: &EdgeH| k.edge_info(*e).map_or(f64::MAX, |i| (i.mid - p).length());
+            k.edges(b).unwrap().into_iter().min_by(|x, y| off(x).total_cmp(&off(y))).unwrap()
+        };
+        let e = edge(&k, b, DVec3::new(0.0, 9.35, 0.0));
+        let b = k.fillet(b, &[e], 0.4).unwrap().body;
+        let sides: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.z.abs() < 0.1)).collect();
+        assert_eq!(sides.len(), 4);
+        let b = k.draft(b, &sides, &Frame3 { origin: DVec3::Z * 0.9, ..Frame3::WORLD }, DVec3::Z, 2.2f64.to_radians()).unwrap().body;
+        for open in 0..2 {
+            let down: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| open == 1 && k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.z < -0.9)).collect();
+            let Ok(s) = k.shell(b, &down, 0.4) else { panic!("{r} {open}") };
+            let s = s.body;
+            let e = edge(&k, s, DVec3::new(9.2, 15.996552, 7.9));
+            let was = k.mass(s).unwrap().volume;
+            let o = k.fillet(s, &[e], r).unwrap();
+            let caps = o.lineage.faces.iter().filter(|(f, _)| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.area < 0.5)).count();
+            // the sharp corner at the rim, less the part of the disc that rolls along it, once round (Pappus): the wall
+            // leans outwards going down
+            let lean = (2.0f64 / 11.6).atan();
+            let (rim, angle) = (4.3 - 2.0 * 3.5 / 11.6, PI / 2.0 - lean);
+            let to = (angle / 2.0).sin().recip() * r;
+            let (centre, foot) = (rim + to * (angle / 2.0).cos(), r / (angle / 2.0).tan());
+            // (rim, foot on the flat, centre) and (rim, centre, foot on the wall)
+            let kite = r * foot / 2.0 * ((rim + rim + foot + centre) / 3.0 + (rim + centre + rim + foot * lean.sin()) / 3.0);
+            let open = PI - angle;
+            let sector = open * r * r / 2.0 * (centre - 4.0 * r * (open / 2.0).sin() / (3.0 * open) * (angle / 2.0).cos());
+            let gone = 2.0 * PI * (kite - sector);
+            let now = k.mass(o.body).unwrap().volume;
+            assert!((was - now - gone).abs() < 1e-4, "{r}: {} gone for {gone}", was - now);
+            assert!(caps == 0 && k.check(o.body).unwrap().is_empty());
+        }
+    }
+}

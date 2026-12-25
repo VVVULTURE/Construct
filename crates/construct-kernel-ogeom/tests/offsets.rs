@@ -439,6 +439,89 @@ fn a_bump_smaller_than_the_shell_is_thick_stays() {
             }
         }
     }
-    // (the balls; a rod or a ball in a corner does not come away yet, and is refused)
-    assert!(made >= 30, "{made} of 90 made");
+    // (all but the ball in a corner, which does not come away yet, and is refused)
+    assert!(made >= 60, "{made} of 90 made");
+}
+
+/// A rod, or a plate with holes through it, joined with its own image where they overlap: its round walls are in pieces
+/// along the axis, those of a mirrored image on a cylinder that points the other way. Shell and Offset Body were refused
+/// for all of those, and for the others where the strip is narrower than they go.
+#[test]
+fn round_walls_joined_from_pieces_are_moved_as_one() {
+    let mut not = vec![];
+    for kind in ["rod", "one hole", "two holes"] {
+        for strip in [0.5, 1.0, 1.5, 3.0] {
+            for mirrored in [false, true] {
+                let mut k = OgeomSession::new();
+                let holes = match kind { "rod" => vec![], "one hole" => vec![17.0], _ => vec![9.0, 25.0] };
+                let b = if kind == "rod" { Primitive::Cylinder { r: 9.0, h: 14.0 } } else { Primitive::Box { dx: 34.0, dy: 18.0, dz: 14.0 } };
+                let mut b = k.primitive(&b, &Frame3::WORLD).unwrap().body;
+                for x in &holes {
+                    let c = k.primitive(&Primitive::Cylinder { r: 4.0, h: 20.0 }, &Frame3 { origin: DVec3::new(*x, 9.0, -3.0), ..Frame3::WORLD }).unwrap().body;
+                    b = k.boolean(b, c, BoolOp::Subtract).unwrap().body;
+                }
+                let m = if mirrored { DMat4::from_translation(DVec3::Z * (14.0 - strip)) * DMat4::from_scale(DVec3::new(1.0, 1.0, -1.0)) } else { DMat4::from_translation(DVec3::Z * -strip) };
+                let copy = k.transform(b, &m).unwrap().body;
+                let b = k.boolean(b, copy, BoolOp::Union).unwrap().body;
+                let high = 14.0 + strip;
+                let area = |d: f64| if kind == "rod" { PI * (9.0 + d).powi(2) } else { (34.0 + 2.0 * d) * (18.0 + 2.0 * d) - holes.len() as f64 * PI * (4.0 - d).powi(2) };
+                assert!((k.mass(b).unwrap().volume - area(0.0) * high).abs() < 1e-6);
+                let top: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).unwrap().normal.z > 0.9).collect();
+                for t in [0.8, 1.0, 1.5, -0.8, -1.0] {
+                    for what in ["closed", "open", "offset"] {
+                        let (r, right) = match what {
+                            "offset" => (k.offset_body(b, -t, false), area(-t) * (high - 2.0 * t)),
+                            "open" => (k.shell(b, &top, t), (area(0.0) * high - area(-t) * (high - t)).abs()),
+                            _ => (k.shell(b, &[], t), (area(0.0) * high - area(-t) * (high - 2.0 * t)).abs()),
+                        };
+                        let told = format!("{kind} {strip} {mirrored} {t} {what}");
+                        match r {
+                            Ok(o) => {
+                                let now = k.mass(o.body).unwrap().volume;
+                                assert!((now - right).abs() < 1e-4, "{told}: {now} for {right}");
+                                assert!(k.check(o.body).unwrap().is_empty(), "{told}");
+                                // every face still comes from one the body had
+                                assert!(what != "offset" || o.lineage.faces.iter().all(|(_, p)| p.iter().any(|p| matches!(p, Parent::Face(_)))), "{told}");
+                            }
+                            Err(e) => not.push(format!("{told}: {e}")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(not.is_empty(), "{not:#?}");
+}
+
+/// Pegs thinner than walls inwards, and blind holes narrower than walls outwards, one or several at once: nothing of them is
+/// in the other side of the wall. They were refused, the end of a peg or a hole staying behind.
+#[test]
+fn pegs_and_blind_holes_are_used_up_with_their_ends() {
+    let s = DVec3::new(40.0, 24.0, 12.0);
+    for hole in [false, true] {
+        for many in 1..=3 {
+            for (r, t) in [(1.0, 1.0), (1.0, 1.2), (1.5, 2.0), (0.6, 2.5)] {
+                for deep in [0.7, 3.0, 6.0] {
+                    let mut k = OgeomSession::new();
+                    let mut b = k.primitive(&Primitive::Box { dx: s.x, dy: s.y, dz: s.z }, &Frame3::WORLD).unwrap().body;
+                    for i in 0..many {
+                        let at = Frame3 { origin: DVec3::new(8.0 + 11.0 * f64::from(i), 12.0, if hole { s.z - deep } else { s.z }), ..Frame3::WORLD };
+                        let c = k.primitive(&Primitive::Cylinder { r, h: deep }, &at).unwrap().body;
+                        b = k.boolean(b, c, if hole { BoolOp::Subtract } else { BoolOp::Union }).unwrap().body;
+                    }
+                    let was = k.mass(b).unwrap().volume;
+                    let d = if hole { t } else { -t };
+                    let other = (s + 2.0 * d).element_product();
+                    let down: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).is_ok_and(|i| i.normal.z < -0.9)).collect();
+                    let flush = (s + 2.0 * d - DVec3::Z * d).element_product();
+                    for (what, o, right) in [("offset", k.offset_body(b, d, false), other), ("closed", k.shell(b, &[], -d), (was - other).abs()), ("open", k.shell(b, &down, -d), (was - flush).abs())] {
+                        let told = format!("hole {hole} {many} r {r} t {t} deep {deep} {what}");
+                        let o = o.unwrap_or_else(|e| panic!("{told}: {e}")).body;
+                        let now = k.mass(o).unwrap().volume;
+                        assert!((now - right).abs() < 1e-4 && k.check(o).unwrap().is_empty(), "{told}: {now} for {right}");
+                    }
+                }
+            }
+        }
+    }
 }

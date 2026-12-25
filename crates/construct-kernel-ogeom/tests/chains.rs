@@ -5,7 +5,7 @@
 
 use construct_geom::*;
 use construct_kernel_ogeom::OgeomSession;
-use glam::{DMat4, DVec3};
+use glam::{DMat4, DVec2, DVec3};
 use std::collections::HashSet;
 
 struct Dice(u64);
@@ -149,7 +149,8 @@ fn step(k: &mut OgeomSession, d: &mut Dice, b: BodyH, old: &Skin) -> Result<Step
     let mut no: Vec<String> = vec![];
     let mut bad = |what: &str, n: usize, at: Option<DVec3>| if let Some(p) = at { no.push(format!("{n} points {what}, one at {p:.3}")) };
     let refused = |what: &str, e: KernelError| format!("{what} refused: {e}");
-    match d.of(6) {
+    let round: Vec<&FaceInfo> = infos.iter().map(|i| &i.1).filter(|i| i.kind == SurfaceKind::Cylinder && i.axis.is_some()).collect();
+    match d.of(if round.is_empty() { 6 } else { 7 }) {
         0 => {
             let (t, rounded) = (d.size(0.2, 2.5) * [1.0, -1.0][d.of(2)], d.of(2) == 0);
             let told = format!("offset {t} rounded {rounded}");
@@ -182,6 +183,9 @@ fn step(k: &mut OgeomSession, d: &mut Dice, b: BodyH, old: &Skin) -> Result<Step
             let o = k.shell(b, &open, t).map_err(|e| refused("shell", e))?.body;
             let new = Skin::of(k, o).map_err(|e| format!("WRONG {told}: {e}"))?;
             let (mut thin, mut full, mut out) = ((0, None), (0, None), (0, None));
+            // a wall ends where its outside meets the plane of the opening: far up over it, where the wall beside
+            // the opening is nearly in its plane
+            let flush = infos.iter().any(|i| !open.contains(&i.0) && i.1.kind == SurfaceKind::Plane && open.iter().any(|o| k.face_info(*o).is_ok_and(|o| o.normal.dot(i.1.normal) > 0.9)));
             for p in old.places(d, 1500, 2.5 * t.abs()) {
                 let (was, is, far) = (old.holds(p), new.holds(p), old.far(p, |f| !open.contains(&f)));
                 let mouth = if open.is_empty() { f64::MAX } else { old.far(p, |f| open.contains(&f)) };
@@ -195,7 +199,7 @@ fn step(k: &mut OgeomSession, d: &mut Dice, b: BodyH, old: &Skin) -> Result<Step
                     }
                 } else if !is && far < t.abs() - SLACK && mouth > 3.5 * t.abs() {
                     thin = (thin.0 + 1, Some(p));
-                } else if is && far > t.abs() + SLACK && old.edge(p) > 3.5 * t.abs() {
+                } else if is && far > t.abs() + SLACK && old.edge(p) > 3.5 * t.abs() && !(flush && mouth < t.abs()) {
                     full = (full.0 + 1, Some(p));
                 }
             }
@@ -258,7 +262,10 @@ fn step(k: &mut OgeomSession, d: &mut Dice, b: BodyH, old: &Skin) -> Result<Step
             let o = k.fillet(b, &[e], r).map_err(|e| refused("round", e))?;
             // and away with it again: what is left is what was there
             let new: Vec<FaceH> = o.lineage.faces.iter().filter(|(_, p)| p.contains(&Parent::Edge(e))).map(|(f, _)| *f).collect();
-            if d.of(2) == 0 && !new.is_empty() && let Ok(back) = k.remove_faces(o.body, &new) {
+            // (not where the round took a face beside it with it: that one does not come back)
+            let beside: Vec<FaceH> = k.edge_face_map(b).unwrap().into_iter().filter(|(i, _)| *i == e).flat_map(|(_, f)| f).collect();
+            let both = beside.iter().all(|f| o.lineage.faces.iter().any(|(_, p)| p.contains(&Parent::Face(*f))));
+            if d.of(2) == 0 && both && !new.is_empty() && let Ok(back) = k.remove_faces(o.body, &new) {
                 let (v, w) = (k.mass(b).unwrap().volume, k.mass(back.body).map_err(|e| format!("WRONG round taken off: no volume: {e}"))?.volume);
                 if (v - w).abs() > 1e-6 * v {
                     no.push(format!("without the round again it has {w} for {v}"));
@@ -267,10 +274,43 @@ fn step(k: &mut OgeomSession, d: &mut Dice, b: BodyH, old: &Skin) -> Result<Step
             }
             Ok(Step(format!("round of {r}"), o.body, no))
         }
-        _ => {
+        5 => {
             let f = &infos[d.of(infos.len())];
             let o = k.remove_faces(b, &[f.0]).map_err(|e| refused("delete", e))?.body;
             Ok(Step(format!("delete of a {:?} at {:.2}", f.1.kind, f.1.point), o, no))
+        }
+        _ => {
+            // a profile laid round a post or in a hole, as Emboss puts one that lies wholly on the face
+            let i = round[d.of(round.len())];
+            let (c, a, r) = i.axis.unwrap();
+            let out = i.point - c;
+            let out = (out - a * out.dot(a)).normalize();
+            let post = i.normal.dot(out) > 0.0;
+            let t = d.size(0.2, 1.5).min(r / 3.0) * [1.0, -1.0][d.of(2)];
+            let (w, h) = (d.size(1.0, 5.0).min(1.5 * r), d.size(0.5, 4.0));
+            let line = |a: (f64, f64), b: (f64, f64), tag| PSeg::Line { a: DVec2::new(a.0, a.1), b: DVec2::new(b.0, b.1), tag };
+            let (outer, area) = match d.of(3) {
+                0 => (vec![PSeg::Circle { c: DVec2::ZERO, r: h / 2.0, tag: 1 }], std::f64::consts::PI * h * h / 4.0),
+                1 => (vec![line((-w, 0.0), (w, 0.0), 1), line((w, 0.0), (0.3 * w, h), 2), line((0.3 * w, h), (-w, 0.0), 3)], w * h),
+                _ => (vec![line((-w / 2.0, 0.0), (w / 2.0, 0.0), 1), line((w / 2.0, 0.0), (w / 2.0, h), 2), line((w / 2.0, h), (-w / 2.0, h), 3), line((-w / 2.0, h), (-w / 2.0, 0.0), 4)], w * h),
+            };
+            let told = format!("wrap of {area:.3} by {t} {} of {r}", if post { "round a post" } else { "in a hole" });
+            let way = if post { -out } else { out };
+            let plane = Frame3 { origin: i.point - way * r / 2.0, x: a.cross(out), y: a };
+            let over = post == (t > 0.0);
+            let pad = k.wrap(infos.iter().find(|f| std::ptr::eq(&f.1, i)).unwrap().0, &plane, &PRegion { outer, holes: vec![] }, way, if over { [0.0, t.abs()] } else { [t.abs(), 0.0] }).map_err(|e| refused("wrap", e))?.body;
+            let far = if over { r + t.abs() } else { r - t.abs() };
+            let should = area * (far * far - r * r).abs() / (2.0 * r);
+            let [was, all] = [b, pad].map(|b| k.mass(b).unwrap());
+            if (all.volume - should).abs() > 1e-4 * should.max(1.0) {
+                no.push(format!("the piece holds {} for {should}", all.volume));
+            }
+            let o = k.boolean(b, pad, if t > 0.0 { BoolOp::Union } else { BoolOp::Subtract }).map_err(|e| refused("wrap", e))?.body;
+            let now = k.mass(o).map_err(|e| format!("WRONG {told}: no volume: {e}"))?;
+            if ((now.volume - was.volume) * t.signum() - all.volume).abs() > 1e-5 * (was.volume + all.volume) || (now.area - was.area - all.area + 2.0 * area).abs() > 1e-5 * (was.area + all.area) {
+                return Err("wrap refused: not wholly on the face".into());
+            }
+            Ok(Step(told, o, no))
         }
     }
 }
@@ -321,7 +361,7 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
             (_, Err(e)) => no.push(format!("no volume: {e}")),
         }
         // (the app asks the check after these, and refuses)
-        if !said.is_empty() && ["offset", "shell", "draft"].iter().any(|w| told.starts_with(w)) {
+        if !said.is_empty() && ["offset", "shell", "draft", "delete"].iter().any(|w| told.starts_with(w)) {
             if no.is_empty() {
                 // nothing is wrong with it but what the check says
                 println!("CHAIN {seed} SUSPECT: {told}: {:?}", said[0]);
@@ -358,7 +398,7 @@ fn kind(told: &str) -> &'static str {
     if told.starts_with("offset") {
         return if told.contains("rounded true") || told.starts_with("offset rounded") { "offset, rounded" } else { "offset, sharp" };
     }
-    ["mirror and join", "mirror", "shell", "draft", "round", "delete"].into_iter().find(|k| told.starts_with(k)).unwrap_or("other")
+    ["mirror and join", "mirror", "wrap", "shell", "draft", "round", "delete"].into_iter().find(|k| told.starts_with(k)).unwrap_or("other")
 }
 
 #[test]

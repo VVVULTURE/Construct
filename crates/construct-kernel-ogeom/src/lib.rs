@@ -9,6 +9,7 @@ mod pool;
 mod blend;
 mod facets;
 mod rounds;
+mod seams;
 
 mod weigh;
 mod wrap;
@@ -1307,9 +1308,42 @@ impl OgeomSession {
         }
     }
 
+    /// The two parts of a round that goes on along a rim in two pieces may each come closed by an end of its own, the
+    /// two back to back: a skin of no thickness inside the body, which is taken out.
+    fn without_caps(&mut self, out: OpOut) -> KResult<OpOut> {
+        // (only what is new: a face the body had is not one)
+        let mut ends: Vec<(FaceH, FaceInfo)> = vec![];
+        for (f, from) in &out.lineage.faces {
+            if !from.iter().any(|p| matches!(p, Parent::Face(_))) {
+                let i = self.face_info(*f)?;
+                if i.kind == SurfaceKind::Plane {
+                    ends.push((*f, i));
+                }
+            }
+        }
+        let mut gone = vec![];
+        for (n, (f, i)) in ends.iter().enumerate() {
+            for (g, j) in &ends[n + 1..] {
+                let back = i.normal.dot(j.normal) < 0.0 && i.normal.cross(j.normal).length() < 1e-5 && (i.centroid - j.centroid).length() < 1e-5 && (i.area - j.area).abs() < 1e-5 * i.area;
+                if back && self.face_edges(*f)?.iter().any(|e| self.face_edges(*g).is_ok_and(|o| o.contains(e))) {
+                    gone.extend([*f, *g]);
+                }
+            }
+        }
+        if gone.is_empty() {
+            return Ok(out);
+        }
+        let was = self.mass(out.body)?.volume;
+        match self.closed_over(&out, &gone, 1e-5) {
+            Ok(one) if (self.mass(one.body)?.volume - was).abs() < 1e-6 * was => Ok(one),
+            _ => Err(KernelError::Failed("the two parts of the round along the rim do not join".into())),
+        }
+    }
+
     /// Rounds or bevels on both rims of a wall that just meet leave a ring of no width between
     /// them, which is taken out. The other rim may have been rounded by a step before.
     fn without_rings(&mut self, body: BodyH, edges: &[EdgeH], out: OpOut) -> KResult<OpOut> {
+        let out = self.without_caps(out)?;
         let mut beside: HashMap<FaceH, usize> = HashMap::new();
         for e in edges {
             for f in self.edge_faces(body, *e)? {
@@ -1330,7 +1364,7 @@ impl OgeomSession {
         if gone.is_empty() {
             return Ok(out);
         }
-        match self.closed_over(&out, &gone) {
+        match self.closed_over(&out, &gone, 0.0) {
             // (a wall used up to nothing cannot always be left there: nothing draws such a body)
             Err(_) if !both && self.tessellate(out.body, Quality::default()).is_ok() => Ok(out),
             Err(_) if !both => Err(KernelError::Failed("a face beside the edges is used up exactly".into())),
@@ -1345,7 +1379,16 @@ impl OgeomSession {
             Ok(built) => return Ok(built),
             Err(e) => err(e),
         };
-        let Ok((one, _)) = ogeom::heal::unify_same_domain(&mut self.model, s, T) else { return Err(refused) };
+        let way = seams::walls_in_one(&mut self.model, s).ok().flatten();
+        let Ok((mut one, _)) = ogeom::heal::unify_same_domain(&mut self.model, way.as_ref().map_or(s, |w| &w.shape), T) else { return Err(refused) };
+        if let Some(way) = way {
+            one = Built::new(one.shape, way.history.then(&one.history));
+        }
+        for join in [seams::in_one, seams::edges_in_one] {
+            if let Ok(Some(next)) = join(&mut self.model, &one.shape) {
+                one = Built::new(next.shape, one.history.then(&next.history));
+            }
+        }
         let faces = |m: &ogeom::topo::Model, s: &Shape| ogeom::topo::explore_unique(m, s, ShapeType::Face).map_err(err);
         let (was, now) = (faces(&self.model, s)?, faces(&self.model, &one.shape)?);
         if now.len() >= was.len() {
@@ -1382,18 +1425,18 @@ impl OgeomSession {
         if gone.is_empty() {
             return Ok(out);
         }
-        match self.closed_over(&out, &gone) {
+        match self.closed_over(&out, &gone, 0.0) {
             Err(_) if self.tessellate(out.body, Quality::default()).is_ok() => Ok(out),
             Err(_) => Err(KernelError::Failed("a face beside the edges is used up exactly".into())),
             closed => closed,
         }
     }
 
-    /// A solid without some faces of no width, sewn together where they were.
-    fn closed_over(&mut self, out: &OpOut, gone: &[FaceH]) -> KResult<OpOut> {
+    /// A solid without some faces of no width, sewn together where they were, over a gap of so much.
+    fn closed_over(&mut self, out: &OpOut, gone: &[FaceH], gap: f64) -> KResult<OpOut> {
         let kept: Vec<(Shape, u32)> = out.lineage.faces.iter().filter(|(f, _)| !gone.contains(f)).map(|(f, _)| Ok((self.shape(*f)?.clone(), *f))).collect::<KResult<_>>()?;
         let faces: Vec<Shape> = kept.iter().map(|k| k.0.clone()).collect();
-        let sewn = ogeom::algo::sew(&mut self.model, &faces, T).map_err(err)?;
+        let sewn = ogeom::algo::sew_within(&mut self.model, &faces, gap, T).map_err(err)?;
         if sewn.shells.len() != 1 || !sewn.free_edges.is_empty() {
             return Err(KernelError::Failed("the rounds on both sides did not close".into()));
         }

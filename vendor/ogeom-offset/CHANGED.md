@@ -98,3 +98,8 @@ stood higher than the open side by their own thickness. The test for both is `st
 A bump no larger than the shell is thick stays on the outside (`shell_past_rounds`): the walls were what the shell of the
 solid without it and the solid have in common, and the bump was lost. The test is
 `a_bump_smaller_than_the_shell_is_thick_stays` in `construct-kernel-ogeom/tests/offsets.rs`.
+
+A cylinder that a move uses up goes with its flat ends (`without_rounds` in `src/shape.rs`), where the solid does not close
+without it alone: a peg, a blind hole, a rod that lies in a face. They were refused. The tests are
+`pegs_and_blind_holes_are_used_up_with_their_ends` and `a_bump_smaller_than_the_shell_is_thick_stays` in
+`construct-kernel-ogeom/tests/offsets.rs`.
