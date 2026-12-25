@@ -73,6 +73,11 @@ pub const FORMAT_VERSION: u32 = 4;
 /// Which steps they say something of: [`FeatureKind::cuts_or_joins`].
 pub const RULES: u32 = 1;
 
+/// How many times a mistake was mended that had given steps a wrong shape without a word. Such a step comes out right in
+/// every design, also in those made before. In one saved before the mend it warns, for what stands on it may have to be
+/// looked at. A design is always saved with the newest number, so that this is said once.
+pub const MENDS: u32 = 1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FeatureId(pub u32);
 
@@ -3329,6 +3334,26 @@ pub struct Feature {
     /// The rules it was made under, see [`RULES`].
     #[serde(default, skip_serializing_if = "oldest")]
     pub rules: u32,
+    /// The mends the design was last saved under, see [`MENDS`].
+    #[serde(default)]
+    pub mends: Mends,
+}
+
+/// Which mends a step has been through: the newest once it is saved. Two designs that differ in this alone are the same.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(transparent)]
+pub struct Mends(pub u32);
+
+impl PartialEq for Mends {
+    fn eq(&self, _: &Mends) -> bool {
+        true
+    }
+}
+
+impl Serialize for Mends {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u32(MENDS)
+    }
 }
 
 fn oldest(n: &u32) -> bool {

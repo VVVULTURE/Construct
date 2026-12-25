@@ -79,7 +79,12 @@ pub struct OgeomSession {
     joined: std::collections::HashSet<BodyH>,
     /// Whether the rounds beside faces of a body can be taken off and put back as they were.
     put_back: HashMap<(BodyH, Vec<FaceH>, bool), bool>,
+    /// See `KernelSession::mended`.
+    mended: Vec<String>,
 }
+
+/// What Split Face did wrong at corners up to 0.1.0.246.
+const CORNERS: &str = "Older versions of Construct cut faces wrongly here: where the cut runs through a corner of a face, that face was left whole or its pieces lay over each other. It is cut right now; look at the steps after this one";
 
 /// How many steps a ruled strip is read in along its edge.
 const STEPS: usize = 96;
@@ -262,6 +267,7 @@ impl OgeomSession {
             weighed: Default::default(),
             joined: Default::default(),
             put_back: HashMap::new(),
+            mended: vec![],
         }
     }
 
@@ -517,6 +523,13 @@ impl OgeomSession {
         Ok((built, tags))
     }
 
+    /// Notes, once for each step, that something is made otherwise than by older versions, which made it wrongly.
+    fn now_right(&mut self, what: &str) {
+        if !self.mended.iter().any(|m| m == what) {
+            self.mended.push(what.into());
+        }
+    }
+
     /// Refuses a body whose volume or outside is not what it was: dividing faces changes neither.
     fn unharmed(&self, out: OpOut, was: &MassProps) -> KResult<OpOut> {
         let now = self.mass(out.body)?;
@@ -613,6 +626,9 @@ impl OgeomSession {
                     Err(_) => ogeom::heal::split_face_with(&mut self.model, &cur, &face, &tools, ogeom::heal::Projection::AlongNormals, opts, T)
                         .map_err(|e| KernelError::Unsupported(format!("dividing one of the round faces along its line, such as a ring seen aslant ({e})")))?,
                 };
+                if sp.corners > 0 {
+                    self.now_right(CORNERS);
+                }
                 if sp.missed.len() < tools.len() {
                     cut_any = true;
                     hist = Some(match hist {
@@ -3408,6 +3424,10 @@ impl KernelSession for OgeomSession {
         &self.left_out
     }
 
+    fn mended(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.mended)
+    }
+
     fn write_bodies(&self, bodies: &[BodyH]) -> KResult<String> {
         let shapes = bodies.iter().map(|b| self.shape(*b).cloned()).collect::<KResult<Vec<_>>>()?;
         ogeom::io::native::write(&self.model, &shapes, ogeom::io::native::WriteOptions { triangulations: false }).map_err(err)
@@ -4178,6 +4198,9 @@ impl KernelSession for OgeomSession {
             for face in f {
                 let opts = ogeom::heal::SplitOptions { skip_misses: true, ..Default::default() };
                 let sp = ogeom::heal::split_face_with(&mut self.model, &cur, &face, &tools, way, opts, T).map_err(err)?;
+                if sp.corners > 0 {
+                    self.now_right(CORNERS);
+                }
                 if sp.missed.len() < tools.len() {
                     cut_any = true;
                 }

@@ -143,6 +143,8 @@ pub struct Split {
     /// The indices into `edges` of the entries that cut nothing, in
     /// increasing order. Empty unless [`SplitOptions::skip_misses`] is set.
     pub missed: Vec<usize>,
+    /// Construct: how many cuts end in a corner of the outline where 0.24.3 found no meeting: it cut otherwise there.
+    pub corners: usize,
     /// Each piece of the face, once, with the closed curves it lies inside.
     pub pieces: Vec<PieceOrigin>,
 }
@@ -348,6 +350,7 @@ fn split(
     let mut charts: FastMap<(TShapeId, Location), Chart> = FastMap::default();
     let mut traversals = Traversals::default();
     let mut cut_from: FastSet<TShapeId> = FastSet::default();
+    let mut corners = 0;
     let mut pending: Vec<usize> = (0..cutters.len()).collect();
     loop {
         let mut progressed = false;
@@ -384,6 +387,11 @@ fn split(
                     Some(Next::Cut(face, stretch)) => (face, *stretch),
                 };
                 let chart = &charts[&(face.node(), face.location().clone())];
+                if let Stretch::Open(a, b) = &stretch.stretch
+                    && (a.asked || b.asked)
+                {
+                    corners += 1;
+                }
                 let made = cut(model, &face, chart, &cutters[k], &stretch, tol)?;
                 let mut step = made.reshape.apply(model, &current.shape)?;
                 for (source, edge) in &made.edges {
@@ -465,6 +473,7 @@ fn split(
     Ok(Split {
         built: current,
         missed,
+        corners,
         pieces,
     })
 }
@@ -1892,6 +1901,8 @@ struct Meeting {
     /// The path's chart point there.
     at: Point2,
     on: On,
+    /// Construct: found by asking the corner alone.
+    asked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2288,6 +2299,39 @@ fn meetings(
             }
         }
     }
+    // Construct: and the corners. Where the path runs through one, its polygon crosses one of the two edges there a hair
+    // past that edge's end, and neither of them was found to be met: the cut went on outside the face.
+    for o in chart.rings.iter().flatten() {
+        if cutter.own.contains(&o.edge.node()) {
+            continue;
+        }
+        for s in [0.0, 1.0] {
+            let corner = o.at(s, tol)?;
+            let Some(i) = (0..points.len()).min_by(|a, b| points[*a].1.distance(corner).total_cmp(&points[*b].1.distance(corner))) else {
+                continue;
+            };
+            let (mut a, mut b) = (points[i.saturating_sub(1)].0, points[(i + 1).min(points.len() - 1)].0);
+            let step = 0.5 * (5.0_f64.sqrt() - 1.0);
+            for _ in 0..60 {
+                let (x, y) = (step.mul_add(a - b, b), step.mul_add(b - a, a));
+                if cutter.chart(x, tol)?.distance(corner) <= cutter.chart(y, tol)?.distance(corner) {
+                    b = y;
+                } else {
+                    a = x;
+                }
+            }
+            let t = f64::midpoint(a, b);
+            let on = surface.point_at(corner.x, corner.y, tol)?;
+            if on.distance(cutter.point(t, tol)?) > boundary_reach(model, o, cutter, tol)? {
+                continue;
+            }
+            let mut met = meeting(model, o, cutter, t, s, tol)?;
+            if matches!(met.on, On::Vertex(_)) {
+                met.asked = true;
+                found.push(met);
+            }
+        }
+    }
     found.sort_by(|a, b| a.t.total_cmp(&b.t));
     // One meeting per point: a crossing found on two edges at their shared
     // vertex is that vertex.
@@ -2296,9 +2340,11 @@ fn meetings(
     for m in found {
         match out.last_mut() {
             Some(held) if (m.t - held.t).abs() <= t_eps * 1e3 => {
+                let asked = held.asked && m.asked;
                 if matches!(m.on, On::Vertex(_)) {
                     *held = m;
                 }
+                held.asked = asked;
             }
             _ => out.push(m),
         }
@@ -2423,6 +2469,7 @@ fn meeting(
                     t,
                     at,
                     on: On::Vertex(v),
+                    asked: false,
                 });
             }
         }
@@ -2431,6 +2478,7 @@ fn meeting(
         t,
         at,
         on: On::Inside(edge, forward_s),
+        asked: false,
     })
 }
 

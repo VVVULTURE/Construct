@@ -727,6 +727,11 @@ pub trait KernelSession: Send {
     fn left_out(&self) -> &[String] {
         &[]
     }
+    /// What of the steps since it was asked last comes out otherwise than it did before a mistake in the kernel was
+    /// mended, one sentence each.
+    fn mended(&mut self) -> Vec<String> {
+        vec![]
+    }
     /// A rib: a wall of `thickness` grown from an open chain in `plane` until it meets `body`;
     /// in the plane, or along the plane's normal when `along_normal`.
     fn rib(&mut self, _body: BodyH, _plane: &Frame3, _chain: &[PSeg], _thickness: f64, _along_normal: bool) -> KResult<OpOut> {

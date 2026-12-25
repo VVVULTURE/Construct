@@ -414,6 +414,7 @@ impl Command {
                         kind,
                         home: None,
                         rules: RULES,
+                        mends: Mends(MENDS),
                     },
                 );
                 if let Some(r) = doc.rollback.as_mut()
@@ -436,6 +437,7 @@ impl Command {
                     *new = *old;
                 }
                 doc.features[i].kind = kind;
+                doc.features[i].mends = Mends(MENDS);
                 doc.inherit(*id);
                 out.feature = Some(*id);
             }
@@ -518,7 +520,7 @@ impl Command {
                 let active = doc.active().iter().filter(|f| all.contains(&f.id)).count();
                 doc.features.retain(|f| !all.contains(&f.id));
                 let kind = FeatureKind::Base { attachment: attachment.clone(), bodies: bodies.clone() };
-                doc.features.insert(first, Feature { id, name: String::new(), suppressed: false, kind, home: None, rules: RULES });
+                doc.features.insert(first, Feature { id, name: String::new(), suppressed: false, kind, home: None, rules: RULES, mends: Mends(MENDS) });
                 doc.features[first].name = doc.next_name("Base");
                 if let Some(r) = doc.rollback.as_mut() {
                     *r = (*r + 1).saturating_sub(active).min(doc.features.len());
