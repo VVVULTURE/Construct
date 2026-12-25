@@ -174,6 +174,12 @@ Zebra Analysis (reflection stripes that kink where faces are not tangent).
 
 ## Parts moulded in plastic
 
+DESIGN > INSPECT > **Compare Scan** holds a scanned or printed part against its model. Choose the model and the scan,
+a mesh in the design or a file (STL, OBJ, 3MF, in millimetres), say what is good enough and press *Compare*. The scan is
+laid onto the model however it is turned; choose *From where it is* when the part looks alike from several sides. Green is
+good, yellow to red has too much, light to dark blue too little, grey has nothing of the model near it. It
+looks from the scan to the model: a place that was never scanned is not told of.
+
 DESIGN > INSPECT > **Design Advice** looks at every visible solid as a part to be moulded. Choose the
 plastic and the way the mould opens. It lists walls that are too thin or too thick, places where the
 thickness changes a lot, what would be caught in the mould (*undercut*), walls with too little draft, and

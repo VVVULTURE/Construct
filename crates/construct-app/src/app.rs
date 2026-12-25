@@ -40,6 +40,8 @@ mod roundui;
 mod printing;
 #[path = "postui.rs"]
 mod postui;
+#[path = "scanui.rs"]
+mod scanui;
 #[path = "printui.rs"]
 mod printui;
 #[path = "layerview.rs"]
@@ -416,6 +418,7 @@ pub struct App {
     printing: Option<printing::Printing>,
     /// The machines of one's own that milling programs are written for.
     posts: postui::Posts,
+    scan: scanui::ScanUi,
     /// The meshes to print, looked over.
     checks: printui::Checks,
     /// What is being sliced is for a printer, not for a file.
@@ -743,6 +746,7 @@ impl App {
             versions: None,
             printing: None,
             posts: Default::default(),
+            scan: Default::default(),
             checks: Default::default(),
             slice_for: Default::default(),
             last_autosave: Instant::now(),
@@ -996,6 +1000,7 @@ impl App {
                 Done::Milling { number, result } => self.mills_given(number, result),
                 Done::Settled { rev, result } => self.settled(rev, result),
                 Done::Measured { number, result } => self.measured(number, result),
+                Done::Fine { number, result } => self.scan_model(number, result),
                 Done::Analysed { number, result } => self.analysed(number, result),
                 Done::Message(Ok(m)) => self.info(m),
                 Done::Message(Err(m)) => self.error(m),
@@ -1027,12 +1032,11 @@ impl App {
     fn fit(&mut self) {
         let Some(s) = &self.scene else { return };
         let (mut mn, mut mx) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
-        for b in s.bodies.iter().filter(|b| b.visible) {
-            for p in &b.mesh.positions {
-                let v = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-                mn = mn.min(v);
-                mx = mx.max(v);
-            }
+        let bodies = s.bodies.iter().filter(|b| b.visible && !self.scan_hides(b.id)).flat_map(|b| &b.mesh.positions);
+        for p in bodies.chain(self.scan_places()) {
+            let v = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+            mn = mn.min(v);
+            mx = mx.max(v);
         }
         if mn.is_finite() {
             self.cam.fit_in(mn, mx, self.viewport_size);
@@ -4045,6 +4049,7 @@ impl App {
         self.radial_menu(ui);
         self.feed_waiting();
         self.sim_arrows(&painter);
+        self.scan_scale(&painter);
         self.generative_canvas(ui, &painter, rect, size);
         if let Some(t) = self.sim_prompt().or_else(|| self.mills_prompt()) {
             painter.text(rect.center_top() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(15.0), Color32::from_rgb(255, 220, 120));
@@ -5089,6 +5094,7 @@ impl App {
         self.drawn_of().hash(&mut h);
         format!("{}{}{}{:?}", self.ui_cfg.visual_style, self.overhang_view, self.overhang_deg, self.section).hash(&mut h);
         (self.cam_rev, self.layers_shown().is_some()).hash(&mut h);
+        self.scan_key().hash(&mut h);
         self.mills_key().hash(&mut h);
         // (bodies that only stand elsewhere are drawn as they are, where they stand)
         (self.stage.on, if self.stage.quick { 0 } else { self.stage.count }).hash(&mut h);
@@ -5125,7 +5131,7 @@ impl App {
                 dd.parts.push(from.map(|n| n as u32..n as u32));
                 let out = self.sim_moves(b.id).map_or(0.0, |(m, f)| (m.most * f.abs()) as f32);
                 dd.boxes.push(b.visible.then(|| crate::gpu::box_of(&b.mesh.positions)).flatten().map(|(lo, hi)| (lo - out, hi + out)));
-                if !b.visible || self.layers_shown().is_some() {
+                if !b.visible || self.layers_shown().is_some() || self.scan_hides(b.id) {
                     continue;
                 }
                 let base = self.body_colour(b.id, bi);
@@ -5255,6 +5261,7 @@ impl App {
                 dd.parts.last_mut().expect("just put there").iter_mut().zip(to).for_each(|(r, n)| r.end = n as u32);
             }
             self.draw_around(&mut tris, &mut dd);
+            self.scan_draw(&mut tris);
             if let Some(l) = self.layers_shown() {
                 l.draw(&mut tris, &mut dd);
             }
@@ -9659,6 +9666,7 @@ impl App {
             "motion" => self.motion.open = !self.motion.open,
             "versions" => self.open_versions(),
             "prefs" => self.prefs = true,
+            "scan" => self.scan_open(),
             "zebra" | "draftana" | "curvana" | "envana" | "combana" | "isoana" | "toolana" | "reachana" | "adviceana" => self.toggle_analysis(k),
             "import" => self.import(),
             "derive" => self.derive_from_file(),
@@ -11794,6 +11802,7 @@ impl eframe::App for App {
         }
         self.printing_window(&ctx);
         self.post_window(&ctx);
+        self.scan_window(&ctx);
         self.prefs_window(&ctx);
         self.rule_window(&ctx);
         self.convert_window(&ctx);

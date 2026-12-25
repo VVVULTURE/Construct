@@ -1273,6 +1273,13 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.circle(0.58, 0.42, 0.28, None, INK);
             s.line(&[(0.28, 0.54), (0.28, 0.72), (0.46, 0.72)], Color32::from_rgb(230, 56, 51));
         }
+        "scan" => {
+            // a part, and the scan of it a little off
+            s.fill(&[(0.10, 0.40), (0.90, 0.40), (0.90, 0.86), (0.10, 0.86)], BLUE);
+            s.fill_plain(&[(0.10, 0.40), (0.38, 0.40), (0.38, 0.33), (0.10, 0.36)], Color32::from_rgb(230, 56, 51));
+            s.line(&[(0.10, 0.36), (0.24, 0.32), (0.38, 0.33), (0.52, 0.42), (0.68, 0.46), (0.80, 0.42), (0.90, 0.40)], INK);
+            s.line(&[(0.10, 0.14), (0.90, 0.14)], Color32::from_rgb(230, 56, 51));
+        }
         "adviceana" => {
             // a part between the two halves of a mould, a thick place marked
             s.fill(&[(0.08, 0.62), (0.92, 0.62), (0.92, 0.88), (0.08, 0.88)], EDGE);

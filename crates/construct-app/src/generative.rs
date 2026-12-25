@@ -102,6 +102,9 @@ impl App {
 
     /// Whether a body is only in the way or gives the room, and is seen through.
     pub(super) fn seen_through(&self, b: BodyId) -> bool {
+        if self.scan_sees_through(b) {
+            return true;
+        }
         let Some(s) = self.sim.join.draft.as_ref().filter(|_| self.ui_cfg.space == Space::Generative) else { return false };
         s.clear.iter().any(|c| c.body == b) || s.room == JoinRoom::Body(b)
     }

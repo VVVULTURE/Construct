@@ -77,6 +77,8 @@ USAGE:
   construct generative <file.construct> [--study NAME] [--check] [--iterations N] [--threads N] [--shape out.stl [--cells]] [--solid out.construct [--keep-places]] [--overwrite]   the lightest part
                   between the places of the design's join studies, from nothing (--check only says whether all is there; `construct join` is the same);
                   --all [--csv out.csv] [--keep out.construct] works out every combination a study says to try and compares them
+  construct compare <file.construct> <scan.stl|obj|3mf> [--body NAME] [--lay anywhere|near|no] [--tolerance MM]
+                  [--far MM] [--laid OUT.stl [--overwrite]]   how far a scanned part is off its model
   construct thermal <file.construct> [--body f2.0 --temp FACE[,FACE]=C --flow FACE[,FACE]=W
                   --convect FACE[,FACE]=H,AMBIENT --cell MM --material NAME]   (no flags: saved thermal studies)
   construct nest <file.construct> <out.nc> [--sheet WxH --spacing MM --kerf MM --qty N --svg out.svg --no-rotate --sheets N --force]
@@ -149,9 +151,10 @@ fn opt(args: &[String], name: &str) -> Option<String> {
 }
 
 /// The options of the commands that write programs for a machine: those with a value, and those without.
-const MACHINE: [(&str, &[&str], &[&str]); 5] = [
+const MACHINE: [(&str, &[&str], &[&str]); 6] = [
     ("mill", &["--tool", "--flute", "--stepover", "--stepdown", "--allowance", "--drill", "--rpm", "--feed", "--tool-name", "--material", "--max-rpm", "--post", "--post-file", "--sheet", "--setup"], &["--no-finish", "--no-sim", "--force"]),
     ("cut", &["--kerf", "--feed", "--power", "--z"], &["--force"]),
+    ("compare", &["--body", "--lay", "--tolerance", "--far", "--laid"], &["--overwrite"]),
     ("nest", &["--sheet", "--spacing", "--kerf", "--feed", "--qty", "--svg", "--sheets"], &["--no-rotate", "--force"]),
     ("turn", &["--axis", "--stock", "--doc", "--allowance", "--plunge", "--nose", "--rpm"], &["--force"]),
     ("finish", &["--cutter", "--tool", "--stepover", "--step", "--margin", "--floor", "--tolerance", "--rpm", "--feed"], &["--along-y", "--force"]),
@@ -1359,6 +1362,42 @@ fn main() -> ExitCode {
                 for n in &r.notes {
                     println!("  note: {n}");
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "compare" => {
+            // construct compare FILE SCAN [--body N] [--lay anywhere|near|no] [--tolerance MM] [--far MM] [--laid OUT.stl]
+            let (p, scan) = (args.get(1).ok_or("missing file")?, args.get(2).ok_or("missing scan (STL, OBJ or 3MF)")?);
+            let num = |k: &str| opt(&args, k).map(|v| v.parse::<f64>().map_err(|_| format!("{k}: not a number: {v}"))).transpose();
+            let lay = match opt(&args, "--lay").as_deref() {
+                None | Some("anywhere") => Some(construct_mesh::compare::Start::Anywhere),
+                Some("near") => Some(construct_mesh::compare::Start::Near),
+                Some("no") => None,
+                Some(v) => return Err(format!("--lay is anywhere, near or no, not {v}")),
+            };
+            let ask = construct_io::scan::Ask { lay, tolerance: num("--tolerance")?.unwrap_or(0.2), far: num("--far")? };
+            let laid = opt(&args, "--laid");
+            if let Some(l) = laid.as_ref().filter(|l| Path::new(l).exists() && !args.iter().any(|a| a == "--overwrite")) {
+                return Err(format!("{l} exists; pass --overwrite to replace it"));
+            }
+            let doc = load(p)?;
+            let mut e = engine();
+            let scene = e.recompute(&doc);
+            let solids: Vec<_> = scene.bodies.iter().filter(|b| b.visible).collect();
+            let body = match opt(&args, "--body") {
+                Some(w) => solids.iter().find(|b| b.id.to_string() == w || b.name == w).ok_or(format!("no visible body {w}"))?,
+                None if solids.len() == 1 => &solids[0],
+                None => return Err(format!("say which body with --body: {}", solids.iter().map(|b| format!("{} ({})", b.id, b.name)).collect::<Vec<_>>().join(", "))),
+            }
+            .id;
+            let file = Path::new(scan).file_name().unwrap_or_default().to_string_lossy();
+            let mesh = construct_mesh::read_any(&file, &std::fs::read(scan).map_err(|e| format!("{scan}: {e}"))?).map_err(|e| format!("{scan}: {e}"))?;
+            let model = construct_io::scan::fine(&mut e, &doc, body, construct_io::scan::fineness(ask.tolerance))?;
+            let a = construct_io::scan::against(&model, &mesh, ask)?;
+            a.words().iter().for_each(|l| println!("{l}"));
+            if let Some(l) = laid {
+                std::fs::write(&l, construct_mesh::write_stl_binary(&a.compared.mesh, "Construct")).map_err(|e| format!("{l}: {e}"))?;
+                println!("wrote the scan as it was laid: {l}");
             }
             Ok(ExitCode::SUCCESS)
         }

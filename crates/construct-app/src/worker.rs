@@ -19,6 +19,13 @@ pub enum Job {
         doc: Box<Document>,
         ask: construct_io::analysis::Ask,
     },
+    /// A body as a mesh that stands off it by no more than `chord`.
+    Fine {
+        number: u64,
+        doc: Box<Document>,
+        body: construct_model::BodyId,
+        chord: f64,
+    },
     /// What puts the last step of a design without history into its base feature.
     Settle {
         rev: u64,
@@ -57,6 +64,7 @@ pub enum Done {
     Sheet { face: construct_model::FaceRef, result: Result<construct_model::engine::SheetCheck, String> },
     Settled { rev: u64, result: Result<Option<construct_model::command::Command>, String> },
     Milling { number: u64, result: Result<construct_io::milling::Job, String> },
+    Fine { number: u64, result: Result<construct_mesh::TriMesh, String> },
     Analysed { number: u64, result: Result<construct_io::analysis::Found, String> },
     Measured { number: u64, result: Result<construct_model::measure::Measured, String> },
 }
@@ -149,6 +157,14 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>, now: &Mutex<Now>) {
                 "the geometry kernel failed".to_string()
             });
             let _ = done.send(Done::Analysed { number, result });
+        }
+        Job::Fine { number, doc, body, chord } => {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| construct_io::scan::fine(engine, &doc, body, chord)));
+            let result = r.unwrap_or_else(|_| {
+                engine.reset();
+                Err("the geometry kernel failed".into())
+            });
+            let _ = done.send(Done::Fine { number, result });
         }
         Job::Settle { rev, doc } => {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

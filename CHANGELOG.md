@@ -303,6 +303,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: a mirrored shell of a pointed cone was drawn as something else.
 * Milling: a **machine of your own**, with its lines at the start, at a change of cutter, round the spindle and at the end, its comments, line numbers and file ending. The machine chosen is remembered.
 * 3D Print: **Slice** shows the print in the view before it is saved or sent: every line in the colour of what it is, up to the layer you choose.
+* **Compare Scan**, under INSPECT, and `construct compare`: a scanned or printed part is laid onto its model by itself, painted where it has too much or too little, and measured.
 * 3D Print: infill as lines, **grid or gyroid**, a **brim** that holds the corners on the bed, and a skirt.
 * Fixed: `--optimize` without `--member` left a temperature of the study out without a word; it refuses it now.
 * Milling, turning, finishing and laser programs are refused when the spindle would stand still or a feed is missing.
