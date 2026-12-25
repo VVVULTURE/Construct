@@ -563,7 +563,8 @@ pub struct SolidPart {
 /// Makes a form of what was found, tries its steps on the design, and takes another form if the kernel
 /// cannot make one sound solid of it and its places, or with `keep` of copies of them. `look` works a design out.
 pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Join, &Joined, &Light), found: &construct_generative::Outcome, keep: bool, stop: &AtomicBool, look: &dyn Fn(&Document) -> Scene) -> Result<SolidPart, String> {
-    let faults = |steps: &[Command]| -> Result<(), String> {
+    // what comes out of the steps: the bodies that are not as they were, in one mesh
+    let try_out = |steps: &[Command]| -> Result<TriMesh, String> {
         let mut d = doc.clone();
         construct_model::command::History::new().apply_all(&mut d, "solid", steps).map_err(|e| e.to_string())?;
         let sc = look(&d);
@@ -573,7 +574,16 @@ pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Joi
         }
         // the place that keeps its number holds the result
         let old = |b: &SceneBody| scene.body(b.id).is_some_and(|a| !a.problems.is_empty());
-        sc.bodies.iter().filter(|b| !old(b)).find_map(|b| b.problems.first()).map_or(Ok(()), |p| Err(p.clone()))
+        if let Some(p) = sc.bodies.iter().filter(|b| !old(b)).find_map(|b| b.problems.first()) {
+            return Err(p.clone());
+        }
+        let mut out = TriMesh::default();
+        for b in sc.bodies.iter().filter(|b| scene.body(b.id).is_none_or(|a| a.mesh.positions != b.mesh.positions)) {
+            let first = out.positions.len() as u32;
+            out.positions.extend(&b.mesh.positions);
+            out.indices.extend(b.mesh.indices.iter().map(|i| i + first));
+        }
+        Ok(out)
     };
     let (mut why, mut apart) = (String::new(), None);
     for not in 0..=construct_generative::OTHERS {
@@ -589,13 +599,14 @@ pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Joi
             }
         };
         let steps = solid_steps(scene, doc, s, j, form.cage.clone(), if keep { Places::Kept } else { Places::Joined });
-        match faults(&steps) {
-            Ok(()) => {
+        match try_out(&steps) {
+            Ok(whole) => {
                 let mut measured = construct_generative::measure(j, q, l, found, &form.mesh);
                 // what is offered is one solid with its places: that is what will be printed
-                if !keep && let Some(one) = construct_generative::with_places(j, q, l, found, true) {
+                if !keep {
                     measured.retain(|m| !m.said.contains("as one with its places"));
-                    measured.push(one);
+                    measured.extend(construct_generative::measure_one(&whole, l, j.cell));
+                    measured.extend(construct_generative::with_places(j, q, l, found, true));
                 }
                 return Ok(SolidPart { steps, measured, form, apart: None });
             }
@@ -603,7 +614,7 @@ pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Joi
         }
         if apart.is_none() {
             let steps = solid_steps(scene, doc, s, j, form.cage.clone(), Places::Apart);
-            if faults(&steps).is_ok() {
+            if try_out(&steps).is_ok() {
                 apart = Some((steps, form));
             }
         }

@@ -68,6 +68,26 @@ struct Low {
     least: f64,
 }
 
+/// How wide a patch is at its widest: the largest circle in it, by how far places in it are from its rim. No less than it is, and up
+/// to a twentieth more.
+fn widest(all: &[[DVec3; 3]], rim: &[(DVec3, DVec3)]) -> f64 {
+    let to_rim = |p: DVec3| rim.iter().map(|(a, b)| { let d = *b - *a; (*a + d * ((p - *a).dot(d) / d.length_squared().max(1e-24)).clamp(0.0, 1.0) - p).length() }).fold(f64::INFINITY, f64::min);
+    let mut far = 0.0f64;
+    // the distance changes no more than the place does: what cannot beat the best is not cut any smaller
+    let mut todo: Vec<[DVec3; 3]> = all.to_vec();
+    while let Some(t) = todo.pop() {
+        let m = (t[0] + t[1] + t[2]) / 3.0;
+        let here = to_rim(m);
+        far = far.max(here);
+        let reach = t.iter().map(|p| p.distance(m)).fold(0.0, f64::max);
+        if here + reach > 1.05 * far + 1e-3 {
+            let [a, b, c] = [(t[0] + t[1]) / 2.0, (t[1] + t[2]) / 2.0, (t[2] + t[0]) / 2.0];
+            todo.extend([[t[0], a, c], [a, t[1], b], [c, b, t[2]], [a, b, c]]);
+        }
+    }
+    2.0 * (1.05 * far + 1e-3)
+}
+
 /// The walls lower than an angle from the bed (degrees), over a height along `up`, each patch that hangs together by itself.
 /// `held` says of a place and the way out of it that something else lies beneath.
 fn low_walls(m: &TriMesh, up: DVec3, over: f64, lowest: f64, held: &dyn Fn(DVec3, DVec3) -> bool) -> Vec<Low> {
@@ -90,7 +110,8 @@ fn low_walls(m: &TriMesh, up: DVec3, over: f64, lowest: f64, held: &dyn Fn(DVec3
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for t in low.keys() {
-        let (mut todo, mut area, mut round, mut least) = (vec![*t], 0.0, 0.0, 90.0f64);
+        let (mut todo, mut area, mut least) = (vec![*t], 0.0, 90.0f64);
+        let (mut its, mut rim): (Vec<[DVec3; 3]>, Vec<(DVec3, DVec3)>) = (vec![], vec![]);
         while let Some(t) = todo.pop() {
             if !seen.insert(t) {
                 continue;
@@ -98,16 +119,16 @@ fn low_walls(m: &TriMesh, up: DVec3, over: f64, lowest: f64, held: &dyn Fn(DVec3
             let p = m.tri(t);
             area += (p[1] - p[0]).cross(p[2] - p[0]).length() / 2.0;
             least = least.min(low[&t]);
+            its.push(p);
             for (k, e) in edges(t).iter().enumerate() {
                 if on[e].len() == 1 {
-                    round += (p[(k + 1) % 3] - p[k]).length();
+                    rim.push((p[k], p[(k + 1) % 3]));
                 }
                 todo.extend(on[e].iter().filter(|q| !seen.contains(q)));
             }
         }
         if area > 0.0 {
-            // a long strip has twice its length round it
-            out.push(Low { area, wide: 2.0 * area / round.max(1e-9), least });
+            out.push(Low { area, wide: widest(&its, &rim), least });
         }
     }
     out
@@ -217,6 +238,42 @@ pub fn with_places(j: &Join, q: &Joined, l: &Light, o: &Outcome, one: bool) -> O
     })
 }
 
+/// What the walls that are too low come to in words; `of` says what of, where it is not the new part.
+fn low_words(low: &[Low], whole: f64, lowest: f64, of: &str) -> Measured {
+    // where two leaning sides meet over a gap the last strip of it is flat, as narrow as the surface was made
+    let narrow = BRIDGED;
+    let wide: f64 = low.iter().filter(|s| s.wide > narrow).map(|s| s.area).sum();
+    let off: f64 = low.iter().map(|s| s.area).sum();
+    let least = low.iter().filter(|s| s.wide > narrow || wide <= HARDLY * whole).map(|s| s.least).fold(90.0, f64::min);
+    let widest = low.iter().map(|s| s.wide).fold(0.0, f64::max);
+    Measured {
+        off: wide,
+        keeps: wide <= HARDLY * whole,
+        supports: wide > HARDLY * whole,
+        said: if off <= HARDLY * whole {
+            format!("Printing{of}: every wall is {lowest:.0}° from the bed or steeper, by a measurement of the finished surface.")
+        } else if wide <= HARDLY * whole {
+            format!("Printing{of}: every wall is {lowest:.0}° from the bed or steeper, but for {off:.0} mm² ({:.1} % of its surface) in strips no wider than {widest:.1} mm, mostly where arches close: they have to be bridged.", 100.0 * off / whole)
+        } else {
+            format!("Printing{of}: {wide:.0} mm² of its walls ({:.1} %) are lower than {lowest:.0}° from the bed, down to {least:.0}°, and up to {widest:.1} mm wide: they need supports. Another {:.0} mm² lie in strips narrower than {narrow:.1} mm.", 100.0 * wide / whole, off - wide)
+        },
+    }
+}
+
+/// A finished body with its places in it, as it will be printed: all of its walls, whoever made them.
+pub fn measure_one(mesh: &TriMesh, l: &Light, cell: f64) -> Option<Measured> {
+    let b = l.making.print?;
+    let up = if b.down { -DVec3::AXES[b.axis] } else { DVec3::AXES[b.axis] };
+    // faces that meet have corners of their own
+    let mut at: std::collections::HashMap<[i64; 3], u32> = Default::default();
+    let mut one = TriMesh::default();
+    let same: Vec<u32> = mesh.positions.iter().map(|p| *at.entry(p.map(|v| (f64::from(v) * 1e4).round() as i64)).or_insert_with(|| { one.positions.push(*p); one.positions.len() as u32 - 1 })).collect();
+    one.indices = mesh.indices.iter().map(|i| same[*i as usize]).collect();
+    let bed = one.positions.iter().map(|p| DVec3::from(p.map(f64::from)).dot(up)).fold(f64::INFINITY, f64::min);
+    let low = low_walls(&one, up, bed + 0.05 * cell, 90.0 - b.overhang, &|_, _| false);
+    Some(low_words(&low, sides(&one).iter().map(|s| s.area).sum(), 90.0 - b.overhang, " as one with its places"))
+}
+
 /// A smooth part or a solid's surface between its places.
 pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> Vec<Measured> {
     let all = sides(mesh);
@@ -239,25 +296,7 @@ pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> 
         let bed = super::smooth::bed_of(b, o);
         let low = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from)).dot(up)).fold(f64::INFINITY, f64::min).max(bed);
         let low = low_walls(mesh, up, low + 0.05 * o.cell, lowest, &|p, n| placed(p + n * 0.5 * o.cell, 0.0) || within(p));
-        // where two leaning sides meet over a gap the last strip of it is flat, as narrow as the surface was made
-        let narrow = BRIDGED;
-        let wide: f64 = low.iter().filter(|s| s.wide > narrow).map(|s| s.area).sum();
-        let off: f64 = low.iter().map(|s| s.area).sum();
-        // (what is a hundredth of a square millimetre is dust)
-        let widest = low.iter().filter(|s| s.area > 0.01).map(|s| s.wide).fold(0.0, f64::max);
-        let least = low.iter().filter(|s| s.wide > narrow || wide <= HARDLY * whole).map(|s| s.least).fold(90.0, f64::min);
-        out.push(Measured {
-            off: wide,
-            keeps: wide <= HARDLY * whole,
-            supports: wide > HARDLY * whole,
-            said: if off <= HARDLY * whole {
-                format!("Printing: every wall is {lowest:.0}° from the bed or steeper, by a measurement of the finished surface.")
-            } else if wide <= HARDLY * whole {
-                format!("Printing: every wall is {lowest:.0}° from the bed or steeper, but for {off:.0} mm² ({:.1} % of its surface) in strips no wider than {widest:.1} mm, mostly where arches close: they have to be bridged.", 100.0 * off / whole)
-            } else {
-                format!("Printing: {wide:.0} mm² of its walls ({:.1} %) are lower than {lowest:.0}° from the bed, down to {least:.0}°, and up to {widest:.1} mm wide: they need supports. Another {:.0} mm² lie in strips narrower than {narrow:.1} mm.", 100.0 * wide / whole.max(1e-9), off - wide)
-            },
-        });
+        out.push(low_words(&low, whole, lowest, ""));
     }
     out.extend(hangs(o, l));
     out.extend(with_places(j, q, l, o, false).filter(|_| hanging(o, l) == 0.0));
@@ -329,6 +368,19 @@ mod tests {
     use super::*;
     use crate::tests::*;
 
+    /// The largest circle in a patch: of a strip its width, of a square its side, of a strip with a wider place in it that.
+    #[test]
+    fn a_patch_is_as_wide_as_the_largest_circle_in_it() {
+        let quad = |x0: f64, y0: f64, x1: f64, y1: f64| [[v(x0, y0, 0.0), v(x1, y0, 0.0), v(x1, y1, 0.0)], [v(x0, y0, 0.0), v(x1, y1, 0.0), v(x0, y1, 0.0)]];
+        let near = |a: f64, b: f64| assert!(a >= b && a < 1.07 * b, "{a} {b}");
+        let round = |p: &[(f64, f64)]| -> Vec<(DVec3, DVec3)> { (0..p.len()).map(|k| { let (a, b) = (p[k], p[(k + 1) % p.len()]); (v(a.0, a.1, 0.0), v(b.0, b.1, 0.0)) }).collect() };
+        near(widest(&quad(0.0, 0.0, 30.0, 1.0), &round(&[(0.0, 0.0), (30.0, 0.0), (30.0, 1.0), (0.0, 1.0)])), 1.0);
+        near(widest(&quad(0.0, 0.0, 3.0, 3.0), &round(&[(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0)])), 3.0);
+        // half a millimetre wide and 30 long, with a square of 3 at its end: by its area and what is round it it would be 0.7
+        let all: Vec<[DVec3; 3]> = [quad(0.0, 1.0, 30.0, 1.5), quad(30.0, 0.0, 33.0, 1.0), quad(30.0, 1.0, 33.0, 1.5), quad(30.0, 1.5, 33.0, 3.0)].concat();
+        near(widest(&all, &round(&[(0.0, 1.0), (30.0, 1.0), (30.0, 0.0), (33.0, 0.0), (33.0, 3.0), (30.0, 3.0), (30.0, 1.5), (0.0, 1.5)])), 3.0);
+    }
+
     /// A block 10 wide at its foot, 12 high and 20 long, with one side leaning out at 40° from the bed: that side is
     /// 12 / sin 40° by 20 mm, and nothing else of it is low. Lying on its head the side leans in and is fine.
     #[test]
@@ -345,7 +397,7 @@ mod tests {
         let low = low_walls(&m, DVec3::Z, 0.01, 45.0, &free);
         assert_eq!(low.len(), 1);
         let long = 12.0 / a.sin();
-        assert!((low[0].area - long * 20.0).abs() < 0.01 && (low[0].least - 40.0).abs() < 1e-3 && (low[0].wide - 2.0 * long * 20.0 / (2.0 * (long + 20.0))).abs() < 0.01, "{} {} {}", low[0].area, low[0].least, low[0].wide);
+        assert!((low[0].area - long * 20.0).abs() < 0.01 && (low[0].least - 40.0).abs() < 1e-3 && low[0].wide >= long && low[0].wide < 1.08 * long, "{} {} {}", low[0].area, low[0].least, low[0].wide);
         assert!(low_walls(&m, DVec3::Z, 0.01, 39.9, &free).is_empty() && low_walls(&m, -DVec3::Z, -11.99, 45.0, &free).is_empty());
         // what lies on something else is held by that
         assert!(low_walls(&m, DVec3::Z, 0.01, 45.0, &|p, n| p.x > 5.0 && n.x > 0.0).is_empty());

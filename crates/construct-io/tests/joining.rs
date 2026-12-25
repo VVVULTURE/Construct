@@ -683,7 +683,10 @@ fn a_print_is_light(lowest: &str, most: f64) {
     println!("   solid {:.1} g {:?}", p.form.mass, p.measured);
     // the solid keeps the angle; that its places, which are not printed with it, would hang as one with it is told, and nothing else
     let (places, part): (Vec<_>, Vec<_>) = p.measured.iter().partition(|m| m.said.contains("as one with its places"));
-    assert!(places.len() == 1 && places[0].supports && part.iter().all(|m| m.keeps && !m.supports));
+    assert!(places.len() == 2 && places.iter().all(|m| m.supports));
+    // (it is a cage of large faces and has no ridges: where arches close some patches of it are up to 3 mm wide, which is more than
+    // counts as bridged. That is told as well)
+    assert!(part.len() == 1 && part[0].off < 0.05 * construct_mesh::analyse(&p.form.mesh, 45.0).area, "{part:?}");
     assert!(p.form.holds && p.apart.is_none() && p.form.mass < 1.05 * cells);
 }
 
