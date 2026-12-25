@@ -334,7 +334,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Delete Face, and rounds beside free-form faces, no longer go on for minutes where a curve cannot be fitted any closer.
 * Draft on bodies with round or free-form faces is many times as fast: single steps on small bodies could take over a minute.
 * Shell refuses, with words, when a wall would cover all of an opening; and it fills a small bump the hollow cannot reach into, with a warning.
-* Fillet and Chamfer say so when a line is only the seam of a round face and no edge.
+* Fillet and Chamfer say so when a line is only the seam of a round face and no edge. Among real edges it is left out, with a warning. (0.1.0.241 and 0.1.0.242 refuse the whole round then, also in designs made before: open those with a newer version.)
 * Fixed: a second Shell exactly half as thick as the first gave a hollow of no thickness and sizes far too large; Offset Body could turn a short curved edge round, or leave flat pieces beyond a rounded edge. All three are refused now.
 * Shell and Offset Body work on rods, and on plates with through holes, that were joined from pieces or with their mirror image; they were mostly refused.
 * Shell works where pegs are thinner than the wall, and outwards where blind holes are narrower than it.

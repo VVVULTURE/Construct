@@ -1201,17 +1201,27 @@ impl OgeomSession {
         self.without_rings(body, &edges, out)
     }
 
-    /// The edges, and with an arc the rest of its circle between the same faces: a rim that is in
-    /// several arcs is one to whoever clicks it. None of those in `but`. Refused for a seam, which is
-    /// no edge of the body.
-    fn whole_rims(&mut self, body: BodyH, edges: &[EdgeH], but: &[EdgeH]) -> KResult<Vec<EdgeH>> {
-        const NEAR: f64 = 1e-7;
+    /// The edges without the seams, which are no edges of the body, and whether there were any: a selection of all
+    /// lines of a body has them in it. Refused where nothing else is selected.
+    fn but_seams(&self, body: BodyH, edges: &[EdgeH]) -> KResult<(Vec<EdgeH>, bool)> {
         let seams = self.seams_of(self.shape(body)?)?;
+        let mut out = Vec::with_capacity(edges.len());
         for e in edges {
-            if seams.contains_key(&SameKey(self.shape(*e)?.clone())) {
-                return Err(KernelError::Invalid("a round face closes on itself along this line: there is no edge".into()));
+            if !seams.contains_key(&SameKey(self.shape(*e)?.clone())) {
+                out.push(*e);
             }
         }
+        if out.is_empty() && !edges.is_empty() {
+            return Err(KernelError::Invalid("a round face closes on itself along this line: there is no edge".into()));
+        }
+        let some = out.len() < edges.len();
+        Ok((out, some))
+    }
+
+    /// The edges, and with an arc the rest of its circle between the same faces: a rim that is in
+    /// several arcs is one to whoever clicks it. None of those in `but`.
+    fn whole_rims(&mut self, body: BodyH, edges: &[EdgeH], but: &[EdgeH]) -> KResult<Vec<EdgeH>> {
+        const NEAR: f64 = 1e-7;
         let arc = |k: &Self, e: EdgeH| k.edge_info(e).ok().and_then(|i| i.circle.map(|c| (i.start, i.end, c))).filter(|a| a.0.distance(a.1) > NEAR);
         let mut out = edges.to_vec();
         let picked: Vec<EdgeH> = edges.iter().copied().filter(|e| arc(self, *e).is_some()).collect();
@@ -2439,26 +2449,31 @@ impl KernelSession for OgeomSession {
     }
 
     fn fillet(&mut self, body: BodyH, edges: &[EdgeH], radius: f64) -> KResult<OpOut> {
-        let edges = &self.whole_rims(body, edges, &[])?;
-        match self.fillet_once(body, edges, radius) {
+        let (edges, seams) = self.but_seams(body, edges)?;
+        let edges = &self.whole_rims(body, &edges, &[])?;
+        let made = match self.fillet_once(body, edges, radius) {
             Err(refused) => self.in_turn(body, edges, refused, |k, b, run, less| k.fillet_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), radius - less)),
             made => made,
-        }
+        };
+        made.map(|o| seams_told(o, seams))
     }
 
     fn chamfer(&mut self, body: BodyH, edges: &[EdgeH], distance: f64) -> KResult<OpOut> {
-        let edges = &self.whole_rims(body, edges, &[])?;
-        match self.chamfer_once(body, edges, distance) {
+        let (edges, seams) = self.but_seams(body, edges)?;
+        let edges = &self.whole_rims(body, &edges, &[])?;
+        let made = match self.chamfer_once(body, edges, distance) {
             Err(refused) => self.in_turn(body, edges, refused, |k, b, run, less| k.chamfer_once(b, &run.iter().map(|r| r.1).collect::<Vec<_>>(), distance - less)),
             made => made,
-        }
+        };
+        made.map(|o| seams_told(o, seams))
     }
 
     fn chamfer_asym(&mut self, body: BodyH, edges: &[EdgeH], d1: f64, second: ChamferSecond, flip: bool) -> KResult<OpOut> {
         if !(d1 > 0.0) {
             return Err(KernelError::Invalid("chamfer distance must be positive".into()));
         }
-        let edges = &self.whole_rims(body, edges, &[])?;
+        let (edges, seams) = self.but_seams(body, edges)?;
+        let edges = &self.whole_rims(body, &edges, &[])?;
         match second {
             ChamferSecond::Distance(d) if !(d > 0.0) => {
                 return Err(KernelError::Invalid("the second chamfer distance must be positive".into()));
@@ -2480,20 +2495,25 @@ impl KernelSession for OgeomSession {
         }
         let built = req.build(&mut self.model, &s, T).map_err(err)?;
         let out = self.finish(built, &fs, &es)?;
-        self.without_rings(body, edges, out)
+        self.without_rings(body, edges, out).map(|o| seams_told(o, seams))
     }
 
     fn round_edges(&mut self, body: BodyH, sets: &[RoundSet], rolling: bool) -> KResult<OpOut> {
         // (an arc that another set asks for stays there)
         let mut taken: Vec<EdgeH> = sets.iter().flat_map(|s| s.edges.iter().copied()).collect();
+        let (edges, seams) = self.but_seams(body, &taken)?;
         let mut sets = sets.to_vec();
+        if seams {
+            sets.iter_mut().for_each(|s| s.edges.retain(|e| edges.contains(e)));
+            sets.retain(|s| !s.edges.is_empty());
+        }
         for s in &mut sets {
             s.edges = self.whole_rims(body, &s.edges, &taken)?;
             taken.extend(s.edges.iter().copied());
         }
         let sets = &sets[..];
         let edges: Vec<EdgeH> = sets.iter().flat_map(|s| s.edges.iter().copied()).collect();
-        match self.round_edges_once(body, sets, rolling) {
+        let made = match self.round_edges_once(body, sets, rolling) {
             // (which side of two is which goes by all edges together)
             Err(refused) if !sets.iter().any(|s| matches!(s.how, EdgeRound::Sides { .. })) => self.in_turn(body, &edges, refused, |k, b, run, less| {
                 let some = |s: &RoundSet| RoundSet {
@@ -2504,7 +2524,8 @@ impl KernelSession for OgeomSession {
                 k.round_edges_once(b, &sets.iter().map(some).filter(|s| !s.edges.is_empty()).collect::<Vec<_>>(), rolling)
             }),
             made => made,
-        }
+        };
+        made.map(|o| seams_told(o, seams))
     }
 
     fn full_rounds(&mut self, body: BodyH, faces: &[FaceH], other: bool) -> KResult<OpOut> {
@@ -5727,4 +5748,12 @@ mod repair_tests {
         assert!(k.repair(&[a, b], 0.01, true).is_err());
         assert!(k.repair(&[], 0.01, true).is_err());
     }
+}
+
+/// Says that seams among the edges were left as they are.
+fn seams_told(mut out: OpOut, seams: bool) -> OpOut {
+    if seams {
+        out.warnings.push("a line where a round face closes on itself is no edge: it was left out".into());
+    }
+    out
 }

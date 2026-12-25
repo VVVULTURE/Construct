@@ -626,17 +626,32 @@ fn walls_that_leave_a_slit_or_nothing() {
     assert!(refused >= 16, "{refused}");
 }
 
-/// Where a round face closes on itself there is no edge, and nothing to round.
+/// Where a round face closes on itself there is no edge, and nothing to round. Among real edges, as in a selection of
+/// all lines of a body, such a line is left out, and that is told: designs have them in their rounds.
 #[test]
 fn a_seam_is_not_rounded() {
     let mut k = OgeomSession::new();
     let b = k.primitive(&Primitive::Cylinder { r: 6.0, h: 20.0 }, &Frame3::WORLD).unwrap().body;
     let (seams, rims): (Vec<EdgeH>, Vec<EdgeH>) = k.edges(b).unwrap().into_iter().partition(|e| k.edge_faces(b, *e).unwrap().len() == 1);
     assert_eq!((seams.len(), rims.len()), (1, 2));
-    for made in [k.fillet(b, &seams, 1.0), k.chamfer(b, &[rims[0], seams[0]], 1.0)] {
+    let ball = |edges: &[EdgeH]| RoundSet { edges: edges.to_vec(), how: EdgeRound::Ball(1.0), flip: false };
+    for made in [k.fillet(b, &seams, 1.0), k.chamfer(b, &seams, 1.0), k.round_edges(b, &[ball(&seams)], false), k.chamfer_asym(b, &seams, 1.0, ChamferSecond::Distance(2.0), false)] {
         assert!(made.is_err_and(|e| e.to_string().contains("there is no edge")));
     }
-    assert!(k.fillet(b, &rims, 1.0).is_ok());
+    let all = [rims[0], seams[0], rims[1]];
+    let pairs = [
+        (k.fillet(b, &rims, 1.0), k.fillet(b, &all, 1.0)),
+        (k.chamfer(b, &rims, 1.0), k.chamfer(b, &all, 1.0)),
+        (k.round_edges(b, &[ball(&rims)], false), k.round_edges(b, &[ball(&rims), ball(&seams)], false)),
+        (k.chamfer_asym(b, &rims, 1.0, ChamferSecond::Distance(2.0), false), k.chamfer_asym(b, &all, 1.0, ChamferSecond::Distance(2.0), false)),
+    ];
+    for (plain, with) in pairs {
+        let (plain, with) = (plain.unwrap(), with.unwrap());
+        let told = |o: &OpOut| o.warnings.iter().any(|w| w.contains("it was left out"));
+        assert_eq!((told(&plain), told(&with)), (false, true));
+        let [p, w] = [plain.body, with.body].map(|b| k.mass(b).unwrap().volume);
+        assert!((p - w).abs() < 1e-9 && p < std::f64::consts::PI * 720.0 - 1.0, "{p} {w}");
+    }
 }
 
 /// The faces that are not drawn as large as they are.

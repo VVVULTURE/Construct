@@ -3812,3 +3812,13 @@ fn parts_get_the_next_free_number_and_equal_ones_the_same() {
     // nothing more to do
     assert!(construct_io::number_parts(&scene, &doc, "P-009").unwrap().cmds.is_empty());
 }
+
+/// A design made with an older version opens without errors and with the shape it had there. (All lines of its top are
+/// rounded, and the line where its hole closes on itself is among them: that one is left out, and told.)
+#[test]
+fn a_design_from_before_keeps_its_shape() {
+    let doc = load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bracket.construct"))).unwrap();
+    let scene = engine().recompute(&doc);
+    assert_eq!(scene.errors(), 0);
+    assert!((solid_volume(&scene) - 12307.666292).abs() < 1e-3, "{}", solid_volume(&scene));
+}
