@@ -475,3 +475,27 @@ fn a_round_in_two_parts_has_no_skin_between_them() {
         }
     }
 }
+
+/// Where two rods cross, the round touches both along its borders, off them by what it is fitted to. The boolean that
+/// joins it to the body took the wavering for tens of crossings and followed each: one round took up to two minutes and
+/// more. (Counted, not timed. The volumes are those a ball leaves that is rolled there by numbers alone, points thrown at
+/// random, to within the scatter of those.)
+#[test]
+fn a_round_where_two_rods_cross_is_not_taken_for_crossings() {
+    let mut k = OgeomSession::new();
+    let rod = |k: &mut OgeomSession, r: f64| k.primitive(&Primitive::Cylinder { r, h: 40.0 }, &Frame3 { origin: DVec3::new(0.0, 0.0, -20.0), ..Frame3::WORLD }).unwrap().body;
+    let (one, two) = (rod(&mut k, 6.0), rod(&mut k, 2.0));
+    let two = k.transform(two, &DMat4::from_rotation_x(std::f64::consts::FRAC_PI_2)).unwrap().body;
+    let body = k.boolean(one, two, BoolOp::Subtract).unwrap().body;
+    let edges: Vec<EdgeH> = k.edges(body).unwrap().into_iter().filter(|e| k.edge_info(*e).unwrap().kind == CurveKind::Other).collect();
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tell = told.clone();
+    let watch = ogeom::core::progress::Watch::with_sink(move |stage| tell.lock().unwrap().push(stage.to_string()));
+    let o = ogeom::core::progress::watched(&watch, || k.fillet(body, &edges, 0.3)).unwrap().body;
+    let taken = k.mass(body).unwrap().volume - k.mass(o).unwrap().volume;
+    assert!((taken - 0.818).abs() < 0.03, "{taken}");
+    assert!(k.check(o).unwrap().is_empty());
+    let count = |what: &str| told.lock().unwrap().iter().filter(|s| s.contains(what)).count();
+    // (and a free-form face is made ready for the rays that ask what lies inside once, not again for every ray)
+    assert_eq!((count("met another many times over"), count("readied for one ray alone")), (0, 0));
+}

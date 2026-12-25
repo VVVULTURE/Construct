@@ -1555,7 +1555,7 @@ impl SolidBoundary {
             let scale = (end - start).magnitude() / (to - from).magnitude();
             let found = match rays.get_or_init(|| {
                 self.kept
-                    .surface(prepared.surface, surface, self.prepared.tol)
+                    .surface(prepared.surface, surface, tol)
             }) {
                 Some(kept) if kept.tol == tol => kept.cross((start, end))?,
                 _ => {
@@ -1648,7 +1648,7 @@ impl SolidBoundary {
             let direction = (end - start) / (end - start).magnitude();
             let found = match rays.get_or_init(|| {
                 self.kept
-                    .surface(prepared.surface, surface, self.prepared.tol)
+                    .surface(prepared.surface, surface, tol)
             }) {
                 Some(kept) if kept.tol == tol => kept.cross((start, end))?,
                 _ => {
@@ -1826,10 +1826,14 @@ impl SolidBoundary {
                 let to = inverse.apply(far);
                 let found = match rays.get_or_init(|| {
                     self.kept
-                        .surface(prepared.surface, surface, self.prepared.tol)
+                        .surface(prepared.surface, surface, tol)
                 }) {
                     Some(kept) if kept.tol == tol => kept.cross((from, to))?,
-                    _ => {
+                    held => {
+                        // Construct: told, so that a test can count it.
+                        if held.is_some() {
+                            ogeom_core::progress::stage("classify: a surface readied for one ray alone");
+                        }
                         let ray: ogeom_geom::Curve =
                             ogeom_geom::LineCurve::segment(from, to, tol)?.into();
                         ogeom_intersect::intersect_curve_surface(

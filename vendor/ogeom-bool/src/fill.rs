@@ -352,7 +352,8 @@ pub(crate) fn fill(
                     (fa.carrier.0, fb.carrier.0),
                     tol,
                 );
-            let met = if noted {
+            // Construct: and a band whose maker did not say so, where it can be seen.
+            let met = if noted || rail::runs_out_into(fa, ga, fb, tol) || rail::runs_out_into(fb, gb, fa, tol) {
                 SurfaceIntersection::Apart
             } else if coincide_as_stated(fa, fb, as_stated, tol) {
                 SurfaceIntersection::Same
@@ -415,6 +416,12 @@ pub(crate) fn fill(
                     met
                 }
             };
+            // Construct: told, so that a test can count it: a contact taken for crossings.
+            if matches!(&met, SurfaceIntersection::Along(found) if found.len() > 4)
+                && (matches!(fa.surface, SurfaceGeometry::BSpline(_)) || matches!(fb.surface, SurfaceGeometry::BSpline(_)))
+            {
+                ogeom_core::progress::stage("boolean: a fitted face met another many times over");
+            }
             match met {
                 SurfaceIntersection::Apart => {}
                 SurfaceIntersection::Same => {

@@ -113,3 +113,8 @@ in its place, and where that did not help either the whole body was weighed by i
 at nine places only. A border that turns back between two of those ran out of the surface of a mirrored rod, and the body was
 weighed by a mesh. What was wide enough stays as it was. The test is `a_mirrored_rod_reaches_as_far_as_its_border` in
 `construct-kernel-ogeom/tests/poles.rs`.
+
+A free-form face is made ready for rays at the tolerance the rays are cast at (`src/classify.rs`). It was made ready at the
+one its solid was read at, and where a boolean asked at another one, what was ready was not used, and the face was cut into
+its patches again for every ray. No answer changes by this. Construct's test is
+`a_round_where_two_rods_cross_is_not_taken_for_crossings` in `construct-kernel-ogeom/tests/rounding.rs`.

@@ -48,3 +48,9 @@ Taking faces off (`close_by_extension` in `src/defeature.rs`) does not try a sec
 two of them are one, which was the first time over again, and does not walk farther than 4000 points along a curve: where
 two surfaces only touch, the walk creeps and gets nowhere. A round that is refused after such a try took 159 s, and takes
 12 (seed 60556 of `one_step_after_another_holds` in `construct-kernel-ogeom/tests/chains.rs`).
+
+Rounds where two rods cross (`src/rail.rs`, asked in `src/fill.rs`): the band of a round touches its walls along its
+borders, off them by what it is fitted to. Where the maker of the band did not say that it touches, the wavering was taken
+for tens of crossings, and each was followed: up to two minutes and more for one round. A band that runs out into a wall along
+its border is now known by its distance from the wall, which grows with the square of the way from the border. Construct's
+test is `a_round_where_two_rods_cross_is_not_taken_for_crossings` in `construct-kernel-ogeom/tests/rounding.rs`.

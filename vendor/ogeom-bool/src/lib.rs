@@ -62,6 +62,7 @@ mod gather;
 mod general_fuse;
 mod half_space;
 mod pieces;
+mod rail;
 mod rebuild;
 mod seam_join;
 mod seated;
