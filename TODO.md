@@ -80,7 +80,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] A generated print that needs **no supports as an editable solid** either: the solid keeps the angle but for narrow
       strips, and where your own faces hang it is told
 - [ ] The searches for prints take 1.3 to 2.8 times as long since then; and with small loads they end heavier than needed
-- [ ] Joining picked faces and bodies without giving loads (DI-03)
+- [x] Joining picked faces and bodies without giving loads (DI-03)
+- [ ] ... in a time one wants to wait for: many minutes for each of the four shapes now
 - [x] Own slicer taken out; parts open in slicing programs that are chosen once and remembered
 - [x] Out of the plan: electronics, multi-axis toolpaths, probing, machine connection, moulding and cooling
       simulation, metal printing

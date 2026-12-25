@@ -336,6 +336,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Joining bodies by a print: **"Print the places too"** makes the part hold them up in the printer. Without it, it says how much of them would hang.
 * Fixed: the weight told of smooth parts and solids was up to 5 % of the new part too much; joining for a print searched with places that were partly missing.
 * These searches for prints take about 1.3 to 2.8 times as long as before.
+* Places can be joined **without giving loads**: choose "I do not know: just connect them sensibly" and take one of four shapes. Nobody knows how strong such a part is, and it says so. It takes many minutes for each shape.
 * Delete Face, and rounds beside free-form faces, no longer go on for minutes where a curve cannot be fitted any closer.
 * Draft on bodies with round or free-form faces is many times as fast: single steps on small bodies could take over a minute.
 * Fixed: in Simulation and Generative a text box lost the cursor after the first digit.
