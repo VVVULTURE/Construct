@@ -428,20 +428,26 @@ fn shell_past_rounds(
     // the rounds in inner corners, which fill a part of the sharp solid's.
     // And what fills a hole they close is wall as well: the sharp solid has it
     // and the solid has not, and the shell of the sharp one does not know it.
-    let mut result = if thickness < 0.0 {
-        let round = ogeom_bool::cut(model, &shell.shape, solid, tol)?;
-        let fill = ogeom_bool::cut(model, &sharp.shape, solid, tol)?;
-        if explore(model, &fill.shape, Filter::OfType(ShapeType::Solid))?.is_empty() {
-            round
-        } else {
-            let whole = ogeom_bool::fuse(model, &round.shape, &fill.shape, tol)?;
-            Built::new(
-                whole.shape,
-                round.history.joined(fill.history).then(&whole.history),
-            )
-        }
+    // Walls inward leave out what bulges from the sharp solid, just the same.
+    let (part, rest) = if thickness < 0.0 {
+        (
+            ogeom_bool::cut(model, &shell.shape, solid, tol)?,
+            ogeom_bool::cut(model, &sharp.shape, solid, tol)?,
+        )
     } else {
-        ogeom_bool::common(model, solid, &shell.shape, tol)?
+        (
+            ogeom_bool::common(model, solid, &shell.shape, tol)?,
+            ogeom_bool::cut(model, solid, &sharp.shape, tol)?,
+        )
+    };
+    let mut result = if explore(model, &rest.shape, Filter::OfType(ShapeType::Solid))?.is_empty() {
+        part
+    } else {
+        let whole = ogeom_bool::fuse(model, &part.shape, &rest.shape, tol)?;
+        Built::new(
+            whole.shape,
+            part.history.joined(rest.history).then(&whole.history),
+        )
     };
     for face in removed {
         result.history.delete(face);

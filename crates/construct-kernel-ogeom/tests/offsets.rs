@@ -405,3 +405,40 @@ fn strips_narrower_than_the_shell() {
     }
     assert!(not.is_empty(), "{made} made, not: {not:#?}");
 }
+
+/// A bump no larger than the shell is thick has no hollow of its own, and stays on the outside. It was lost.
+#[test]
+fn a_bump_smaller_than_the_shell_is_thick_stays() {
+    let s = DVec3::new(39.0, 22.8, 11.7);
+    let mut made = 0;
+    for kind in ["ball", "rod", "corner"] {
+        for (r, t) in [(1.0, 1.2), (1.0, 1.6), (1.5, 1.6), (1.0, 2.5), (1.5, 2.5)] {
+            for open in [false, true] {
+                for up in [0.0, 0.4, -0.4] {
+                    let mut k = OgeomSession::new();
+                    let b = k.primitive(&Primitive::Box { dx: s.x, dy: s.y, dz: s.z }, &Frame3::WORLD).unwrap().body;
+                    let bump = match kind {
+                        "ball" => k.primitive(&Primitive::Sphere { r }, &Frame3 { origin: DVec3::new(15.0, 11.0, s.z + up), ..Frame3::WORLD }),
+                        "rod" => k.primitive(&Primitive::Cylinder { r, h: 10.0 }, &Frame3 { origin: DVec3::new(10.0, 11.0, s.z + up), x: DVec3::Y, y: DVec3::Z }),
+                        _ => k.primitive(&Primitive::Sphere { r }, &Frame3 { origin: s, ..Frame3::WORLD }),
+                    };
+                    let b = k.boolean(b, bump.unwrap().body, BoolOp::Union).unwrap().body;
+                    let down: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| open && k.face_info(*f).unwrap().normal.z < -0.9 && k.face_info(*f).unwrap().point.z < 0.1).collect();
+                    let right = k.mass(b).unwrap().volume - (s - 2.0 * t + DVec3::Z * if open { t } else { 0.0 }).element_product();
+                    let told = format!("{kind} {r} {t} {open} {up}");
+                    match k.shell(b, &down, t) {
+                        Ok(o) => {
+                            let now = k.mass(o.body).unwrap().volume;
+                            assert!((now - right).abs() < 1e-4, "{told}: {now} for {right}");
+                            assert!(k.check(o.body).unwrap().is_empty(), "{told}");
+                            made += 1;
+                        }
+                        Err(e) => println!("{told}: {e}"),
+                    }
+                }
+            }
+        }
+    }
+    // (the balls; a rod or a ball in a corner does not come away yet, and is refused)
+    assert!(made >= 30, "{made} of 90 made");
+}

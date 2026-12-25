@@ -447,3 +447,70 @@ fn a_leaned_wall_meets_a_groove_along_its_true_edge() {
     }
     assert!(made >= 12, "{made}");
 }
+
+/// A plate joined with its own moved image has walls of several strips in one plane. Every step that moves faces, with
+/// the strips narrower and wider than it goes, against the formula: it is right or it is refused.
+#[test]
+fn walls_of_several_strips_move_as_one() {
+    let mut count = std::collections::BTreeMap::<&str, [usize; 2]>::new();
+    for (axis, strip) in [(2usize, 0.5), (2, 1.0), (2, 3.0), (0, 0.5), (0, 6.0), (1, 1.0)] {
+        let mut size = DVec3::new(34.0, 18.0, 14.0);
+        let mut by = DVec3::ZERO;
+        by[axis] = strip;
+        let make = |k: &mut OgeomSession| {
+            let b = k.primitive(&Primitive::Box { dx: 34.0, dy: 18.0, dz: 14.0 }, &Frame3::WORLD).unwrap().body;
+            let c = k.transform(b, &glam::DMat4::from_translation(by)).unwrap().body;
+            k.boolean(b, c, BoolOp::Union).unwrap().body
+        };
+        size += by;
+        let whole = size.element_product();
+        for t in [0.3, 0.8, 1.5, -0.3, -0.8, -1.5] {
+            // (a thickened face is not asked for its soundness; the app checks the others the same way)
+            let mut say = |k: &mut OgeomSession, what: &'static str, o: KResult<OpOut>, right: f64| {
+                let c = count.entry(what).or_default();
+                let sound = |k: &OgeomSession, b: BodyH| k.check(b).unwrap().is_empty();
+                match o {
+                    Ok(o) if sound(k, o.body) => {
+                        let now = k.mass(o.body).unwrap().volume;
+                        assert!((now - right).abs() < 1e-4, "{what} axis {axis} strip {strip} by {t}: {now} for {right}");
+                        k.tessellate(o.body, Quality::default()).unwrap();
+                        c[0] += 1;
+                    }
+                    _ => c[1] += 1,
+                }
+            };
+            let mut k = OgeomSession::new();
+            let b = make(&mut k);
+            let o = k.offset_body(b, t, false);
+            say(&mut k, "offset, sharp", o, (size + 2.0 * t).element_product());
+            let o = k.offset_body(b, t, true);
+            let round = whole + 2.0 * t * (size.x * size.y + size.y * size.z + size.z * size.x) + PI * t * t * size.element_sum() + 4.0 / 3.0 * PI * t.powi(3);
+            say(&mut k, "offset, rounded", o, if t > 0.0 { round } else { (size + 2.0 * t).element_product() });
+            for n in [DVec3::X, DVec3::NEG_X, DVec3::Y, DVec3::Z, DVec3::NEG_Z] {
+                let a = n.abs().max_position();
+                let side: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).unwrap().normal.dot(n) > 0.99).collect();
+                let pulled = whole * (1.0 + t / size[a]);
+                let o = k.offset_faces(b, &side, t);
+                say(&mut k, "press pull", o, pulled);
+                let o = k.move_faces(b, &side, &glam::DMat4::from_translation(n * t));
+                say(&mut k, "move faces", o, pulled);
+                if t > 0.0 {
+                    for both in [false, true] {
+                        let o = k.thicken(&side, t, both);
+                        say(&mut k, "thicken", o, whole / size[a] * t);
+                    }
+                }
+                if a != 2 {
+                    // leaned about the foot: a wedge comes off or on
+                    let o = k.draft(b, &side, &Frame3::WORLD, DVec3::Z, (t / 10.0).atan());
+                    say(&mut k, "draft", o, whole - size.z * size.z / 2.0 * (t / 10.0) * size[1 - a]);
+                }
+            }
+        }
+    }
+    println!("{count:?}");
+    // (made, refused: a strip that the move uses up)
+    let made: Vec<(&str, usize)> = count.iter().map(|(k, c)| (*k, c[0])).collect();
+    let least = [("draft", 102), ("move faces", 169), ("offset, rounded", 36), ("offset, sharp", 36), ("press pull", 180), ("thicken", 180)];
+    assert!(made.iter().zip(least).all(|(m, l)| m.0 == l.0 && m.1 >= l.1), "{count:?}");
+}

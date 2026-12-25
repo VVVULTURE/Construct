@@ -325,6 +325,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: the shown volume of a body with a turned ball could be off by a little after rounding an edge elsewhere, though the body was right.
 * Fixed: Shell on a body whose hole would leave its wall made a wrong body; it is refused now.
 * Press Pull, Move Faces and Draft on one piece of a joined body's flat or round side move all of that side; they were refused. A face divided with Split Face stays divided.
+* Fixed: Shell on a body with a small ball-shaped bump, no larger than the wall is thick, lost the bump.
 * Fixed: Shell on a body joined from pieces, with a strip of a wall narrower than the shell, added the hollow to the body in place of taking it out.
 * Fixed: Shell outwards with an open side made of several faces left the rim too high by the wall's thickness.
 * Fixed: a rounded Offset Body exactly as wide as a round post or pocket is high gave a body that cannot be drawn.

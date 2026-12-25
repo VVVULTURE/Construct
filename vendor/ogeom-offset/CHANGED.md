@@ -94,3 +94,7 @@ every edge and with the volume of the offset right; the hollow of a shell was th
 from it. An opening beside another opening in its plane does not lift the rim (`has_tangent_neighbour`): walls outward
 stood higher than the open side by their own thickness. The test for both is `strips_narrower_than_the_shell` in
 `construct-kernel-ogeom/tests/offsets.rs`.
+
+A bump no larger than the shell is thick stays on the outside (`shell_past_rounds`): the walls were what the shell of the
+solid without it and the solid have in common, and the bump was lost. The test is
+`a_bump_smaller_than_the_shell_is_thick_stays` in `construct-kernel-ogeom/tests/offsets.rs`.

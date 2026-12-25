@@ -8,7 +8,8 @@ const KERNEL: &str = "the kernel could not perform the operation: ";
 const SORTS: [&str; 10] = ["construction failed: ", "not done: ", "domain error: ", "out of range: ", "dimension mismatch: ", "null object: ", "dangling reference: ", "numeric failure: ", "invariant violated: ", "not implemented: "];
 
 /// What it says of corners, and what helps there.
-const HELP: [(&str, &str); 4] = [
+const HELP: [(&str, &str); 5] = [
+    ("the offset consumes the", "a round face is smaller than the distance, and nothing of it is left. Take a smaller distance or a thinner wall, or do this before the step that made the small round"),
     ("a corner's faces are too nearly parallel", "at one corner two faces run nearly along each other, and where it goes cannot be told. Do this before the step that made that corner, or leave out the face beside it"),
     ("a face beside the edges is used up exactly", "a wall beside the edge is exactly as high as the size, and nothing is left of it. Take a size a little smaller"),
     ("a step lower than the offset", "a step on the body is lower than the offset, and the round beside it has no room. Take sharp corners, or a smaller offset"),
@@ -96,6 +97,10 @@ mod tests {
             (
                 "the kernel could not perform the operation: construction failed: the blend engine builds no chamfer of this kind here: the edge's faces, its seat or the request lie outside what it chamfers; see docs/CAPABILITIES.md",
                 "no: at least one of them cannot be done, mostly where a curved face meets another at a slant. Try them one by one, and leave that one out",
+            ),
+            (
+                "the kernel could not perform the operation: construction failed: the offset consumes the cylinder's radius",
+                "no: a round face is smaller than the distance, and nothing of it is left. Take a smaller distance or a thinner wall, or do this before the step that made the small round",
             ),
             (
                 "the kernel could not perform the operation: construction failed: a corner's faces are too nearly parallel to re-solve",
