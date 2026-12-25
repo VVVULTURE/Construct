@@ -6968,7 +6968,7 @@ fn what_follows_both_rounds_of_a_disc_finds_them() {
     let mut seen = vec![];
     for turned in [false, true] {
         let (mut doc, mut h, mut e) = (Document::new("disc"), History::new(), engine());
-        let mut set = |doc: &mut Document, h: &mut History, name: &str, to: &str| {
+        let set = |doc: &mut Document, h: &mut History, name: &str, to: &str| {
             h.apply(doc, &Command::SetParam { name: name.into(), expr: to.into(), comment: String::new() }).unwrap();
         };
         set(&mut doc, &mut h, "r", "10 mm");
