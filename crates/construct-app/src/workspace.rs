@@ -110,7 +110,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "emboss", label: "Emboss", tip: "Raise sketch profiles on flat or curved faces, or sink them in" },
     ToolDef { key: "pattern", label: "Rectangular Pattern", tip: "Copies of bodies in a row along an axis" },
     ToolDef { key: "circpattern", label: "Circular Pattern", tip: "Copies of bodies round an axis" },
-    ToolDef { key: "pathpattern", label: "Pattern on Path", tip: "Copies of bodies spaced along a sketch path, optionally turning with it" },
+    ToolDef { key: "pathpattern", label: "Pattern on Path", tip: "Copies of bodies spaced along a path of a sketch or along edges, optionally turning with it" },
     ToolDef { key: "mirror", label: "Mirror", tip: "The mirror image of bodies, components, or a construction plane or axis" },
     ToolDef { key: "featpattern", label: "Feature Pattern", tip: "Repeat what a feature did (a cut, boss or hole) along a pattern" },
     ToolDef { key: "facepattern", label: "Face Pattern", tip: "Repeat the hole, pocket or boss that picked faces form" },

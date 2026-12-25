@@ -1977,6 +1977,9 @@ impl Engine {
         if !p.edges.is_empty() {
             return self.chain_of_edges(st, &p.edges, status);
         }
+        if p.sketch == FeatureId(0) {
+            return Err("no path yet: pick a curve of a sketch, or edges of a body".into());
+        }
         let sk = st.sketches.get(&p.sketch).ok_or_else(|| format!("sketch {} is not available", p.sketch))?;
         let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, &p.curves))?;
         if chain.is_empty() {

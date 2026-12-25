@@ -135,6 +135,10 @@ closing a case, Rest.
 **Copying things:** Rectangular Pattern, Circular Pattern, Pattern on Path, Mirror, Feature Pattern,
 Face Pattern, Feature Mirror, Face Mirror.
 
+**Paths** of Sweep, Pipe, Pattern on Path and a plane along a path, and the rails, guides and centreline of a loft or
+sweep, can be a sketch or **edges of a body**: click *Path* in the dialog and then the edges, or select them first. They have
+to be straight or round, lie in one plane and run on from one another. A face selected first stands for its outline.
+
 **Changing a body:** Fillet, Chamfer, Shell (hollow it out), Draft (tilt faces),
 Scale, Combine (join, cut or intersect), Split Body, Split Face, Thicken, Press Pull, Offset, Offset Body, Replace
 Face, Delete Face, Move/Copy, Align, Lattice (fill a part with a light pattern under a solid skin; it

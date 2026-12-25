@@ -58,7 +58,7 @@ impl App {
         let Some(d) = &mut self.dialog else { return };
         let on = |at: &mut Option<PathRef>| *at = Some(path.clone()).filter(|p| at.as_ref() != Some(p));
         match (&mut d.kind, d.field) {
-            (FeatureKind::Sweep { path: at, .. } | FeatureKind::Pipe { path: at, .. }, Field::Curves(PATH)) => *at = path,
+            (k, Field::Curves(PATH)) if main_path(k).is_some() => { main_path_mut(k).map(|at| *at = path); }
             (FeatureKind::Sweep { way, .. }, Field::Curves(GUIDE)) => on(&mut way.guide),
             (FeatureKind::Loft { way, .. }, Field::Curves(CENTRE)) => on(&mut way.centre),
             // clicked again it is taken out
@@ -75,6 +75,17 @@ impl App {
         }
         self.sel.clear();
         self.want += 1;
+    }
+
+    /// What is selected as a path: edges with those that run on from them, or the outline of a face
+    /// and no more.
+    pub(super) fn sel_path_edges(&self) -> Vec<EdgeRef> {
+        let edges: Vec<EdgeRef> = self.sel.iter().filter_map(|s| if let Sel::Edge { body, name, hint } = s { Some(EdgeRef { body: *body, name: name.clone(), hint: Some(*hint) }) } else { None }).collect();
+        match (&self.scene, self.sel.iter().find_map(|s| if let Sel::Face { body, name, .. } = s { Some((*body, name)) } else { None })) {
+            (Some(sc), _) if !edges.is_empty() => if self.ui_cfg.tangent_chain { chain::all_of(sc, edges) } else { edges },
+            (Some(sc), Some((body, name))) => face_outline(sc, body, name),
+            _ => vec![],
+        }
     }
 
     /// The edge at a place in the view that is in the path asked for already, whatever lies over it.
@@ -111,7 +122,8 @@ impl App {
         };
         let on = |at: &mut Option<PathRef>| *at = Some(into(at.as_ref())).filter(|p| !p.edges.is_empty());
         match (&mut d.kind, d.field) {
-            (FeatureKind::Sweep { path: at, .. } | FeatureKind::Pipe { path: at, .. }, Field::Curves(PATH)) => {
+            (k, Field::Curves(PATH)) => {
+                let Some(at) = main_path_mut(k) else { return };
                 let p = into(Some(at));
                 // the last one stays: there has to be a path
                 if p.edges.is_empty() {
@@ -143,10 +155,9 @@ impl App {
                 of.iter().collect()
             }
             FeatureKind::Sweep { path, way, .. } => [path].into_iter().chain(&way.guide).collect(),
-            FeatureKind::Pipe { path, .. } => vec![path],
             FeatureKind::Form { .. } => self.form_line_parts().iter().collect(),
             FeatureKind::Loft { way, .. } => way.rails.iter().chain(&way.centre).collect(),
-            _ => vec![],
+            k => main_path(k).into_iter().collect(),
         };
         let curves = |p: &PathRef| -> Vec<u32> {
             if !p.edges.is_empty() {
@@ -161,10 +172,56 @@ impl App {
     }
 }
 
+/// The one path a feature runs along, where it has one.
+macro_rules! main_path {
+    ($k:expr) => {
+        match $k {
+            FeatureKind::Sweep { path, .. }
+            | FeatureKind::Pipe { path, .. }
+            | FeatureKind::Pattern { kind: PatternKind::Path { path, .. }, .. }
+            | FeatureKind::OccurrencePattern { kind: PatternKind::Path { path, .. }, .. }
+            | FeatureKind::FeaturePattern { kind: PatternKind::Path { path, .. }, .. }
+            | FeatureKind::ConstructionPattern { kind: PatternKind::Path { path, .. }, .. }
+            | FeatureKind::ConstructionPlaneBy { def: PlaneDef::AlongPath { path, .. } }
+            | FeatureKind::ConstructionPoint { def: PointDef::AlongPath { path, .. } } => Some(path),
+            _ => None,
+        }
+    };
+}
+
+fn main_path(k: &FeatureKind) -> Option<&PathRef> {
+    main_path!(k)
+}
+
+fn main_path_mut(k: &mut FeatureKind) -> Option<&mut PathRef> {
+    main_path!(k)
+}
+
+/// Asks for the path of a feature: a whole sketch from the list, or curves and edges by clicking them.
+pub(super) fn path_ui(ui: &mut egui::Ui, path: &mut PathRef, field: &mut Field, sketches: &[(FeatureId, String)], marks: &mut Vec<(String, egui::Rect)>) -> bool {
+    let what = match (path.edges.len(), path.curves.len()) {
+        (0, 0) => "all of the sketch".into(),
+        (0, 1) | (1, _) => format!("1 {}", if path.edges.is_empty() { "curve" } else { "edge" }),
+        (0, n) => format!("{n} curves"),
+        (n, _) => format!("{n} edges"),
+    };
+    let r = ui.selectable_label(*field == Field::Curves(PATH), format!("Path: {what}")).on_hover_text("click, then click a curve of a sketch or edges of a body in the view");
+    marks.push(("path-path".into(), r.rect));
+    if r.clicked() {
+        *field = Field::Curves(PATH);
+    }
+    let mut sketch = if path.edges.is_empty() { path.sketch } else { FeatureId(0) };
+    let other = sketch_combo(ui, &mut sketch, sketches);
+    if other {
+        *path = PathRef { sketch, curves: vec![], edges: vec![] };
+    }
+    other
+}
+
 /// The paths a field of a dialog stands for.
 fn paths_of(k: &FeatureKind, field: Field) -> Vec<&PathRef> {
     match (k, field) {
-        (FeatureKind::Sweep { path, .. } | FeatureKind::Pipe { path, .. }, Field::Curves(PATH)) => vec![path],
+        (k, Field::Curves(PATH)) => main_path(k).into_iter().collect(),
         (FeatureKind::Sweep { way, .. }, Field::Curves(GUIDE)) => way.guide.iter().collect(),
         (FeatureKind::Loft { way, .. }, Field::Curves(CENTRE)) => way.centre.iter().collect(),
         (FeatureKind::Loft { way: LoftWay { rails, .. }, .. } | FeatureKind::SurfaceLoft { rails, .. }, Field::Curves(RAILS)) => rails.iter().collect(),
@@ -177,10 +234,9 @@ pub(super) fn runs_along(k: &FeatureKind, body: BodyId, name: &str) -> bool {
     let on = |p: &PathRef| p.edges.iter().any(|e| e.body == body && e.name == name);
     match k {
         FeatureKind::Sweep { path, way, .. } => on(path) || way.guide.iter().any(on),
-        FeatureKind::Pipe { path, .. } => on(path),
         FeatureKind::Loft { way, .. } => way.rails.iter().chain(&way.centre).any(on),
         FeatureKind::SurfaceLoft { rails, .. } => rails.iter().any(on),
-        _ => false,
+        k => main_path(k).is_some_and(on),
     }
 }
 
@@ -622,5 +678,46 @@ mod tests {
         assert!(n == 3 && s.errors() == 0, "{n} {:?}", s.status);
         let SceneBodyKind::Solid { mass: Some(m), .. } = &s.bodies.iter().max_by_key(|b| b.id.0).unwrap().kind else { panic!() };
         assert!((m.volume - 4.0 * 30.0).abs() < 1e-6, "{}", m.volume);
+    }
+
+    #[test]
+    fn a_pattern_and_a_plane_run_along_clicked_edges() {
+        let mut r = Run::new();
+        let add = |r: &mut Run, kind: PrimitiveKind, origin: [&str; 3]| r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin.map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap();
+        let [x, y, z] = ["40", "30", "20"].map(String::from);
+        add(&mut r, PrimitiveKind::Box { x, y, z }, ["0", "0", "0"]);
+        let ball = add(&mut r, PrimitiveKind::Sphere { radius: "1".into() }, ["0", "0", "20"]);
+        r.shown();
+        // there is no sketch at all
+        r.a.sel = vec![Sel::Body(BodyId(ball, 0))];
+        open(&mut r, "pathpattern");
+        r.click("path-path");
+        r.click_on(DVec3::new(20.0, 0.0, 20.0));
+        let n = r.shown();
+        assert!(n == 6 && r.a.scene.as_ref().unwrap().errors() == 0, "{n} {:?}", r.a.scene.as_ref().unwrap().status);
+        r.key(egui::Key::Enter, egui::Modifiers::NONE);
+        r.shown();
+        assert!(r.a.dialog.is_none());
+        r.a.sel.clear();
+        // a face stands for its outline; two sides do not run on from it
+        r.click_on(DVec3::new(20.0, 0.0, 10.0));
+        open(&mut r, "pipe");
+        let Some(FeatureKind::Pipe { path, .. }) = r.a.dialog.as_ref().map(|d| &d.kind) else { panic!() };
+        assert_eq!(path.edges.len(), 4);
+        assert_eq!(r.a.scene.as_ref().unwrap().errors(), 0, "{:?}", r.a.scene.as_ref().unwrap().status);
+        r.key(egui::Key::Escape, egui::Modifiers::NONE);
+        r.shown();
+        r.a.sel.clear();
+        // a plane in the middle of an edge: the tool first, then the edge
+        r.a.start_tool("plane_path");
+        r.shown();
+        assert!(r.a.dialog.is_none());
+        r.click_on(DVec3::new(40.0, 15.0, 0.0));
+        r.shown();
+        r.key(egui::Key::Enter, egui::Modifiers::NONE);
+        r.shown();
+        let s = r.a.scene.as_ref().unwrap();
+        let p = s.planes.values().next().expect("a plane");
+        assert!(s.errors() == 0 && (p.origin.y - 15.0).abs() < 1e-9 && p.z().y.abs() > 1.0 - 1e-12, "{p:?}");
     }
 }
