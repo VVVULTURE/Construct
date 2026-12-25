@@ -529,7 +529,7 @@ pub fn join(j: &Join) -> Result<Joined, String> {
             .collect(),
         heat: None,
     });
-    let problem = Problem { part: g.mesh(&may), material: j.material, cell: j.cell, cases, solid: meshes, empty: vec![], together: together.into_iter().collect() };
+    let problem = Problem { part: g.mesh(&may), material: j.material, cell: j.cell, cases, apart: j.places.iter().zip(&meshes).filter(|p| matches!(p.0.spot, Spot::Body(_))).map(|p| p.1.clone()).collect(), solid: meshes, empty: vec![], together: together.into_iter().collect() };
     // the problem's own grid begins where its room does
     let first = [0, 1, 2].map(|a| (0..g.count()).filter(|e| may[*e]).map(|e| g.at(e)[a]).min().unwrap_or(0));
     let last = [0, 1, 2].map(|a| (0..g.count()).filter(|e| may[*e]).map(|e| g.at(e)[a]).max().unwrap_or(0));
@@ -797,5 +797,40 @@ mod tests {
         }
         // with so few steps some are, or this shows nothing
         assert!(some > 0);
+    }
+
+    /// What is calculated is the new part and all of both blocks, by weight and cell by cell, however they are made and though the
+    /// second block does not end on the grid of the cells: of 864 cells 117 were left for a print.
+    #[test]
+    fn the_places_are_whole_in_what_is_calculated() {
+        let (a, b) = (block(DVec3::ZERO, v(12.0, 24.0, 12.0)), block(v(56.7, 0.3, 20.7), v(68.7, 24.3, 32.7)));
+        let blocks = 2.0 * 12.0 * 24.0 * 12.0;
+        let j = Join {
+            places: vec![Place { name: "a".into(), spot: Spot::Body(a) }, Place { name: "b".into(), spot: Spot::Body(b) }],
+            clear: vec![],
+            cases: vec![JoinCase { name: "press".into(), held: vec![(0, HOLD_ALL)], pushes: vec![(1, force(0.0, 0.0, -400.0))], gravity: None, heat: None }],
+            room: Room::Round(14.0),
+            material: STEEL,
+            cell: 2.0,
+            member: 4.0,
+        };
+        let q = join(&j).unwrap();
+        for making in [
+            Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() },
+            Making { print: Some(Build { axis: 0, down: true, overhang: 30.0 }), ..Default::default() },
+            Making { mill: Some(Milling::sides(&[(1, true), (1, false)], 2.0)), ..Default::default() },
+            Making::default(),
+        ] {
+            let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: making.clone(), member: 4.0, thickest: None, steps: 12, threads: 0 };
+            let r = lightest(&q.problem, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+            let o = &r.outcome;
+            assert!(q.places.iter().all(|p| p.iter().filter(|c| **c).count() == 432 && p.iter().zip(&o.solid).all(|(p, s)| !p || *s)), "{making:?}");
+            let new = construct_mesh::analyse(&q.new_part(o), 45.0).volume;
+            assert!((r.mass / (7.85e-3 * (blocks + new)) - 1.0).abs() < 1e-6, "{making:?}: {} g for {blocks} and {new} mm³", r.mass);
+            // the new part holds itself while it is printed, without the blocks
+            if let Some(b) = making.print {
+                assert!(unheld(&o.made(), o.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).is_empty());
+            }
+        }
     }
 }

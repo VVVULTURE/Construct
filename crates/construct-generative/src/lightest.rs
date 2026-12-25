@@ -419,6 +419,10 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: &[f64], aim: &mut [f64], 
         let by = aim[i] * fresh[i];
         limits.push((by * s.value - 1.0, m.unshaped(&made, &s.slope.iter().map(|v| v * by).collect::<Vec<_>>())));
     }
+    // what stays has to be carried in the printer, all of it
+    if let Some((less, slope)) = m.uncarried(&made) {
+        limits.push((CARRIED.0 * (less - CARRIED.1), slope.iter().map(|v| CARRIED.0 * v).collect()));
+    }
     let thin = m.shaped(&soft, sharp, true);
     let (scale, scale_slope) = stiff(m, &thin.density);
     m.cases.iter_mut().filter(|c| !c.thinned.is_empty()).for_each(|c| c.moved.clone_from(&c.thinned));
@@ -449,6 +453,13 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: &[f64], aim: &mut [f64], 
     }
     Ok(Round { kept, value: value.ln(), slope, limits, compliance, solves })
 }
+
+/// How often the search goes back to a design it could still study.
+const BACK: usize = 8;
+
+/// How much it counts that something of what stays has nothing beneath it, and the share that is left to the end, where it is
+/// put right cell by cell. Half full cells carry half: it is met only as the design gets sharp.
+const CARRIED: (f64, f64) = (1.0, 0.005);
 
 /// The compliances of the thinned design.
 fn thinned(m: &mut Model, x: &[f64], sharp: f64, stop: &AtomicBool) -> Result<Vec<f64>, String> {
@@ -573,6 +584,8 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
     let mut best: Option<Lightest> = None;
     // the design a step ago with how far it was over its limits, and how much of a full step to go
     let (mut before, mut reach): (Option<(Vec<f64>, f64)>, f64) = (None, 1.0);
+    // the last design that could be studied and how sharp it was, and how often it was gone back to
+    let (mut good, mut back): (Option<(Vec<f64>, f64)>, usize) = (None, 0);
     let mut round = 0;
     let mut why = Why::StepLimit;
     // half of the steps at most to come to full and empty, the rest for checking and correcting
@@ -585,6 +598,21 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
             Ok(w) => Some(w),
             // a design in pieces can be more than the solver takes
             Err(_) if before.is_some() => None,
+            // Right after it was made sharper there is no step to take back. Then a design has come apart, with what is held in one
+            // piece and what is loaded in the other, and only empty cells between them, a million times as soft: on from the last
+            // that could be studied, softer. If that does not help either, that one is the answer, and is looked at as any other.
+            Err(_) if good.is_some() && !stop.load(Relaxed) => {
+                let (at, was) = good.clone().expect("there is one");
+                if back >= BACK {
+                    (x, sharp) = (at, was);
+                    break;
+                }
+                (x, sharp, before) = (at, (was / SHARPER).max(1.0), None);
+                (steps, since, back, reach) = (steps + 1, 0, back + 1, 1.0);
+                had.clear();
+                mma.forget();
+                continue;
+            }
             Err(e) => return Err(e),
         };
         if stop.load(Relaxed) {
@@ -606,6 +634,7 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
             continue;
         }
         let Some(w) = w else { return Err("the solver did not converge; try a larger cell size".into()) };
+        good = Some((x.clone(), sharp));
         reach = (reach * 1.1).min(1.0);
         let limits: Vec<(f64, &[f64])> = w.limits.iter().map(|(g, d)| (*g, &d[..])).collect();
         let next = mma.next_many(&x, &w.slope, &limits, &free, PRICE, reach * REACH / sharp.sqrt());
@@ -627,8 +656,12 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
                 // all at once has no slope left to come back by
                 let mut by = (lately * lately).clamp(1.1, SHARPER);
                 if l.steps - steps > l.steps / 4 {
-                    let now = thinned(&mut m, &x, sharp, stop)?;
-                    while by > 1.05 && !stop.load(Relaxed) && thinned(&mut m, &x, sharp * by, stop).map_or(true, |t| t.iter().zip(&now).any(|(a, b)| *a > WORSE * b)) {
+                    // (one that cannot be studied says nothing: as small a step as there is)
+                    let now = thinned(&mut m, &x, sharp, stop).unwrap_or_default();
+                    if now.is_empty() {
+                        by = 1.1;
+                    }
+                    while !now.is_empty() && by > 1.05 && !stop.load(Relaxed) && thinned(&mut m, &x, sharp * by, stop).map_or(true, |t| t.iter().zip(&now).any(|(a, b)| *a > WORSE * b)) {
                         by = by.sqrt();
                     }
                 }
@@ -767,12 +800,13 @@ pub(crate) fn safety_of(r: &construct_fea::Results, yields: f64, by: &Making) ->
 fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (f64, f64), origin: DVec3, whole: &[f64], still: &[Still], steps: usize) -> Result<Lightest, String> {
     let soft = m.soft(x);
     let density = m.shaped_at(&soft, sharp, at, false).density;
-    let mut solid: Vec<bool> = density.iter().map(|d| *d >= full).collect();
+    // what stays is there, whatever makes the part
+    let mut solid: Vec<bool> = density.iter().zip(&m.cells).map(|(d, c)| *d >= full || *c == Cell::Kept).collect();
     fill_edges(&mut solid, m);
     if l.making.mill.is_some() {
         // what no tool reaches stays; that can make new edges, and filling those new pockets
         loop {
-            let left: Vec<bool> = m.leave(&solid).unwrap_or_default().iter().zip(&m.cells).map(|(s, c)| *s && *c != Cell::Off).collect();
+            let left: Vec<bool> = m.leave(&solid).unwrap_or_default().iter().zip(&m.cells).map(|(s, c)| *s && *c != Cell::Off || *c == Cell::Kept).collect();
             let done = left == solid;
             solid = left;
             fill_edges(&mut solid, m);
@@ -790,10 +824,22 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
         let mut falls: Vec<usize> = (0..solid.len()).filter(|e| solid[*e] && !stays[piece[*e] as usize]).collect();
         if let Some(b) = l.making.print {
             // nor is there what a printer could not hold; without it more can have nothing beneath
-            falls.extend(unheld(&solid, m.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang));
+            let made: Vec<bool> = solid.iter().zip(&m.apart).map(|(s, a)| *s && !a).collect();
+            falls.extend(unheld(&made, m.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).into_iter().filter(|e| m.cells[*e] != Cell::Kept));
         }
         if falls.is_empty() {
-            break;
+            // the search has all but a cell or two of what stays carried: those get theirs here, now that all others are held
+            let Some(b) = l.making.print else { break };
+            let kept: Vec<bool> = m.own().iter().map(|o| *o == printing::Own::Carried).collect();
+            let may: Vec<bool> = m.cells.iter().zip(&m.apart).map(|(c, a)| *c != Cell::Off && !a).collect();
+            let was: Vec<bool> = solid.iter().zip(&m.apart).map(|(s, a)| *s && !a).collect();
+            let mut made = was.clone();
+            printing::Holds::new(m.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).carry(&mut made, &kept, &may);
+            if made == was {
+                break;
+            }
+            solid.iter_mut().zip(made).for_each(|(s, m)| *s |= m);
+            fill_edges(&mut solid, m);
         }
         falls.iter().for_each(|e| solid[*e] = false);
     }
@@ -809,6 +855,8 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
         field: field_of(&soft, &solid, at),
         solid,
         kept_cells: m.cells.iter().map(|c| *c == Cell::Kept).collect(),
+        may: m.cells.iter().map(|c| *c != Cell::Off).collect(),
+        apart: if m.apart.contains(&true) { m.apart.clone() } else { vec![] },
         part: m.part.clone(),
         plate: l.making.plate,
         compliance: vec![],
@@ -1090,7 +1138,7 @@ mod tests {
             sliding.push(SlidingSupport::new(side(0, 100.0), true, false, false));
         }
         let heat = (rise != 0.0).then_some(Heat { rise: TemperatureField::Uniform(rise), yield_strength: None });
-        Problem { part, material: STEEL, cell, cases: vec![Case { name: "warm".into(), weight: 1.0, fixed: vec![], sliding, loads: vec![load], heat }], solid, empty: vec![], together: vec![] }
+        Problem { part, material: STEEL, cell, cases: vec![Case { name: "warm".into(), weight: 1.0, fixed: vec![], sliding, loads: vec![load], heat }], solid, apart: vec![], empty: vec![], together: vec![] }
     }
 
     fn safe(safety: f64, member: f64, steps: usize) -> Light {

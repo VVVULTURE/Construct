@@ -26,7 +26,7 @@ mod swing;
 mod whole;
 
 pub use making::{Build, Making, Milling};
-pub use measure::{Measured, measure, measure_cells};
+pub use measure::{Measured, hanging, measure, measure_cells, other_ways_up};
 pub use milling::{all_round, round, unreached};
 pub use printing::unheld;
 pub use smooth::{Smooth, smooth, smooth_mesh, stress_of};
@@ -90,6 +90,8 @@ pub struct Problem {
     pub cases: Vec<Case>,
     /// Closed meshes: what of the part lies in these stays.
     pub solid: Vec<TriMesh>,
+    /// Those of them that exist already, as parts of their own: a print is made without them.
+    pub apart: Vec<TriMesh>,
     /// And in these nothing is left.
     pub empty: Vec<TriMesh>,
     /// Cases that only keep the design together: it has to carry them, their figures are not told.
@@ -200,6 +202,10 @@ pub struct Outcome {
     /// Those that had to stay: under supports and loads, half a member deep, and in the solid
     /// regions.
     pub kept_cells: Vec<bool>,
+    /// Those of parts that exist already, which are not made with it; none where there are none.
+    pub apart: Vec<bool>,
+    /// Those that may be filled; none where that is not known.
+    pub may: Vec<bool>,
     /// The cells of the part.
     pub part: Vec<bool>,
     /// The axis through the plate it is cut from, if it is.
@@ -223,7 +229,12 @@ impl Outcome {
     /// Only the finished cells and the field they came from, to make a shape of.
     pub fn of_cells(origin: DVec3, cell: f64, dims: [usize; 3], solid: Vec<bool>, field: Vec<f32>) -> Outcome {
         let part = vec![true; solid.len()];
-        Outcome { origin, cell, dims, density: vec![], field, kept_cells: vec![], part, plate: None, kept: 0.0, compliance: vec![], whole: vec![], grey: 0.0, pieces: 0, steps: 0, why: Why::StepLimit, solid }
+        Outcome { origin, cell, dims, density: vec![], field, kept_cells: vec![], apart: vec![], may: vec![], part, plate: None, kept: 0.0, compliance: vec![], whole: vec![], grey: 0.0, pieces: 0, steps: 0, why: Why::StepLimit, solid }
+    }
+
+    /// The cells that are made: those of parts that exist already are left out.
+    pub fn made(&self) -> Vec<bool> {
+        self.solid.iter().enumerate().map(|(e, s)| *s && !self.apart.get(e).is_some_and(|a| *a)).collect()
     }
 
     /// Whether the finished design carries every case. It does not when so little is kept that
@@ -393,6 +404,8 @@ struct Model {
     /// The group of each cell that has to be like others, if any do.
     groups: Option<Vec<u32>>,
     maker: Option<making::Maker>,
+    /// Cells of parts that exist already.
+    apart: Vec<bool>,
 }
 
 /// What a design is worth, and how each `x` changes that.
@@ -572,7 +585,7 @@ impl Model {
             };
             cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, warm, moved: vec![0.0; shape.len()], thinned: vec![], back: vec![] });
         }
-        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), grow: std::array::from_fn(|q| p.material.expansion * p.cell.powi(3) * (0..3).map(|r| g.stress[r][q]).sum::<f64>()), press: p.material.youngs * p.material.expansion / (1.0 - 2.0 * p.material.poisson), cold: false, groups: None, maker: None }, origin))
+        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), grow: std::array::from_fn(|q| p.material.expansion * p.cell.powi(3) * (0..3).map(|r| g.stress[r][q]).sum::<f64>()), press: p.material.youngs * p.material.expansion / (1.0 - 2.0 * p.material.poisson), cold: false, groups: None, maker: None, apart: inside(&p.apart) }, origin))
     }
 
     fn corner_rows(&self, e: usize) -> [[usize; 3]; 8] {
@@ -776,7 +789,7 @@ fn run(p: &Problem, s: &Settings, stop: &AtomicBool, on: &mut (dyn FnMut(&Progre
     let grey = density.iter().map(|d| 4.0 * d * (1.0 - d)).sum::<f64>() / m.room as f64;
     let pieces = pieces(&solid, m.dims).1;
     let kept_cells = m.cells.iter().map(|c| *c == Cell::Kept).collect();
-    Ok(Outcome { origin, cell: p.cell, dims: m.dims, density, field: field_of(&soft, &solid, 0.5), solid, kept_cells, part: m.part, plate: None, kept, compliance, whole, grey, pieces, steps, why })
+    Ok(Outcome { origin, cell: p.cell, dims: m.dims, density, field: field_of(&soft, &solid, 0.5), solid, kept_cells, apart: vec![], may: vec![], part: m.part, plate: None, kept, compliance, whole, grey, pieces, steps, why })
 }
 
 #[cfg(test)]

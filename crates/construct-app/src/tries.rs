@@ -475,7 +475,7 @@ impl App {
                     None => format!("{:.2} g", o.mass),
                 };
                 ui.label(words).on_hover_text(o.asked());
-                let (col, said) = if o.holds { (if o.verdict() == Verdict::Holds { DONE } else { NEED }, o.verdict().words().to_string()) } else if o.pieces > 1 { (BAD, format!("does not hold: it is in {} pieces", o.pieces)) } else { (BAD, "the limits are not met".into()) };
+                let (col, said) = if o.holds { (if o.verdict() == Verdict::Holds && !o.supports { DONE } else { NEED }, o.result()) } else if o.pieces > 1 { (BAD, format!("does not hold: it is in {} pieces", o.pieces)) } else { (BAD, "the limits are not met".into()) };
                 ui.colored_label(col, said);
                 for m in &o.process {
                     ui.colored_label(if o.process_off { NEED } else { DONE }, m);

@@ -108,6 +108,7 @@ impl Model {
             });
         }
         if by.mirror == [false; 3] && by.plate.is_none() {
+            self.tell(by);
             return Ok(());
         }
         if by.plate.is_some_and(|a| a > 2) {
@@ -155,6 +156,7 @@ impl Model {
             self.filter.through(a);
         }
         self.groups = Some(groups);
+        self.tell(by);
         Ok(())
     }
 
@@ -185,7 +187,10 @@ impl Model {
             Maker::Print(p) => {
                 let mut print = p.print(&wanted);
                 off(&mut print.density);
-                (print.density.clone(), Made::Print(print))
+                let mut density = print.density.clone();
+                // a part that exists already is not printed, but it is there
+                density.iter_mut().zip(p.own()).filter(|c| *c.1 == printing::Own::Apart).for_each(|c| *c.0 = 1.0);
+                (density, Made::Print(print))
             }
             Maker::Mill(m) => {
                 let milled = m.mill(&wanted);
@@ -236,13 +241,43 @@ impl Model {
         self.maker.is_some()
     }
 
+    /// How much of what stays and can be carried is not, on the whole (0 to 1), and the slopes of that. None: nothing has to be.
+    pub fn uncarried(&self, s: &Shaped) -> Option<(f64, Vec<f64>)> {
+        let (Some(Maker::Print(p)), Some(Made::Print(print))) = (&self.maker, &s.made) else { return None };
+        let count = p.own().iter().filter(|o| **o == printing::Own::Carried).count() as f64;
+        if count == 0.0 {
+            return None;
+        }
+        let of = |e: usize| p.own()[e] == printing::Own::Carried;
+        let less = (0..print.held.len()).filter(|e| of(*e)).map(|e| 1.0 - print.held[e]).sum::<f64>() / count;
+        let by: Vec<f64> = (0..print.held.len()).map(|e| if of(e) { -1.0 / count } else { 0.0 }).collect();
+        let by = p.back(print, &vec![0.0; by.len()], Some(&by));
+        Some((less, self.back(&by.iter().zip(&s.step).map(|(b, s)| b * s).collect::<Vec<_>>())))
+    }
+
+    /// What each cell is to the printer; empty where nothing is printed.
+    pub fn own(&self) -> &[printing::Own] {
+        match &self.maker {
+            Some(Maker::Print(p)) => p.own(),
+            _ => &[],
+        }
+    }
+
+    /// Tells the printer which cells stay, once they are all known.
+    fn tell(&mut self, by: &Making) {
+        let (Some(Maker::Print(p)), Some(b)) = (&mut self.maker, &by.print) else { return };
+        let is = |c: Cell| self.cells.iter().map(|q| *q == c).collect::<Vec<bool>>();
+        let may: Vec<bool> = is(Cell::Off).iter().map(|o| !o).collect();
+        p.stays(&may, &is(Cell::Kept), &self.apart, b.overhang);
+    }
+
     /// Slopes by the made cells turned into slopes by what the optimiser moves.
     pub fn unshaped(&self, s: &Shaped, by: &[f64]) -> Vec<f64> {
         let mut by = by.to_vec();
         if let (Some(maker), Some(made)) = (&self.maker, &s.made) {
             by.iter_mut().zip(&self.cells).filter(|c| *c.1 == Cell::Off).for_each(|c| *c.0 = 0.0);
             by = match (maker, made) {
-                (Maker::Print(p), Made::Print(print)) => p.back(print, &by),
+                (Maker::Print(p), Made::Print(print)) => p.back(print, &by, None),
                 (Maker::Mill(m), Made::Milled(milled)) => m.back(milled, &by),
                 (Maker::Through(a, m), Made::Milled(milled)) => {
                     let mut flat = vec![0.0; milled.density.len()];

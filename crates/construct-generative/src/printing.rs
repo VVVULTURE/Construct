@@ -17,7 +17,22 @@ const ROUND: f64 = 1e-4;
 /// The largest lean from the build direction (degrees). Beyond it a cell would have to look for what holds it among hundreds.
 const FLATTEST: f64 = 80.0;
 
+/// What a cell is to the printer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    /// The search has it or not.
+    Free,
+    /// It is there whatever comes, and the search has to put something beneath it.
+    Carried,
+    /// It is there, and nothing in the room can be put beneath it: it hangs.
+    Hangs,
+    /// It is of a part that exists already: it is there when the print is used, and not while it is made.
+    Apart,
+}
+
 pub struct Printer {
+    /// For each cell, or nothing where all are free.
+    own: Vec<Own>,
     dims: [usize; 3],
     axis: usize,
     /// Whether layer 0 is at the high end.
@@ -31,6 +46,8 @@ pub struct Printer {
 /// A print, with what is needed to turn slopes back.
 pub struct Print {
     pub density: Vec<f64>,
+    /// How far each cell that has to be carried is; 1 for all others.
+    pub held: Vec<f64>,
     /// Of each cell: its slope by the design, and by what holds it.
     slopes: Vec<[f64; 2]>,
     /// How far each cell and the 1, 2 … beneath it are all there, with its slopes by the cell and by the one beneath.
@@ -66,7 +83,34 @@ impl Printer {
             return Err(format!("walls lower than {:.0}° from the bed are taken as flat ones, which nothing holds up: enter {:.0}° or more, or choose Unrestricted if your printer does without supports at any angle", 90.0 - FLATTEST, 90.0 - FLATTEST));
         }
         let (around, stands) = holders(overhang);
-        Ok(Printer { dims, axis, down, around, stands })
+        Ok(Printer { own: vec![], dims, axis, down, around, stands })
+    }
+
+    /// Tells it which cells are there whatever the search does, and which of these are of parts that exist already. Which of the
+    /// others can be carried, it finds with all the room there is.
+    pub fn stays(&mut self, may: &[bool], kept: &[bool], apart: &[bool], overhang: f64) {
+        let (layers, n) = self.sizes();
+        let mut there: Vec<bool> = vec![false; may.len()];
+        self.own = vec![Own::Free; may.len()];
+        let by = Holds::new(self.dims, self.axis, if self.down { -1 } else { 1 }, overhang);
+        for layer in 0..layers {
+            for i in 0..n[0] * n[1] {
+                let e = self.cell(layer, [i % n[0], i / n[0]]);
+                if apart[e] {
+                    self.own[e] = Own::Apart;
+                    continue;
+                }
+                let held = may[e] && by.held(&there, e);
+                there[e] = held || kept[e];
+                if kept[e] {
+                    self.own[e] = if held { Own::Carried } else { Own::Hangs };
+                }
+            }
+        }
+    }
+
+    pub fn own(&self) -> &[Own] {
+        &self.own
     }
 
     /// Cells along the build direction and in a layer, and where each is.
@@ -105,6 +149,7 @@ impl Printer {
     pub fn print(&self, wanted: &[f64]) -> Print {
         let (layers, n) = self.sizes();
         let mut density: Vec<f64> = vec![0.0; wanted.len()];
+        let mut held = vec![1.0; wanted.len()];
         let mut slopes = vec![[0.0; 2]; wanted.len()];
         let mut runs: Vec<(Vec<f64>, Vec<[f64; 2]>)> = vec![(vec![0.0; wanted.len()], vec![[0.0; 2]; wanted.len()]); self.stands - 1];
         for layer in 0..layers {
@@ -122,7 +167,18 @@ impl Printer {
                     (e, v, s)
                 })
                 .collect();
-            done.into_iter().for_each(|(e, v, s)| (density[e], slopes[e]) = (v.max(0.0), s));
+            for (e, v, s) in done {
+                // what stays is there, and holds what is over it; how far it is held itself is told apart
+                (density[e], slopes[e]) = match self.own.get(e) {
+                    None | Some(Own::Free) => (v.max(0.0), s),
+                    Some(Own::Carried) => {
+                        held[e] = v.clamp(0.0, 1.0);
+                        (1.0, s)
+                    }
+                    Some(Own::Hangs) => (1.0, [0.0; 2]),
+                    Some(Own::Apart) => (0.0, [0.0; 2]),
+                };
+            }
             for k in 0..runs.len() {
                 for i in 0..n[0] * n[1] {
                     let at = [i % n[0], i / n[0]];
@@ -138,11 +194,11 @@ impl Printer {
                 }
             }
         }
-        Print { density, slopes, runs }
+        Print { density, held, slopes, runs }
     }
 
-    /// Slopes by the printed cells turned into slopes by the wanted ones.
-    pub fn back(&self, p: &Print, by: &[f64]) -> Vec<f64> {
+    /// Slopes by the printed cells turned into slopes by the wanted ones; `carried` are those by how far a cell is held.
+    pub fn back(&self, p: &Print, by: &[f64], carried: Option<&[f64]>) -> Vec<f64> {
         let (layers, n) = self.sizes();
         let mut by = by.to_vec();
         let mut of: Vec<Vec<f64>> = vec![vec![0.0; by.len()]; p.runs.len()];
@@ -160,6 +216,17 @@ impl Printer {
                     if layer > 0 {
                         let under = self.cell(layer - 1, at);
                         if k == 0 { by[under] += g * s[1] } else { of[k - 1][under] += g * s[1] }
+                    }
+                }
+            }
+            // what stays is as it is, whatever is asked of it
+            if !self.own.is_empty() {
+                for i in 0..n[0] * n[1] {
+                    let e = self.cell(layer, [i % n[0], i / n[0]]);
+                    match self.own[e] {
+                        Own::Free => {}
+                        Own::Carried => by[e] = carried.filter(|_| p.held[e] < 1.0).map_or(0.0, |c| c[e]),
+                        Own::Hangs | Own::Apart => by[e] = 0.0,
                     }
                 }
             }
@@ -189,39 +256,83 @@ impl Printer {
     }
 }
 
-/// Solid cells with nothing in the layer beneath that holds them, by going over the finished
-/// shape alone: `up` is +1 or -1 along `axis`, and what is on the lowest layer lies on the plate.
-pub fn unheld(solid: &[bool], n: [usize; 3], axis: usize, up: i64, overhang: f64) -> Vec<usize> {
-    let far = overhang.to_radians().tan() + 1e-9;
-    let is = |q: [i64; 3]| (0..3).all(|a| q[a] >= 0 && q[a] < n[a] as i64) && solid[((q[2] as usize) * n[1] + q[1] as usize) * n[0] + q[0] as usize];
-    let plate = if up > 0 { 0 } else { n[axis] as i64 - 1 };
-    // so many layers it takes to come one cell further out
-    let deep = if far >= 1.0 { 1 } else { (1.0 / far - 1e-6).ceil().min(n[axis] as f64 + 1.0) as i64 };
-    let reach = far.max(1.0) as i64;
-    (0..solid.len())
-        .filter(|e| {
-            let at = [(e % n[0]) as i64, (e / n[0] % n[1]) as i64, (e / n[0] / n[1]) as i64];
-            if !solid[*e] || at[axis] == plate {
-                return false;
+/// What holds a cell, by the finished shape alone: `up` is +1 or -1 along `axis`, and what is on the lowest layer lies on the
+/// plate.
+pub struct Holds {
+    n: [usize; 3],
+    axis: usize,
+    up: i64,
+    plate: i64,
+    /// So many layers it takes to come one cell further out.
+    deep: i64,
+    /// Straight down first, then further and further out.
+    sides: Vec<[i64; 2]>,
+}
+
+impl Holds {
+    pub fn new(n: [usize; 3], axis: usize, up: i64, overhang: f64) -> Holds {
+        let far = overhang.to_radians().tan() + 1e-9;
+        let deep = if far >= 1.0 { 1 } else { (1.0 / far - 1e-6).ceil().min(n[axis] as f64 + 1.0) as i64 };
+        let reach = far.max(1.0) as i64;
+        let mut sides: Vec<[i64; 2]> = (-reach..=reach).flat_map(|a| (-reach..=reach).map(move |b| [a, b])).filter(|[a, b]| { let beside = ((a * a + b * b) as f64).sqrt(); !(beside > far.max(1.0) || beside > 0.0 && far < 1.0 / 60.0) }).collect();
+        sides.sort_by_key(|[a, b]| a * a + b * b);
+        Holds { n, axis, up, plate: if up > 0 { 0 } else { n[axis] as i64 - 1 }, deep, sides }
+    }
+
+    /// The `k`-th cell down one way from `e`: None beside the room; itself where nothing is to be asked for, beneath the plate.
+    fn down(&self, e: usize, [a, b]: [i64; 2], k: i64) -> Option<usize> {
+        let (n, axis) = (self.n, self.axis);
+        let mut q = [(e % n[0]) as i64, (e / n[0] % n[1]) as i64, (e / n[0] / n[1]) as i64];
+        q[axis] -= self.up * k;
+        q[(axis + 1) % 3] += a;
+        q[(axis + 2) % 3] += b;
+        if (q[axis] - self.plate) * self.up < 0 {
+            return Some(e);
+        }
+        (0..3).all(|a| q[a] >= 0 && q[a] < n[a] as i64).then(|| ((q[2] as usize) * n[1] + q[1] as usize) * n[0] + q[0] as usize)
+    }
+
+    /// Whether all cells that hold `e` one way pass.
+    fn way(&self, e: usize, side: [i64; 2], pass: impl Fn(usize) -> bool) -> bool {
+        (1..=if side != [0, 0] { self.deep } else { 1 }).all(|k| self.down(e, side, k).is_some_and(|q| q == e || pass(q)))
+    }
+
+    fn on_plate(&self, e: usize) -> bool {
+        (e / [1, self.n[0], self.n[0] * self.n[1]][self.axis] % self.n[self.axis]) as i64 == self.plate
+    }
+
+    pub fn held(&self, solid: &[bool], e: usize) -> bool {
+        self.on_plate(e) || self.sides.iter().any(|s| self.way(e, *s, |q| solid[q]))
+    }
+
+    /// Puts cells beneath those of `kept` that nothing holds, down to what is held or the plate, where `may` allows.
+    pub fn carry(&self, solid: &mut [bool], kept: &[bool], may: &[bool]) {
+        // from the top down: what is put beneath one has to be held as well
+        let layer = |e: usize| { let k = e / [1, self.n[0], self.n[0] * self.n[1]][self.axis] % self.n[self.axis]; if self.up > 0 { k } else { self.n[self.axis] - 1 - k } };
+        let mut can: Vec<bool> = vec![false; solid.len()];
+        let mut order: Vec<usize> = (0..solid.len()).collect();
+        order.sort_by_key(|e| layer(*e));
+        for e in &order {
+            can[*e] = kept[*e] || may[*e] && self.held(&can, *e);
+        }
+        let mut wants = kept.to_vec();
+        for e in order.iter().rev() {
+            if !wants[*e] || self.held(solid, *e) {
+                continue;
             }
-            !(-reach..=reach).any(|a| {
-                (-reach..=reach).any(|b| {
-                    let beside = ((a * a + b * b) as f64).sqrt();
-                    if beside > far.max(1.0) || beside > 0.0 && far < 1.0 / 60.0 {
-                        return false;
-                    }
-                    (1..=if beside > 0.0 { deep } else { 1 }).all(|k| {
-                        let mut q = at;
-                        q[axis] -= up * k;
-                        q[(axis + 1) % 3] += a;
-                        q[(axis + 2) % 3] += b;
-                        // beneath the plate there is nothing to ask for
-                        (q[axis] - plate) * up < 0 || is(q)
-                    })
-                })
-            })
-        })
-        .collect()
+            if let Some(side) = self.sides.iter().find(|s| self.way(*e, **s, |q| solid[q] || can[q])) {
+                for q in (1..=if *side != [0, 0] { self.deep } else { 1 }).filter_map(|k| self.down(*e, *side, k)).filter(|q| q != e) {
+                    (solid[q], wants[q]) = (true, true);
+                }
+            }
+        }
+    }
+}
+
+/// Solid cells with nothing in the layer beneath that holds them, by going over the finished shape alone.
+pub fn unheld(solid: &[bool], n: [usize; 3], axis: usize, up: i64, overhang: f64) -> Vec<usize> {
+    let by = Holds::new(n, axis, up, overhang);
+    (0..solid.len()).into_par_iter().filter(|e| solid[*e] && !by.held(solid, *e)).collect()
 }
 
 #[cfg(test)]
@@ -268,12 +379,12 @@ mod tests {
         let w: Vec<f64> = (0..120).map(|e| ((e * 53 % 97) as f64 / 97.0) - 0.4).collect();
         // nearly empty all over: numbers that vanish when taken to a power
         let p = Printer::new(n, 2, false, 45.0).unwrap();
-        let g = p.back(&p.print(&vec![1e-9; 120]), &w);
+        let g = p.back(&p.print(&vec![1e-9; 120]), &w, None);
         assert!(g.iter().all(|v| v.is_finite() && v.abs() < 10.0), "{g:?}");
         for (axis, down, angle) in [(2, false, 45.0), (0, true, 45.0), (1, false, 60.0), (2, false, 30.0), (0, true, 20.0), (1, false, 0.0), (2, true, 75.0)] {
             let p = Printer::new(n, axis, down, angle).unwrap();
             let of = |x: &[f64]| p.print(x).density.iter().zip(&w).map(|(a, b)| a * b).sum::<f64>();
-            let g = p.back(&p.print(&x), &w);
+            let g = p.back(&p.print(&x), &w, None);
             for e in (0..120).step_by(7) {
                 let at = |by: f64| { let mut x = x.clone(); x[e] += by; of(&x) };
                 let by = (at(1e-6) - at(-1e-6)) / 2e-6;

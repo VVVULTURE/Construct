@@ -30,7 +30,7 @@ pub fn arm(size: DVec3, cell: f64, forces: &[DVec3]) -> Problem {
     let far = flat(v(size.x, 0.0, 0.0), size);
     let near = flat(DVec3::ZERO, v(0.0, size.y, size.z));
     let cases = forces.iter().enumerate().map(|(i, f)| case(&format!("{i}"), vec![near.clone()], vec![Load::Force { patch: far.clone(), force: *f }])).collect();
-    Problem { part: block(DVec3::ZERO, size), material: STEEL, cell, cases, solid: vec![], empty: vec![], together: vec![] }
+    Problem { part: block(DVec3::ZERO, size), material: STEEL, cell, cases, solid: vec![], apart: vec![], empty: vec![], together: vec![] }
 }
 
 fn go(p: &Problem, s: &Settings) -> Outcome {
@@ -94,7 +94,7 @@ fn slopes_agree_with_differences() {
     // so heavy that the weight is most of what it carries
     let own = Load::Gravity { acceleration: v(1e6, 0.0, -9.81e6) };
     let part = block(DVec3::ZERO, size);
-    let of = |cases: Vec<Case>| Problem { part: part.clone(), material: STEEL, cell: 1.0, cases, solid: vec![], empty: vec![], together: vec![] };
+    let of = |cases: Vec<Case>| Problem { part: part.clone(), material: STEEL, cell: 1.0, cases, solid: vec![], apart: vec![], empty: vec![], together: vec![] };
     let mut slides = case("slides", vec![], vec![push.clone()]);
     slides.sliding = vec![SlidingSupport::new(near.clone(), true, false, true), SlidingSupport::new(flat(DVec3::ZERO, v(12.0, 0.0, 8.0)), false, true, false)];
     let mut mixed = of(vec![case("a", vec![near.clone()], vec![push.clone()]), case("b", vec![far.clone()], vec![Load::Force { patch: near.clone(), force: v(0.0, 50.0, 10.0) }, own.clone()])]);
@@ -220,7 +220,7 @@ fn a_turned_problem_gets_the_turned_design() {
     // x to y, y to −x
     let near = flat(DVec3::ZERO, v(8.0, 0.0, 16.0));
     let far = flat(v(0.0, 24.0, 0.0), v(8.0, 24.0, 16.0));
-    let p = Problem { part: block(DVec3::ZERO, v(8.0, 24.0, 16.0)), material: STEEL, cell: 1.0, cases: vec![case("", vec![near], vec![Load::Force { patch: far, force: v(-300.0, 0.0, -1000.0) }])], solid: vec![], empty: vec![], together: vec![] };
+    let p = Problem { part: block(DVec3::ZERO, v(8.0, 24.0, 16.0)), material: STEEL, cell: 1.0, cases: vec![case("", vec![near], vec![Load::Force { patch: far, force: v(-300.0, 0.0, -1000.0) }])], solid: vec![], apart: vec![], empty: vec![], together: vec![] };
     let b = go(&p, &s);
     let far = (0..a.density.len()).map(|e| [e % 24, e / 24 % 8, e / 192]).map(|[i, j, k]| f64::abs(a.density[(k * 8 + j) * 24 + i] - b.density[(k * 24 + i) * 8 + 7 - j])).fold(0.0, f64::max);
     assert!(far < 1e-3, "{far}");
@@ -335,7 +335,7 @@ fn in_little_room_members_are_less_than_a_cell_thinner() {
 fn the_thinnest_member_is_measured() {
     // a bar of 2 by 8 cells is thinner than 5, and not than 2
     let solid: Vec<bool> = (0..20 * 20 * 20).map(|e| [e / 20 % 20, e / 400]).map(|[j, k]| (9..11).contains(&j) && (6..14).contains(&k)).collect();
-    let o = Outcome { origin: DVec3::ZERO, cell: 1.0, dims: [20; 3], density: vec![], field: vec![], solid, kept_cells: vec![false; 8000], part: vec![true; 8000], plate: None, kept: 0.0, compliance: vec![], whole: vec![], grey: 0.0, pieces: 1, steps: 0, why: Why::Settled };
+    let o = Outcome { apart: vec![], may: vec![], origin: DVec3::ZERO, cell: 1.0, dims: [20; 3], density: vec![], field: vec![], solid, kept_cells: vec![false; 8000], part: vec![true; 8000], plate: None, kept: 0.0, compliance: vec![], whole: vec![], grey: 0.0, pieces: 1, steps: 0, why: Why::Settled };
     assert!(o.thinner_than(2.0).is_empty());
     // to a cell either way, as cells are all it has to measure with
     assert!((2.0..=3.0).contains(&o.thinnest(6.0)), "{}", o.thinnest(6.0));
@@ -442,4 +442,122 @@ fn a_step_shows_its_fullest_cells() {
     assert!((volume(look(vec![1.0, 1.0, 1.0, 1.0, 0.0], 2)) - 2.0).abs() < 1e-6);
     assert!(look(vec![0.0, 1.0, 1.0, 1.0, 0.0], 2).shape().indices.is_empty());
     assert!(look(vec![0.0, 0.0, 1.0], 2).shape().indices.is_empty());
+}
+
+/// A T: a post of 12 x 20 x 30 under a plate of 60 x 20 x 8. `held` and `pushed` are heights of level faces, or None for the end of
+/// one arm.
+pub fn tee(cell: f64, held: Option<f64>, pushed: Option<f64>, force: DVec3) -> Problem {
+    // its outline, seen along y, once round, and its two flat sides in triangles of the same corners
+    let round = [[24.0, 0.0], [36.0, 0.0], [36.0, 30.0], [60.0, 30.0], [60.0, 38.0], [0.0, 38.0], [0.0, 30.0], [24.0, 30.0]];
+    let mut part = TriMesh::default();
+    for y in [0.0, 20.0] {
+        part.positions.extend(round.map(|[x, z]| [x, y, z]));
+    }
+    for [a, b, c] in [[0u32, 1, 2], [0, 2, 7], [5, 6, 7], [5, 7, 2], [5, 2, 3], [5, 3, 4]] {
+        part.indices.extend([a, b, c, a + 8, c + 8, b + 8]);
+    }
+    for k in 0..8u32 {
+        let n = (k + 1) % 8;
+        part.indices.extend([k, k + 8, n + 8, k, n + 8, n]);
+    }
+    let face = |at: Option<f64>| match at {
+        None => vec![[v(60.0, 0.0, 30.0), v(60.0, 20.0, 30.0), v(60.0, 20.0, 38.0)], [v(60.0, 0.0, 30.0), v(60.0, 20.0, 38.0), v(60.0, 0.0, 38.0)]],
+        Some(z) => { let (a, b) = if z > 0.0 { (0.0, 60.0) } else { (24.0, 36.0) }; vec![[v(a, 0.0, z), v(b, 0.0, z), v(b, 20.0, z)], [v(a, 0.0, z), v(b, 20.0, z), v(a, 20.0, z)]] }
+    };
+    Problem { part, cell, cases: vec![case("press", vec![face(held)], vec![Load::Force { patch: face(pushed), force }])], ..arm(v(1.0, 1.0, 1.0), cell, &[v(0.0, 0.0, 1.0)]) }
+}
+
+/// Whatever the way of making, no cell of a held or loaded face is missing in what is calculated: a printer's filter took the arms
+/// of the T away, and the face on them, and all the load went on what was left over the post.
+#[test]
+fn nothing_of_what_is_held_or_loaded_is_ever_missing() {
+    let print = |axis, down, overhang| Making { print: Some(Build { axis, down, overhang }), ..Default::default() };
+    let mill = |sides: &[(usize, bool)], radius| Some(Milling::sides(sides, radius));
+    let ways = [
+        Making::default(),
+        print(2, false, 45.0),
+        print(2, true, 45.0),
+        print(0, false, 60.0),
+        print(1, true, 30.0),
+        Making { mirror: [false, true, false], ..print(2, false, 45.0) },
+        Making { plate: Some(1), ..Default::default() },
+        Making { mill: mill(&[(2, true), (2, false)], 2.0), ..Default::default() },
+        Making { plate: Some(1), mill: mill(&[(1, true)], 2.0), ..Default::default() },
+        Making { mill: mill(&[(1, true), (1, false)], 0.0), ..Default::default() },
+    ];
+    let cases = [("all of the top", Some(0.0), Some(38.0), v(0.0, 0.0, -2000.0)), ("one arm", Some(0.0), None, v(0.0, 0.0, -200.0)), ("held at the top", Some(38.0), Some(0.0), v(0.0, 0.0, -2000.0))];
+    for (name, held, pushed, force) in cases {
+        let p = tee(2.0, held, pushed, force);
+        for making in &ways {
+            let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: making.clone(), member: 4.0, thickest: None, steps: 8, threads: 0 };
+            let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+            let o = &r.outcome;
+            // the user's body, cell by cell: the two layers under the top, over the foot, or at the end of the arm
+            let body = construct_fea::cells_inside(&p.part, o.origin, o.cell, o.dims);
+            let (mut all, mut there) = (0, 0);
+            for e in (0..body.len()).filter(|e| body[*e]) {
+                let at = o.origin + (DVec3::new((e % o.dims[0]) as f64, (e / o.dims[0] % o.dims[1]) as f64, (e / o.dims[0] / o.dims[1]) as f64) + 0.5) * o.cell;
+                let near = |z: Option<f64>| match z { None => at.x > 58.0, Some(0.0) => at.z < 2.0, Some(z) => at.z > z - 2.0 };
+                if near(held) || near(pushed) {
+                    (all, there) = (all + 1, there + usize::from(o.solid[e]));
+                }
+            }
+            assert!(all > 50 && there == all, "{name}, {making:?}: {there} of {all}");
+            assert!(o.kept_cells.iter().zip(&o.solid).all(|(k, s)| !k || *s));
+            // what the search adds by itself never hangs
+            if let Some(b) = making.print {
+                assert!(unheld(&o.solid, o.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).iter().all(|e| o.kept_cells[*e]), "{name} {making:?}");
+            }
+            // what hangs is told: on its foot the arms do, 24 x 20 mm each, where all of the top has to stay
+            let told = measure_cells(o, &l).iter().any(|m| m.said.contains("hang in the air"));
+            if making.print == Some(Build { axis: 2, down: false, overhang: 45.0 }) {
+                let off = hanging(o, &l);
+                match name {
+                    "one arm" => assert!(off > 0.0 && off <= 100.0, "{off}"),
+                    // at 45 degrees the post reaches 8 mm further out up to the kept layer, 8 mm over it, and no more
+                    _ => assert!((640.0..=960.0).contains(&off), "{off}"),
+                }
+                assert!(told);
+                // on its head nothing does, and that is found without a search
+                assert!(other_ways_up(o, &l).contains(&(2, true)), "{name}");
+                let all: Vec<_> = measure_cells(o, &l).into_iter().filter(|m| m.supports).map(|m| m.said).collect();
+                assert!(all.iter().any(|s| s.contains("NEEDS SUPPORTS") && s.contains("-z") && s.contains(" at x ")), "{all:?}");
+            } else if making.print.is_none() || making.print == Some(Build { axis: 2, down: true, overhang: 45.0 }) {
+                assert!(!told, "{name} {making:?}");
+            }
+        }
+    }
+}
+
+/// A loaded face that hangs, but with room beneath it, gets something put there: over a block that is solid down to the bed all of
+/// its top is carried.
+#[test]
+fn what_can_be_carried_is() {
+    let mut p = arm(v(40.0, 20.0, 30.0), 2.0, &[v(0.0, 0.0, 1.0)]);
+    let level = |z: f64, a: f64, b: f64| vec![[v(a, 0.0, z), v(b, 0.0, z), v(b, 20.0, z)], [v(a, 0.0, z), v(b, 20.0, z), v(a, 20.0, z)]];
+    p.cases = vec![case("press", vec![level(0.0, 0.0, 10.0)], vec![Load::Force { patch: level(30.0, 0.0, 40.0), force: v(0.0, 0.0, -500.0) }])];
+    for (down, overhang) in [(false, 45.0), (false, 30.0), (false, 60.0)] {
+        let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making { print: Some(Build { axis: 2, down, overhang }), ..Default::default() }, member: 4.0, thickest: None, steps: 60, threads: 0 };
+        let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let o = &r.outcome;
+        let top = (0..o.solid.len()).filter(|e| e / o.dims[0] / o.dims[1] == o.dims[2] - 1 && o.solid[*e]).count();
+        println!("{overhang}: {:.1} g of {:.1}, safety {:.2}, {:?}", r.mass, 24000.0 * 7.85e-3, r.safety(), measure_cells(o, &l)[0].said);
+        assert!(top == 200 && hanging(o, &l) == 0.0 && measure_cells(o, &l).iter().all(|m| m.keeps) && r.holds);
+        assert!(r.mass < 0.6 * 24000.0 * 7.85e-3, "{}", r.mass);
+    }
+}
+
+/// What is bridged, and what hangs: a roof over a channel 2 mm wide is held on both sides, one over 4 mm is not, and a shelf of
+/// 2 mm hangs, however narrow.
+#[test]
+fn a_short_way_is_bridged_and_a_shelf_hangs() {
+    let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making { print: Some(Build { axis: 2, down: false, overhang: 0.0 }), ..Default::default() }, member: 3.0, thickest: None, steps: 1, threads: 1 };
+    // cells of 1 mm, 10 x 5 x 4: solid but for `gap` in the two layers over the bed
+    let off = |gap: std::ops::Range<usize>| {
+        let solid: Vec<bool> = (0..200).map(|e| e / 50 == 0 && !gap.contains(&(e % 10)) || e / 50 == 1 && !gap.contains(&(e % 10)) || e / 50 >= 2).collect();
+        let mut o = Outcome::of_cells(DVec3::ZERO, 1.0, [10, 5, 4], solid.clone(), vec![]);
+        o.kept_cells = solid;
+        hanging(&o, &l)
+    };
+    assert_eq!((off(4..6), off(3..7), off(8..10), off(0..0)), (0.0, 20.0, 10.0, 0.0));
 }

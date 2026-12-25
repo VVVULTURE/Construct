@@ -66,6 +66,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
         if let Some(s) = &smooth {
             crate::lightest::tell_smooth(s, cells);
         }
+        crate::lightest::tell_supports(&measured);
         if let Some(o) = &solid {
             let p = construct_io::generative::into_solid(scene, doc, (s, &j, &q, &l), &r.outcome, args.iter().any(|a| a == "--keep-places"), &Default::default(), &|d| crate::engine().recompute(d))?;
             let f = &p.form;
@@ -118,7 +119,7 @@ fn all(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String> {
         eprintln!();
         match o.worst() {
             _ if !o.failed.is_empty() => println!("{what}: no shape: {}", o.failed),
-            Some((s, m)) => println!("{what}, {}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}, {:.0} s", o.asked(), o.mass, if o.holds { o.verdict().words() } else { "LIMITS NOT MET" }, o.seconds),
+            Some((s, m)) => println!("{what}, {}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}, {:.0} s", o.asked(), o.mass, if o.holds { o.result() } else { "LIMITS NOT MET".into() }, o.seconds),
             None => println!("{what}: does not carry its loads"),
         }
         o.process.iter().for_each(|p| println!("  {p}"));

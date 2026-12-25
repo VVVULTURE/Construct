@@ -41,6 +41,8 @@ struct Shaper<'a> {
     skins: Skins,
     free: Vec<f32>,
     hold: Vec<f32>,
+    /// How far it is out of what stays (mm), below 0 in it; for a print alone, which would lose what hangs.
+    stays: Vec<f32>,
     own: f32,
 }
 
@@ -103,16 +105,27 @@ impl<'a> Shaper<'a> {
             let mid = (lo + hi) / 2.0;
             if much(mid) < wanted as f64 { lo = mid } else { hi = mid }
         }
-        Ok(Shaper { l, o, skins: Skins::new(p)?, g, free, hold, own: (lo + hi) / 2.0 })
+        let stays = if l.making.print.is_some() && !o.kept_cells.is_empty() {
+            // on past the skin, which ends it, as the design does
+            let mut on: Vec<bool> = (0..c.count()).map(|e| within(e).is_some_and(|e| o.kept_cells[e])).collect();
+            let part: Vec<bool> = (0..c.count()).map(|e| within(e).is_some_and(|e| o.part[e])).collect();
+            let grown = near(&on, dims, ON as f64, true);
+            on.iter_mut().zip(grown.iter().zip(&part)).for_each(|(o, (g, p))| *o |= *g && !p);
+            g.sample(&on.iter().map(|b| *b as u8 as f32).collect::<Vec<_>>(), c.origin, o.cell, dims).into_iter().map(|v| (0.5 - v) * o.cell as f32).collect()
+        } else {
+            vec![f32::INFINITY; g.count()]
+        };
+        Ok(Shaper { l, o, skins: Skins::new(p)?, g, free, hold, stays, own: (lo + hi) / 2.0 })
     }
 
     fn shape(&self, fuller: f64) -> Result<TriMesh, String> {
         let g = &self.g;
         let level = self.own + fuller as f32;
         let before: Vec<f32> = self.free.iter().map(|v| v - level).collect();
-        let mut field: Vec<f32> = before.iter().zip(&self.hold).map(|(a, b)| a.max(*b)).collect();
+        // what stays is there in full, whether anything is beneath it or not
+        let mut field: Vec<f32> = before.iter().zip(&self.stays).zip(&self.hold).map(|((a, s), b)| a.min(*s).max(*b)).collect();
         let none = vec![f32::INFINITY; g.count()];
-        made(&mut field, self.l, g, &none, &none, &self.hold);
+        made(&mut field, self.l, g, &none, &self.stays, &self.hold);
         // the design by itself: as it was where the printer or the tool changed nothing
         let design: Vec<f32> = before.iter().zip(&self.hold).zip(&field).map(|((a, h), f)| if (a.max(*h) - f).abs() < 1e-6 { *a } else { *f }).collect();
         let (raw, faces) = faces_round(&field, g, 1, 0.0);
@@ -433,6 +446,69 @@ mod tests {
         let sharp = rim.iter().filter(|d| **d < 1e-3).count();
         println!("  {sharp} of {} corners by the rim are on it", rim.len());
         assert!(sharp >= 12 && sharp * 10 >= rim.len() * 9);
+    }
+
+    /// A block of 40 x 20 x 40 with a round hole of 6 mm radius across it, along y.
+    fn holed() -> TriMesh {
+        let n = 64u32;
+        let mut m = TriMesh::default();
+        for i in 0..n {
+            let (s, c) = (f64::from(i) * std::f64::consts::TAU / f64::from(n)).sin_cos();
+            let far = 20.0 / c.abs().max(s.abs());
+            for (r, y) in [(far, 0.0), (far, 20.0), (6.0, 0.0), (6.0, 20.0)] {
+                m.positions.push([(20.0 + r * c) as f32, y as f32, (20.0 + r * s) as f32]);
+            }
+        }
+        for i in 0..n {
+            let [a, b, c, d] = [0, 1, 2, 3].map(|k| i * 4 + k);
+            let [e, f, g, h] = [0, 1, 2, 3].map(|k| (i + 1) % n * 4 + k);
+            for q in [[a, b, f, e], [g, h, d, c], [b, d, h, f], [e, g, c, a]] {
+                m.indices.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+            }
+        }
+        m
+    }
+
+    /// The faces that are held and loaded are all there in the smooth part, by their areas, whether they hang or not; and what hangs is
+    /// told. Of the top of the T there were 564 of 1200 mm².
+    #[test]
+    fn a_print_keeps_all_of_its_held_and_loaded_faces() {
+        let print = |down| light(Making { print: Some(Build { axis: 2, down, overhang: 45.0 }), ..Default::default() }, 4.0, 40);
+        let all = |s: &Smooth, axis: usize, at: f64, is: f64| { let a = flat_area(&s.mesh, axis, at); assert!((a / is - 1.0).abs() < 0.01, "{a} of {is}") };
+        let supports = |p: &Problem, l: &Light, r: &Lightest, s: &Smooth| measure_part(p, l, &r.outcome, &s.mesh).iter().any(|m| m.supports && m.said.contains("NEEDS SUPPORTS"));
+        let p = tee(2.0, Some(0.0), Some(38.0), v(0.0, 0.0, -2000.0));
+        assert!(analyse(&p.part, 45.0).watertight() && (analyse(&p.part, 45.0).volume - 16800.0).abs() < 0.01);
+        for down in [false, true] {
+            let (r, s) = made_smooth(if down { "tee on its head" } else { "tee" }, &p, &print(down));
+            all(&s, 2, 38.0, 1200.0);
+            all(&s, 2, 0.0, 240.0);
+            assert_eq!(supports(&p, &print(down), &r, &s), !down);
+        }
+        // a block held at one side
+        let mut p = arm(v(60.0, 20.0, 30.0), 2.0, &[v(0.0, 0.0, 1.0)]);
+        p.cases[0].fixed = vec![flat(v(60.0, 0.0, 0.0), v(60.0, 20.0, 30.0))];
+        p.cases[0].loads = vec![Load::Force { patch: flat(v(0.0, 0.0, 0.0), v(0.0, 20.0, 30.0)), force: v(0.0, 0.0, -1000.0) }];
+        let (r, s) = made_smooth("held at one side", &p, &print(false));
+        all(&s, 0, 60.0, 600.0);
+        all(&s, 0, 0.0, 600.0);
+        assert!(r.holds && s.holds && !supports(&p, &print(false), &r, &s));
+        // a bolt's hole across, held all round; its roof hangs
+        let part = holed();
+        assert!(analyse(&part, 45.0).watertight() && analyse(&part, 45.0).volume > 0.0);
+        let wall = |m: &TriMesh| -> Patch { (0..m.triangle_count()).map(|t| m.tri(t)).filter(|t| t.iter().all(|p| ((p.x - 20.0).hypot(p.z - 20.0) - 6.0).abs() < 0.02)).collect() };
+        let area = |p: &Patch| p.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).length() / 2.0).sum::<f64>();
+        let hole = wall(&part);
+        let is = area(&hole);
+        assert!((is - 2.0 * std::f64::consts::PI * 6.0 * 20.0).abs() < 2.0);
+        let mut p = Problem { part, ..arm(v(1.0, 1.0, 1.0), 2.0, &[v(0.0, 0.0, 1.0)]) };
+        p.cases[0].fixed = vec![hole];
+        p.cases[0].loads = vec![Load::Force { patch: flat(v(40.0, 0.0, 0.0), v(40.0, 20.0, 40.0)), force: v(0.0, 0.0, -1000.0) }];
+        let (r, s) = made_smooth("a hole across", &p, &print(false));
+        let there = area(&wall(&s.mesh));
+        println!("  {there:.0} of {is:.0} mm² of the hole's wall");
+        assert!(there > 0.97 * is && r.holds && s.holds);
+        all(&s, 0, 40.0, 800.0);
+        assert!(supports(&p, &print(false), &r, &s));
     }
 
     /// A limit on the movement of a face counts for the smooth part as well.

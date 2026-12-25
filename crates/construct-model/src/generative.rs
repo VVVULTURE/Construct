@@ -572,6 +572,9 @@ pub struct JoinOutcome {
     pub process: Vec<String>,
     #[serde(skip_serializing_if = "no")]
     pub process_off: bool,
+    /// It is printed, and something of it hangs in the air.
+    #[serde(skip_serializing_if = "no")]
+    pub supports: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shape: Option<CellShape>,
     /// When there is one, mass, volume, `holds` and the cases are those of the smooth part, and else
@@ -581,6 +584,11 @@ pub struct JoinOutcome {
 }
 
 impl JoinOutcome {
+    /// How sure it is that it holds, and beside that whether it needs supports in the printer.
+    pub fn result(&self) -> String {
+        format!("{}{}", self.verdict().words(), if self.supports { ", NEEDS SUPPORTS" } else { "" })
+    }
+
     /// What was asked for beside the limits all have: how strong or how light, and how warm it was. With what the
     /// temperature alone does.
     pub fn asked(&self) -> String {

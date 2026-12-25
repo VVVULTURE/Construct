@@ -111,10 +111,24 @@ fn a_print_that_lacks_its_loaded_face_does_not_hold() {
         (r, s)
     };
     let (r, s) = found(Some(construct_generative::Build { axis: 2, down: false, overhang: 45.0 }));
-    // the figures alone would say yes
-    assert!(r.safety() > 2.0 && r.missing > 0.3 && !r.holds, "{}", r.missing);
+    // nothing of it is missing any more, in the cells or in the smooth part: all 1200 mm² of the top are there, and that its arms
+    // hang is told
+    assert!(r.missing == 0.0 && r.missing_words().is_none());
+    let s = s.unwrap();
+    let top: f64 = (0..s.mesh.triangle_count()).map(|t| s.mesh.tri(t)).filter(|t| t.iter().all(|p| p.z > 37.9)).map(|[a, b, c]| (b - a).cross(c - a).z / 2.0).sum();
+    assert!((top - 1200.0).abs() < 12.0, "{top}");
+    let making = construct_generative::Making { print: Some(construct_generative::Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() };
+    let l = construct_generative::Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 40, threads: 4 };
+    assert!(construct_generative::measure_cells(&r.outcome, &l).iter().any(|m| !m.keeps && m.said.contains("hang in the air")));
+    // and should cells of it be missing after all, the figures alone would say yes, and the answer is no
+    let mut lost = r.clone();
+    let o = &mut lost.outcome;
+    (0..o.solid.len()).filter(|e| !(8..22).contains(&(e % o.dims[0]))).for_each(|e| o.solid[e] = false);
+    (lost.holds, lost.checked[0].safety) = (true, 9.0);
+    lost.only_all_there();
+    assert!(lost.missing > 0.3 && !lost.holds && lost.missing_words().unwrap().contains("NOT those of your part"), "{}", lost.missing);
+    let s = construct_io::generative::smooth_part_if(&p, &l, &lost, &Default::default()).unwrap();
     assert!(s.is_none_or(|s| !s.holds && s.finer_holds != Some(true)));
-    assert!(r.missing_words().unwrap().contains("NOT those of your part"));
     let (r, _) = found(None);
     assert!(r.missing == 0.0 && r.holds && r.missing_words().is_none());
 }

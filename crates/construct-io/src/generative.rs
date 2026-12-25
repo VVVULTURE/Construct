@@ -404,6 +404,7 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
         Err(e) => o.failed = e,
         Ok((j, r, shape, smooth, measured)) => {
             o.process_off = measured.iter().any(|m| !m.keeps);
+            o.supports = measured.iter().any(|m| m.supports);
             o.process = measured.into_iter().map(|m| m.said).collect();
             let a = &r.outcome;
             (o.holds, o.settled, o.steps, o.pieces) = (r.holds, a.why == Why::Settled, a.steps, a.pieces);
@@ -657,7 +658,7 @@ pub fn outcomes_csv(all: &[JoinOutcome], now: &dyn Fn(&JoinOutcome) -> Option<St
         let stress = o.cases.iter().map(|c| c.stress).collect::<Option<Vec<_>>>().and_then(|v| v.into_iter().reduce(f64::max));
         let some = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.6}"));
         let worst = o.worst();
-        let result = if !o.failed.is_empty() { o.failed.clone() } else { o.verdict().words().into() };
+        let result = if !o.failed.is_empty() { o.failed.clone() } else { o.result() };
         let shape = o.failed.is_empty();
         let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
         let row = [

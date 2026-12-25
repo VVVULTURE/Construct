@@ -605,6 +605,10 @@ impl<Q: Clone + PartialEq> Work<Q> {
             _ => verdict(r, &f.asked),
         };
         ui.colored_label(col, RichText::new(text).strong().size(15.0));
+        // two questions, two answers
+        if f.measured.iter().any(|m| m.supports) {
+            ui.colored_label(NEED, RichText::new("Needs supports in the printer").strong().size(15.0));
+        }
         for a in advice(r, &f.asked) {
             ui.colored_label(NEED, a);
         }

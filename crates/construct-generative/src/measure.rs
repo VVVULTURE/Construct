@@ -13,6 +13,8 @@ pub struct Measured {
     pub off: f64,
     /// Whether that is nothing, or no more than can be told by such a measurement.
     pub keeps: bool,
+    /// Whether it says that a print needs supports.
+    pub supports: bool,
 }
 
 /// Walls that miss their angle by this together are as good as none (a share of all walls).
@@ -90,7 +92,82 @@ fn low_walls(m: &TriMesh, up: DVec3, over: f64, lowest: f64, held: &dyn Fn(DVec3
 
 fn keeps_or(off: f64, all: f64, fine: String, wrong: String) -> Measured {
     let keeps = off <= HARDLY * all;
-    Measured { said: if keeps { fine } else { wrong }, off, keeps }
+    Measured { said: if keeps { fine } else { wrong }, off, keeps, supports: false }
+}
+
+/// Strips no wider than this between what holds them are taken as bridged (mm): a choice, with no source.
+const STRIP: f64 = 2.0;
+
+/// Those of `free` cells that are not bridged by a short way between two that are held, in the same layer of a print that goes up
+/// along `axis`.
+fn unbridged(free: &[bool], there: &[bool], n: [usize; 3], axis: usize, cell: f64) -> Vec<bool> {
+    let far = (STRIP / cell + 1e-9).floor() as usize;
+    let step = [1, n[0], n[0] * n[1]];
+    let bridged = |e: usize| {
+        [(axis + 1) % 3, (axis + 2) % 3].iter().any(|a| {
+            let at = e / step[*a] % n[*a];
+            let to = |k: usize, up: bool| if up { (at + k < n[*a]).then(|| e + k * step[*a]) } else { (at >= k).then(|| e - k * step[*a]) };
+            // how far it is to one that is held, if all up to there is
+            let held = |up: bool| (1..=far).find(|k| to(*k, up).is_none_or(|q| !free[q])).filter(|k| to(*k, up).is_some_and(|q| there[q]));
+            held(true).zip(held(false)).is_some_and(|(a, b)| a + b - 1 <= far)
+        })
+    };
+    (0..free.len()).map(|e| free[e] && !bridged(e)).collect()
+}
+
+/// The cells that stay, as they are held, loaded or kept, with nothing that holds them in the printer, but for short ways that are
+/// bridged. None is of a part that exists already.
+fn hanging_cells(o: &Outcome, l: &Light) -> Vec<bool> {
+    let Some(b) = l.making.print.filter(|_| !o.kept_cells.is_empty()) else { return vec![] };
+    let made = o.made();
+    let mut free = vec![false; made.len()];
+    unheld(&made, o.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).into_iter().filter(|e| o.kept_cells[*e]).for_each(|e| free[e] = true);
+    unbridged(&free, &made, o.dims, b.axis, o.cell)
+}
+
+/// How much of what is held, loaded or has to stay hangs in the air (mm², seen from below).
+pub fn hanging(o: &Outcome, l: &Light) -> f64 {
+    hanging_cells(o, l).iter().filter(|h| **h).count() as f64 * o.cell * o.cell
+}
+
+/// The other ways up in which nothing of what stays would hang, whatever the search does: by the filter alone, with all the room
+/// there is.
+pub fn other_ways_up(o: &Outcome, l: &Light) -> Vec<(usize, bool)> {
+    let Some(b) = l.making.print.filter(|_| o.may.len() == o.solid.len()) else { return vec![] };
+    let apart = if o.apart.is_empty() { vec![false; o.solid.len()] } else { o.apart.clone() };
+    (0..6)
+        .map(|k| (k / 2, k % 2 == 1))
+        .filter(|w| *w != (b.axis, b.down) && !l.making.mirror[w.0])
+        .filter(|(axis, down)| {
+            let Ok(mut p) = printing::Printer::new(o.dims, *axis, *down, b.overhang) else { return false };
+            p.stays(&o.may, &o.kept_cells, &apart, b.overhang);
+            let free: Vec<bool> = p.own().iter().map(|o| *o == printing::Own::Hangs).collect();
+            !unbridged(&free, &o.may, o.dims, *axis, o.cell).contains(&true)
+        })
+        .collect()
+}
+
+/// What hangs in words: how much, where, and whether it would not another way up.
+fn hangs(o: &Outcome, l: &Light) -> Option<Measured> {
+    let cells = hanging_cells(o, l);
+    let off = cells.iter().filter(|h| **h).count() as f64 * o.cell * o.cell;
+    if off == 0.0 {
+        return None;
+    }
+    let (piece, count) = pieces(&cells, o.dims);
+    let mut all = vec![(0usize, DVec3::INFINITY, DVec3::NEG_INFINITY); count];
+    for e in (0..cells.len()).filter(|e| cells[*e]) {
+        let at = o.origin + DVec3::new((e % o.dims[0]) as f64, (e / o.dims[0] % o.dims[1]) as f64, (e / o.dims[0] / o.dims[1]) as f64) * o.cell;
+        let p = &mut all[piece[e] as usize];
+        *p = (p.0 + 1, p.1.min(at), p.2.max(at + o.cell));
+    }
+    all.sort_by_key(|p| std::cmp::Reverse(p.0));
+    let places: Vec<String> = all.iter().take(3).map(|(n, a, b)| format!("{:.0} mm² at x {:.0} to {:.0}, y {:.0} to {:.0}, z {:.0} to {:.0}", *n as f64 * o.cell * o.cell, a.x, b.x, a.y, b.y, a.z, b.z)).collect();
+    let more = if count > 3 { format!(", and {} smaller places", count - 3) } else { String::new() };
+    let ways: Vec<String> = other_ways_up(o, l).iter().map(|(a, down)| format!("{}{}", if *down { '-' } else { '+' }, ["x", "y", "z"][*a])).collect();
+    let help = if ways.is_empty() { "No other way up is without that".to_string() } else { format!("With {} up nothing of them would hang", ways.join(" or ")) };
+    let said = format!("Printing: NEEDS SUPPORTS. {off:.0} mm² of what is held, loaded or has to stay hang in the air, with no room in the part to put something beneath: {}{more}. They are there, and in the figures. {help}.", places.join("; "));
+    Some(Measured { off, keeps: false, supports: true, said })
 }
 
 /// A smooth part or a solid's surface between its places.
@@ -120,6 +197,7 @@ pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> 
         out.push(Measured {
             off: wide,
             keeps: wide <= HARDLY * whole,
+            supports: wide > HARDLY * whole,
             said: if off <= HARDLY * whole {
                 format!("Printing: every wall is {lowest:.0}° from the bed or steeper, by a measurement of the finished surface.")
             } else if wide <= HARDLY * whole {
@@ -129,6 +207,7 @@ pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> 
             },
         });
     }
+    out.extend(hangs(o, l));
     if let Some(a) = l.making.plate {
         let along = DVec3::AXES[a];
         let straight = STRAIGHT.to_radians().sin();
@@ -179,10 +258,12 @@ pub fn measure_cells(o: &Outcome, l: &Light) -> Vec<Measured> {
     let face = o.cell * o.cell;
     let count = o.solid.iter().filter(|s| **s).count() as f64;
     if let Some(b) = l.making.print {
-        let off = unheld(&o.solid, o.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).len() as f64 * face;
+        let off = unheld(&o.made(), o.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).len() as f64 * face;
         let lowest = 90.0 - b.overhang;
         out.push(keeps_or(off, count * face, format!("Printing: its steps rise by {lowest:.0}° from the bed or steeper."), format!("Printing: {off:.1} mm² have nothing beneath them that holds them at {lowest:.0}°.")));
+        out.iter_mut().for_each(|m| m.supports = !m.keeps);
     }
+    out.extend(hangs(o, l));
     if let Some(m) = &l.making.mill {
         out.push(reached(&o.solid, o.dims, m, o.cell));
     }

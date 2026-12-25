@@ -37,11 +37,19 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
     if let Some(s) = &smooth {
         tell_smooth(s, cells);
     }
+    tell_supports(&measured);
     if let Some(o) = out {
         std::fs::write(&o, construct_mesh::write_stl_binary(&smooth.map_or_else(|| r.outcome.shape(), |s| s.mesh), "Construct lightest shape")).map_err(|e| e.to_string())?;
         println!("shape -> {o} (import it as a mesh to model over it)");
     }
     Ok(())
+}
+
+/// Beside whether it holds: whether it can be printed without supports.
+pub fn tell_supports(measured: &[construct_generative::Measured]) {
+    if measured.iter().any(|m| m.supports) {
+        println!("IT NEEDS SUPPORTS in the printer: what hangs, and where, is said under Printing above");
+    }
 }
 
 /// What a smooth part is, beside the cells it was made from.
@@ -75,7 +83,8 @@ pub fn tell(r: &construct_generative::Lightest, l: &Light, measured: &[construct
     println!("{:.2} g, {:.1}% of the room; {} cells, {} steps ({why}), {} piece{}", r.mass, o.kept * 100.0, o.density.len(), o.steps, o.pieces, if o.pieces == 1 { "" } else { "s" });
     println!("the finished shape in an ordinary stress study with the same cells:");
     for c in &r.checked {
-        if !c.stress.is_finite() {
+        // (in pieces it goes off for miles)
+        if !c.stress.is_finite() || c.safety < 1e-3 {
             println!("  {}: it does not carry this", c.name);
             continue;
         }
