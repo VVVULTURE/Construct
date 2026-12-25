@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) struct Run {
     pub a: App,
-    ctx: egui::Context,
+    pub ctx: egui::Context,
     time: f64,
     /// Where the last click was.
     pub last: egui::Pos2,

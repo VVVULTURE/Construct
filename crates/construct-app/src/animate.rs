@@ -1240,10 +1240,14 @@ mod tests {
         let left = *corners.iter().find(|p| on(**p).cmplt(lo - 10.0).any() || on(**p).cmpgt(hi + 10.0).any()).unwrap();
         for (at, want) in [(now, true), (left, false)] {
             let px = r.a.cam.project(at, r.a.viewport_size).unwrap();
-            let px = r.a.viewport_rect.min + egui::vec2(px.x as f32, px.y as f32);
+            let (was, cam) = (r.a.viewport_rect, r.a.cam);
+            let px = was.min + egui::vec2(px.x as f32, px.y as f32);
             r.frame(vec![egui::Event::PointerMoved(px)]);
             frames(&mut r, 1);
-            assert_eq!(body(&r) == Some(0), want, "{at}");
+            // (failed once on a build machine and could not be made to fail again: it says all it can)
+            let a = &r.a;
+            let about = || format!("{at} at {px}: over a corner {}, a part {}, a feature {:?}; view {was} then {}, camera kept {}; asked {} sent {} have {}; in the way {:?}; said {:?}", a.over_vertex.is_some(), a.over_part.is_some(), a.over_feature, a.viewport_rect, a.cam.eye_dir() == cam.eye_dir() && a.cam.distance == cam.distance && a.cam.target == cam.target, a.want, a.sent, a.scene_rev, r.ctx.layer_id_at(px), a.log.last());
+            assert_eq!(body(&r) == Some(0), want, "{}", about());
         }
         // clicked in the very frame it comes to stand elsewhere
         r.a.sel.clear();
