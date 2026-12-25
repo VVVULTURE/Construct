@@ -304,7 +304,7 @@ impl App {
                 (w.safety, w.fills) = if s.unloaded { (String::new(), "15".into()) } else { ("2".into(), String::new()) };
             }
             if s.unloaded {
-                ui.label(RichText::new("No loads are given, so nobody knows how strong it is. It is made stiff every way: each place is held in turn while the others are pushed and turned along x, y and z, all as hard. Before it carries anything that matters, look at it in the Strength tab with the real loads, or say here what it has to carry.").color(NEED).small());
+                ui.label(RichText::new("Early: it can take half an hour, and the shapes are often still rough. No loads are given, so nobody knows how strong it is. It is made stiff every way: each place is held in turn while the others are pushed and turned along x, y and z, all as hard. Before it carries anything that matters, look at it in the Strength tab with the real loads, or say here what it has to carry.").color(NEED).small());
                 return;
             }
             ui.horizontal_wrapped(|ui| {
