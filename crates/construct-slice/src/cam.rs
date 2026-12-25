@@ -607,6 +607,15 @@ impl Been {
     }
 }
 
+impl Toolpath {
+    /// What to tell of a job that mills down to the underside of the stock: the part is loose in the end, and nothing in
+    /// the job holds it. (A setup knows its clamps, and says itself where its stock ends.)
+    pub fn comes_loose(&self) -> Option<String> {
+        let through = self.settings.bottom.is_none() && self.passes.iter().any(|p| p.kind != MoveKind::Drill && p.z <= self.stock_min.z + 1e-6);
+        through.then(|| format!("it mills down to the underside of the stock at Z{:.3}, so the part comes loose: hold it from below, with tape or vacuum on a board that may be cut into, and not in a vise", self.stock_min.z))
+    }
+}
+
 /// G-code (Fanuc/GRBL style, metric, absolute) for a toolpath.
 pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
     let s = &tp.settings;
@@ -623,6 +632,9 @@ pub fn mill_gcode(tp: &Toolpath) -> (String, MillStats) {
         tp.stock_max.y - tp.stock_min.y,
         tp.stock_max.z - tp.stock_min.z
     );
+    if let Some(t) = tp.comes_loose() {
+        let _ = writeln!(o, "(CHECK: {t})");
+    }
     let _ = writeln!(o, "G21 G90 G17 G94\nG0 Z{safe:.3}\nM3 S{:.0}\nG4 P2", s.spindle_rpm);
     let mut at = DVec3::new(tp.stock_min.x, tp.stock_min.y, safe);
     let mut drilling = false;
@@ -1560,6 +1572,10 @@ mod tests {
         let with = |d: f64| plan(&m, &MillSettings { tool: Tool { diameter: d, ..MillSettings::default().tool }, drill_max_diameter: 5.0, ..Default::default() }).unwrap();
         let big = with(6.0);
         assert!(big.holes.is_empty() && big.narrow == 1 && !mill_gcode(&big).0.contains("G83"));
+        // it is cut free: that is told, and only of a job that goes that far
+        assert!(big.comes_loose().is_some() && mill_gcode(&big).0.contains("(CHECK: it mills down to the underside of the stock at Z0.000"));
+        let above = plan(&m, &MillSettings { bottom: Some(1.0), ..big.settings.clone() }).unwrap();
+        assert!(above.comes_loose().is_none() && !mill_gcode(&above).0.contains("CHECK"));
         let fits = with(3.0);
         assert!(fits.holes.len() == 1 && fits.narrow == 0 && check(&m, &fits, &mill_gcode(&fits).0).unwrap().fault().is_none());
         // and if such a program came along all the same, it is found out

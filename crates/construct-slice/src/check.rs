@@ -151,18 +151,36 @@ pub fn finished(mesh: &TriMesh, p: &Path3d, code: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a place lies within a closed line.
+fn holds(line: &[DVec2], p: DVec2) -> bool {
+    let next = line.iter().cycle().skip(1);
+    line.iter().zip(next).filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)).count() % 2 == 1
+}
+
 /// Follows a beam over material with this outline: half the cut's width off it all the way, and
-/// off when it goes from one cut to the next. `sheet` is what it may not leave.
+/// off when it goes from one cut to the next. Nothing is cut in a piece that has been cut out already: it lies loose, or
+/// stands up into the way. `sheet` is what it may not leave.
 fn beam(code: &str, segs: &[(DVec2, DVec2)], kerf: f64, sheet: Option<[f64; 2]>) -> Result<(), String> {
     let level = kerf / 2.0;
     let part = Outline::new(segs, level + 0.1);
+    let mut free: Vec<Vec<DVec2>> = Vec::new();
+    let mut round: Vec<DVec2> = Vec::new();
     for m in steps(code, &[4.0, 17.0, 21.0, 90.0, 94.0])? {
         if m.rapid && m.on {
             return Err(m.says("is a rapid move with the beam on".into()));
         }
         if !m.on {
+            if round.len() > 2 {
+                free.push(std::mem::take(&mut round));
+            }
+            round.clear();
             continue;
         }
+        let from = m.from.truncate();
+        if round.is_empty() && free.iter().any(|l| holds(l, from)) {
+            return Err(m.says("cuts in a piece that is cut out already and lies loose".into()));
+        }
+        round.push(from);
         for q in m.places(0.1).map(|q| q.truncate()) {
             let near = part.nearest(q).map_or(f64::INFINITY, |o| (o - q).length());
             let deep = if part.holds(q) { level + near.min(1e3) } else { level - near };

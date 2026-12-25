@@ -438,3 +438,28 @@ fn turning_and_finishing_need_a_speed_and_a_feed() {
         assert!(finish(&step, &s).is_err(), "finishing {k}");
     }
 }
+
+/// What lies in the hole of a larger part is cut before that hole is: after it the piece lies loose, or stands up into
+/// the way of the head. It was the other way round, as the larger are placed first.
+#[test]
+fn what_lies_in_a_hole_is_cut_before_the_hole() {
+    let frame = blocks(&[0.0, 20.0, 80.0, 100.0], &[0.0, 20.0, 80.0, 100.0], &[0.0, 3.0], |i, j, _| i != 1 || j != 1);
+    let small = blocks(&[0.0, 30.0], &[0.0, 20.0], &[0.0, 3.0], |_, _, _| true);
+    let tiny = blocks(&[0.0, 10.0], &[0.0, 10.0], &[0.0, 3.0], |_, _, _| true);
+    let part = |name: &str, mesh: &TriMesh, qty| NestPart { name: name.into(), mesh: mesh.clone(), qty };
+    let parts = vec![part("frame", &frame, 2), part("small", &small, 4), part("tiny", &tiny, 3)];
+    // the sheet has room for the frames only, so all others go into them
+    let s = NestSettings { sheet: [220.0, 112.0], spacing: 4.0, cell: 0.5, ..Default::default() };
+    let n = nest(&parts, &s).unwrap();
+    assert!(n.unplaced.is_empty(), "{:?}", n.unplaced);
+    let c = CutSettings { kerf: 0.2, ..Default::default() };
+    let (g, len) = nest_gcode(&parts, &n, &c).unwrap();
+    construct_slice::check::nested(&parts, &n, &s, &c, &g).unwrap();
+    // all are cut, once each: round each at half the kerf from it, the corners rounded
+    let round = 2.0 * std::f64::consts::PI * 0.1;
+    let theory = 2.0 * (400.0 + round + 240.0) + 4.0 * (100.0 + round) + 3.0 * (40.0 + round);
+    assert!((len - theory).abs() < 2.5, "{len} {theory}");
+    let names: Vec<&str> = g.lines().filter(|l| l.contains(" #")).collect();
+    assert_eq!(names.len(), 9);
+    assert!(names[7..].iter().all(|n| n.starts_with("(frame")), "{names:?}");
+}

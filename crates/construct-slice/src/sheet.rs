@@ -129,6 +129,9 @@ pub fn setup_sheet(tp: &Toolpath, st: &MillStats, job: &Job) -> String {
     if odd > 0 {
         notes.push(format!("CHECK: holes to drill that are not the size of this Ø{} mm cutter, which drills them all: {odd}.", s.tool.diameter));
     }
+    if let Some(t) = tp.comes_loose() {
+        notes.push(format!("Mind how the part is held: {t}."));
+    }
     notes.push(match job.simulation {
         Some(m) if m.gouged_cells == 0 => format!("Simulated: no gouges; up to {:.3} mm of material left on the part.", m.max_rest),
         Some(m) => format!("CHECK: simulated, and it cuts into the part, up to {:.3} mm deep.", m.max_gouge),

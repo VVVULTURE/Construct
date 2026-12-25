@@ -8678,6 +8678,9 @@ impl App {
                     Ok(tp) => {
                         let (_, st) = construct_slice::cam::mill_gcode(&tp);
                         self.info(format!("{} passes, {} holes, about {:.1} min{}", tp.passes.len(), tp.holes.len(), st.time_min, if tp.narrow > 0 { format!("; not drilled, as narrower than the tool: {}", tp.narrow) } else { String::new() }));
+                        if let Some(t) = tp.comes_loose() {
+                            self.info(format!("Mind how the part is held: {t}"));
+                        }
                         self.cam_rev += 1;
                         self.cam_preview = Some(tp);
                     }
@@ -8717,7 +8720,12 @@ impl App {
                             let used = construct_slice::ownpost::Named { number, name: t.map(|t| t.name.clone()).unwrap_or_default(), diameter: self.mill_settings.tool.diameter };
                             let g = self.posts.write(&g, &self.doc.meta.name, &[used]);
                             match g.map_err(std::io::Error::other).and_then(|g| std::fs::write(&p, g)) {
-                                Ok(()) => self.info(format!("cutting {:.0} mm, about {:.1} min: {}", st.cutting_length, st.time_min, p.display())),
+                                Ok(()) => {
+                                    self.info(format!("cutting {:.0} mm, about {:.1} min: {}", st.cutting_length, st.time_min, p.display()));
+                                    if let Some(t) = tp.comes_loose() {
+                                        self.info(format!("Mind how the part is held: {t}"));
+                                    }
+                                }
                                 Err(e) => self.error(format!("{}: {e}", p.display())),
                             }
                         }
