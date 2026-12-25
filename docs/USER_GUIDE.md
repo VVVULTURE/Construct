@@ -416,7 +416,8 @@ instead. *Fineness* says how far the triangles may stand off round faces.
 5. **Save programs** and **Setup sheet**, the page to take to the machine: how it is clamped, where zero is, the cutters
    and each step. GRBL gets a file for each cutter, as it cannot change them.
    *Own…* beside the machines makes one of your own: what it needs at the start, at a change of cutter, when the
-   spindle turns on and off and at the end. Only
+   spindle turns on and off and at the end. With G53 it goes to Z0 of the machine only, unless you set its
+   **Lowest safe Z**, in the machine's own coordinates. Only
    lines known to leave the machine as the program needs it are let through, but nobody has tried yours on your
    machine: these lines are your own risk. Run a new one without a cutter first, high above the table, with your
    hand on the stop.

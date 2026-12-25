@@ -37,6 +37,9 @@ pub struct OwnPost {
     pub numbers: u32,
     /// Of the file's name.
     pub ending: String,
+    /// Lowest safe Z of the machine, in its own coordinates (mm): G53 does not go below it. Without it only Z0 is allowed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lowest_z: Option<f64>,
 }
 
 impl Default for OwnPost {
@@ -52,6 +55,7 @@ impl Default for OwnPost {
             comments: Comments::Round,
             numbers: 0,
             ending: "nc".into(),
+            lowest_z: None,
         }
     }
 }
@@ -117,8 +121,9 @@ struct Machine {
 }
 
 /// Goes through own lines as the machine would, line by line: only what is known here to leave it as the program was
-/// followed is allowed, everything else is refused with its reason. `number` is that of the cutter that is put in.
-fn keeps(block: &str, at: At, base: Post, number: u32) -> Result<(), String> {
+/// followed is allowed, everything else is refused with its reason. `number` is that of the cutter that is put in, `lowest`
+/// the [`OwnPost::lowest_z`] of the machine.
+fn keeps(block: &str, at: At, base: Post, number: u32, lowest: Option<f64>) -> Result<(), String> {
     let mut m = Machine::default();
     for line in block.lines() {
         let all = words(line)?;
@@ -190,6 +195,12 @@ fn keeps(block: &str, at: At, base: Post, number: u32) -> Result<(), String> {
                 }
                 if axes.is_empty() {
                     return bad("G53 needs the axes that move");
+                }
+                // how far down the machine's own Z may go nobody can tell from here: many have 0 at the top, some at the table
+                match (value('Z'), lowest) {
+                    (Some(z), None) if z != 0.0 => return bad("how low this machine may go is not known here: only Z0, or set its lowest safe Z"),
+                    (Some(z), Some(l)) if z < l => return bad(&format!("this is below the lowest safe Z of the machine, {l}")),
+                    _ => {}
                 }
             }
             if axes.iter().any(|a| a.0 != 'Z') && !m.up {
@@ -307,6 +318,9 @@ impl OwnPost {
         if self.ending.is_empty() || !self.ending.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err("the ending of the file's name is letters and digits, such as nc".into());
         }
+        if self.lowest_z.is_some_and(|z| !z.is_finite()) {
+            return Err("the lowest safe Z has to be a number".into());
+        }
         // with two numbers, so that one written by hand is right for one of them at most
         for number in [23, 47] {
             let sample = Named { number, name: "cutter".into(), diameter: 6.0 };
@@ -316,7 +330,7 @@ impl OwnPost {
                     continue;
                 }
                 let text = fill(text, "design", &sample).map_err(|e| format!("{what}: {e}"))?;
-                keeps(&text, at, self.base, number).map_err(|e| format!("{what}: {e}"))?;
+                keeps(&text, at, self.base, number, self.lowest_z).map_err(|e| format!("{what}: {e}"))?;
             }
         }
         Ok(())
@@ -451,6 +465,7 @@ mod tests {
             comments: Comments::Semicolon,
             numbers: 5,
             ending: "tap".into(),
+            lowest_z: None,
         };
         let t = p.write(PROGRAM, "Plate <1>", &cutters()).unwrap();
         let want = "%\nO0001 ; CONSTRUCT\n; generated\nN5 G21 G90 G17 G94\nN10 G54\n; FOR Plate <1>\nN15 G28 G91 Z0\nN20 G90\n; Clear: T3 6 mm\nN25 M5\nN30 T3\nN35 M0 ; put in 6 mm _long_, 6 mm\nN40 G43 H3\nN45 G0 Z10.000\nN50 M3 S12000\nN55 G4 P2000\nN60 M8\nN65 G0 X1.000 Y2.000\nN70 G1 Z-1.000 F200 ; plunge\nN75 M9\nN80 M5\n; Walls: T4 3 mm\nN85 M5\nN90 T4\nN95 M0 ; put in 3 mm, 3 mm\nN100 G43 H4\nN105 G0 Z10.000\nN110 M3 S9000\nN115 G4 P2000\nN120 M8\nN125 G1 X5.000 F300\nN130 M9\nN135 M5\nN140 G53 G0 Z0\nN145 M30\n%\n";
@@ -543,6 +558,29 @@ mod tests {
         assert!(OwnPost { ending: "n/c".into(), ..mine.clone() }.check().is_err());
         // a program that leaves the kind of move to the line before
         assert!(mine.write("G21 G90 G17 G94\nG0 Z5\nX5\nM30\n", "d", &cutters()).unwrap_err().contains("does not say G0 or G1"));
+    }
+
+    /// How low the machine's own Z may go is what the one who has it says; where nothing is said only 0 will do.
+    #[test]
+    fn the_machines_own_z_goes_no_lower_than_is_said() {
+        let with = |z: &str, lowest_z| OwnPost { name: "Mine".into(), end: format!("G53 G0 Z{z}\nG53 G0 X0 Y0\nM30"), lowest_z, ..Default::default() }.check();
+        for (z, lowest, right) in [
+            ("0", None, true), ("-0.0", None, true), ("-300", None, false), ("-1", None, false), ("5", None, false),
+            ("-50", Some(-50.0), true), ("-50.001", Some(-50.0), false), ("-300", Some(-50.0), false), ("0", Some(-50.0), true), ("-5", Some(0.0), false),
+            // a machine whose 0 is down at the table: going there is what must not be
+            ("0", Some(80.0), false), ("120", Some(80.0), true),
+        ] {
+            assert_eq!(with(z, lowest).is_ok(), right, "Z{z} with {lowest:?}: {:?}", with(z, lowest));
+        }
+        assert!(with("-300", None).unwrap_err().contains("lowest safe Z") && with("-300", Some(-50.0)).unwrap_err().contains("-50"));
+        assert!(with("0", Some(f64::NAN)).is_err());
+        // it counts wherever such a line can stand
+        let low = |p: OwnPost| OwnPost { name: "Mine".into(), lowest_z: Some(-50.0), ..p }.check().is_err_and(|e| e.contains("below the lowest"));
+        assert!(low(OwnPost { start: "G53 G0 Z-60".into(), ..Default::default() }) && low(OwnPost { change: "G53 G0 Z-60\nT{number} M6\nG43 H{number}".into(), ..Default::default() }));
+        // it is kept, and is not in the file where it is not set
+        let p = OwnPost { name: "Mine".into(), lowest_z: Some(-50.0), ..Default::default() };
+        let t = serde_json::to_string(&p).unwrap();
+        assert!(serde_json::from_str::<OwnPost>(&t).unwrap() == p && t.contains("\"lowest_z\":-50") && !serde_json::to_string(&OwnPost::default()).unwrap().contains("lowest"));
     }
 
     /// Whatever is set, the program itself stands there line by line as it was, but for its change of cutter and its end.

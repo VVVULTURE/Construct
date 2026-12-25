@@ -158,6 +158,20 @@ impl App {
                     marks.push((format!("post-{key}"), ui.add(egui::TextEdit::multiline(text).code_editor().desired_rows(rows).desired_width(320.0).hint_text(tip)).rect));
                     ui.end_row();
                 }
+                let tip = "Lowest safe Z of the machine, in its own coordinates: where nothing can be hit, with the longest cutter in. Lines with G53 go no lower. Not set, only G53 G0 Z0 is allowed";
+                ui.label("Lowest safe Z").on_hover_text(tip);
+                ui.horizontal(|ui| {
+                    let mut on = p.lowest_z.is_some();
+                    let r = ui.checkbox(&mut on, "in the machine's own coordinates").on_hover_text(tip);
+                    marks.push(("post-lowest".into(), r.rect));
+                    if r.changed() {
+                        p.lowest_z = on.then_some(0.0);
+                    }
+                    if let Some(z) = &mut p.lowest_z {
+                        ui.add(egui::DragValue::new(z).speed(1.0).suffix(" mm")).on_hover_text(tip);
+                    }
+                });
+                ui.end_row();
                 ui.label("Comments");
                 ui.horizontal(|ui| {
                     for (c, t) in [(Comments::Round, "(like this)"), (Comments::Semicolon, "; like this"), (Comments::None, "none")] {
@@ -264,6 +278,18 @@ mod tests {
         r.a.posts.edit.as_mut().unwrap().0.start = "G91 G28 Z0\nG90".into();
         click(&mut r, "post-save");
         assert!(r.a.posts.picked == Some(0) && std::fs::read_to_string(&p).unwrap().contains("G91 G28 Z0"));
+        // how low it may go: until that is said it cannot be saved with a lower place
+        click(&mut r, "post-edit");
+        r.a.posts.edit.as_mut().unwrap().0.end = "G53 G0 Z-20\nM30".into();
+        click(&mut r, "post-save");
+        assert!(r.a.posts.edit.is_some());
+        click(&mut r, "post-lowest");
+        assert_eq!(r.a.posts.edit.as_ref().unwrap().0.lowest_z, Some(0.0));
+        click(&mut r, "post-save");
+        assert!(r.a.posts.edit.is_some(), "0 is not as low");
+        r.a.posts.edit.as_mut().unwrap().0.lowest_z = Some(-25.0);
+        click(&mut r, "post-save");
+        assert!(r.a.posts.edit.is_none() && Posts::load(Some(p.clone())).0.own[0].lowest_z == Some(-25.0));
         // a file that cannot be read is never written over
         let whole = std::fs::read_to_string(&p).unwrap();
         let torn = &whole[..whole.len() / 2];
