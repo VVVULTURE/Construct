@@ -1102,6 +1102,12 @@ impl Run {
                 if self.typing() {
                     self.key(Key::A, Modifiers::COMMAND);
                     self.frame(vec![Event::Text(t.to_string())]);
+                    // whoever types goes on typing: nothing that the text changes may take the cursor away
+                    for _ in 0..3 {
+                        self.a.pump();
+                        self.frame(vec![]);
+                    }
+                    assert!(self.typing(), "the cursor left its box when something was typed: {t}");
                 }
             }
             Step::Ok => {

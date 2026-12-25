@@ -337,7 +337,10 @@ pub(super) fn step(ui: &mut egui::Ui, n: u8, title: &str, state: Step, body: imp
         if let Step::Need(what) = &state {
             ui.colored_label(NEED, format!("{}{}.", what[..1].to_uppercase(), &what[1..]));
         }
-        body(ui);
+        // under an id of its own: else the line above, gone with the first digit typed, makes every box below it another
+        // one, and the cursor is lost
+        let own = ui.scope_id().with(("step", n));
+        ui.scope_builder(egui::UiBuilder::new().scope_id(own), body);
     });
 }
 

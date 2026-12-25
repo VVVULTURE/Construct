@@ -1,7 +1,7 @@
 //! The app without a window: its own logic, run as a person would.
 use super::*;
 
-pub(super) struct Run {
+pub(crate) struct Run {
     pub a: App,
     pub ctx: egui::Context,
     time: f64,
@@ -18,7 +18,7 @@ pub(super) struct Run {
 
 /// Something on the window that can be clicked or typed into.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Widget {
+pub(crate) struct Widget {
     pub name: String,
     pub role: egui::Role,
     pub rect: egui::Rect,
@@ -1794,4 +1794,90 @@ fn figures_that_are_not_exact_say_about() {
         r.frame(vec![]);
     }
     assert!(read(&mut r).iter().any(|t| t.0.contains("no exact sum")), "{:?}", read(&mut r));
+}
+
+/// The text boxes of the window, with what stands in them.
+fn boxes(r: &mut Run) -> Vec<(String, egui::Rect)> {
+    r.ctx.enable_accesskit();
+    r.frame(vec![]);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, r.size);
+    let of = |n: &egui::accesskit::Node| {
+        let b = n.bounds().filter(|_| matches!(n.role(), egui::accesskit::Role::TextInput | egui::accesskit::Role::MultilineTextInput) && !n.is_disabled())?;
+        let rect = egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
+        (window.contains_rect(rect) && rect.area() > 0.0).then(|| (n.value().unwrap_or_default().to_string(), rect))
+    };
+    r.nodes.iter().filter_map(of).collect()
+}
+
+/// Whoever types in a box goes on typing in it, in every tool and panel: what the first letter changes beside or above
+/// the box must not take the cursor away.
+#[test]
+fn typing_goes_on_in_every_box() {
+    let mut lost = vec![];
+    let mut tried = 0;
+    let mut had: Vec<&str> = vec![];
+    for space in crate::workspace::Space::ALL {
+        let tools: Vec<&str> = std::iter::once("").chain(crate::workspace::TOOLS.iter().map(|t| t.key).filter(|k| crate::workspace::groups(space).iter().any(|g| g.1.contains(k)) && !had.contains(k) && !k.contains("import"))).collect();
+        had.extend(tools.iter().copied());
+        for tool in tools {
+            for picked in 0..4 {
+                let open = || {
+                    let mut r = Run::new();
+                    r.size = egui::vec2(1800.0, 2400.0);
+                    let f = r.add("20");
+                    r.shown();
+                    r.a.set_space(space);
+                    let b = BodyId(f, 0);
+                    let s = r.a.scene.as_ref().unwrap().body(b).unwrap();
+                    let hint = Hint { point: DVec3::ZERO, dir: DVec3::Z, of: 0 };
+                    let (face, edge) = (s.face_names[0].clone(), s.edge_names[0].clone());
+                    r.a.sel = match picked {
+                        1 => vec![Sel::Face { body: b, name: face, hint }],
+                        2 => vec![Sel::Edge { body: b, name: edge, hint }],
+                        3 => vec![Sel::Body(b)],
+                        _ => vec![],
+                    };
+                    (0..3).for_each(|_| r.frame(vec![]));
+                    if !tool.is_empty() {
+                        r.a.run_tool(tool);
+                    }
+                    (0..12).for_each(|_| r.frame(vec![]));
+                    r
+                };
+                let mut r = open();
+                let n = boxes(&mut r).len();
+                for i in 0..n {
+                    if i > 0 {
+                        r = open();
+                    }
+                    let Some((was, at)) = boxes(&mut r).get(i).cloned() else { continue };
+                    r.click_at(at.center());
+                    r.frame(vec![]);
+                    if r.ctx.memory(|m| m.focused()).is_none() {
+                        continue;
+                    }
+                    tried += 1;
+                    for key in ["1", "2"] {
+                        r.frame(vec![egui::Event::Text(key.into())]);
+                        for _ in 0..4 {
+                            r.a.pump();
+                            r.frame(vec![]);
+                            std::thread::sleep(std::time::Duration::from_millis(4));
+                        }
+                    }
+                    let now = boxes(&mut r);
+                    // (the box that is typed in may have moved meanwhile)
+                    let here = r.ctx.memory(|m| m.focused()).and_then(|id| r.ctx.read_response(id)).map(|r| r.rect.center());
+                    let near = here.and_then(|h| now.iter().find(|b| b.1.expand(4.0).contains(h)));
+                    let whole = near.is_some_and(|n| n.0.contains("12") && n.0.chars().count() == was.chars().count() + 2);
+                    if !whole || r.ctx.memory(|m| m.focused()).is_none() {
+                        lost.push(format!("{space:?} {tool} picked {picked}, box {i} '{was}': then '{}', focus {}", near.map_or("gone", |n| &n.0), r.ctx.memory(|m| m.focused()).is_some()));
+                    }
+                }
+            }
+        }
+    }
+    println!("{tried} boxes tried");
+    lost.iter().for_each(|l| println!("LOST {l}"));
+    assert!(lost.is_empty(), "{} boxes lose the cursor", lost.len());
 }

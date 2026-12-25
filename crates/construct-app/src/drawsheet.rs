@@ -362,8 +362,10 @@ pub(super) fn symbol_ui(ui: &mut egui::Ui, kind: &mut AnnotationKind, marks: &mu
             row(ui, "Datums", &mut |ui| {
                 let mut three: [String; 3] = std::array::from_fn(|k| datums.get(k).cloned().unwrap_or_default());
                 let mut changed = false;
+                let filled = datums.len();
                 for (k, t) in three.iter_mut().enumerate() {
-                    let r = ui.add(egui::TextEdit::singleline(t).desired_width(24.0));
+                    // (one after the other: a letter in a later box would jump to the first empty one)
+                    let r = ui.add_enabled(k <= filled, egui::TextEdit::singleline(t).desired_width(24.0));
                     marks.push((format!("sheet-datum{k}"), r.rect));
                     changed |= r.changed();
                 }
