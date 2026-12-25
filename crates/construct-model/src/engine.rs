@@ -2985,7 +2985,10 @@ impl Engine {
     /// A landing `t` thick over each region, its top `at` above the plane. The first wall of the
     /// body met from above is opened there and joined to it by walls round the region.
     #[allow(clippy::too_many_arguments)]
-    fn rests(&mut self, st: &mut State, fid: FeatureId, body: BodyId, plane: Frame3, regions: &[PRegion], t: f64, side: crate::WallSide, at: f64, flip: bool) -> FResult<()> {
+    fn rests(&mut self, st: &mut State, fid: FeatureId, body: BodyId, plane: Frame3, regions: &[PRegion], [t, at, draft]: [f64; 3], side: crate::WallSide, flip: bool) -> FResult<()> {
+        if !(0.0..=60f64.to_radians()).contains(&draft) {
+            return Err("the draft must be from 0 to 60 degrees".into());
+        }
         if !(t > 1e-6) {
             return Err("the thickness must be above zero".into());
         }
@@ -3004,7 +3007,33 @@ impl Engine {
                 let (a, b) = if flip { (-b, -a) } else { (a, b) };
                 e.kernel.extrude(&plane, what, a, b).map_err(ke)
             };
-            let all = column(self, std::slice::from_ref(&whole), under, over)?;
+            // with a draft: straight in the landing's thickness, and wider the further from it
+            let lean = |e: &mut Self, what: &PRegion, from: f64, to: f64| {
+                let base = Frame3 { origin: plane.origin + up * from, ..plane };
+                let d = if flip { from - to } else { to - from };
+                e.kernel.extrude_tapered(&base, std::slice::from_ref(what), d.min(0.0), d.max(0.0), -draft).map_err(|_| "walls that lean this far run into each other: try a smaller draft".to_string())
+            };
+            let clear = PRegion { outer: walls[0].holes[0].clone(), holes: walls[1..].iter().map(|w| w.outer.clone()).collect() };
+            // the walls above the landing, and those under it
+            let leaning = if draft > 0.0 {
+                let ring = |e: &mut Self, from: f64, to: f64| -> FResult<OpOut> {
+                    let (o, i) = (lean(e, &whole, from, to)?, lean(e, &clear, from, to)?);
+                    e.kernel.boolean(o.body, i.body, BoolOp::Subtract).map_err(ke)
+                };
+                Some([ring(self, at, over)?, ring(self, at - t, under)?])
+            } else {
+                None
+            };
+            let all = if draft > 0.0 {
+                let mut a = column(self, std::slice::from_ref(&whole), at - t, at)?;
+                for (from, to) in [(at, over), (at - t, under)] {
+                    let more = lean(self, &whole, from, to)?;
+                    a = self.kernel.boolean(a.body, more.body, BoolOp::Union).map_err(ke)?;
+                }
+                a
+            } else {
+                column(self, std::slice::from_ref(&whole), under, over)?
+            };
             let off = || "the profile must lie over a wall of the body all the way round, with no opening in it there".to_string();
             let solid = self.shared(b.h, all.body)?.ok_or_else(off)?;
             let solid = self.kernel.solids(solid.body).map_err(ke)?;
@@ -3050,13 +3079,24 @@ impl Engine {
                 return Err(off());
             }
             // from the wall up to the top of the landing, and down to its underside
-            let up_to = column(self, &walls, under, at)?;
+            let (up_to, down_to) = match &leaning {
+                Some([over, under]) => (under.clone(), over.clone()),
+                None => (column(self, &walls, under, at)?, column(self, &walls, at - t, over)?),
+            };
             add.extend(self.shared(up_to.body, air[above].body)?);
-            let down_to = column(self, &walls, at - t, over)?;
             for o in below {
                 add.extend(self.shared(down_to.body, o)?);
             }
-            let round = column(self, &walls, under, over)?;
+            let round = match &leaning {
+                Some(two) => {
+                    let mut r = column(self, &walls, at - t, at)?;
+                    for w in two {
+                        r = self.kernel.boolean(r.body, w.body, BoolOp::Union).map_err(ke)?;
+                    }
+                    r
+                }
+                None => column(self, &walls, under, over)?,
+            };
             let opening = self.kernel.boolean(wall.body, round.body, BoolOp::Subtract).map_err(ke)?;
             let mut tools = vec![(opening, BoolOp::Subtract)];
             tools.extend(add.into_iter().map(|a| (a, BoolOp::Union)));
@@ -4772,11 +4812,12 @@ impl Engine {
             }
             FeatureKind::Snap { sketch, points, body, shape, flip, mate } => self.snaps(st, fid, ev, *sketch, points, *body, shape, *flip, *mate)?,
             FeatureKind::Boss { sketch, points, body, shape, flip } => self.bosses(st, fid, ev, *sketch, points, *body, shape, *flip)?,
-            FeatureKind::Rest { sketch, profiles, body, thickness, side, offset, flip } => {
+            FeatureKind::Rest { sketch, profiles, body, thickness, side, offset, flip, draft } => {
                 let (plane, regions) = self.regions(st, *sketch, profiles)?;
                 let t = Self::len(ev, thickness)?;
                 let at = if offset.trim().is_empty() { 0.0 } else { Self::len(ev, offset)? };
-                self.rests(st, fid, *body, plane, &regions, t, *side, at, *flip)?;
+                let lean = if draft.trim().is_empty() { 0.0 } else { Self::ang(ev, draft)? };
+                self.rests(st, fid, *body, plane, &regions, [t, at, lean], *side, *flip)?;
             }
             FeatureKind::Emboss { sketch, profiles, faces, depth, flip, shift, turn } => {
                 let (plane, regions) = self.regions(st, *sketch, profiles)?;

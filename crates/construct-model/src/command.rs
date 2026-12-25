@@ -1347,11 +1347,9 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             f(depth);
             shift.iter_mut().chain([turn]).filter(|s| !s.trim().is_empty()).for_each(f);
         }
-        FeatureKind::Rest { thickness, offset, .. } => {
+        FeatureKind::Rest { thickness, offset, draft, .. } => {
             f(thickness);
-            if !offset.is_empty() {
-                f(offset);
-            }
+            [offset, draft].into_iter().filter(|s| !s.is_empty()).for_each(f);
         }
         FeatureKind::Rib { thickness, .. } => f(thickness),
         FeatureKind::SurfaceExtrude { distance, .. } => f(distance),

@@ -2164,7 +2164,7 @@ impl App {
             },
             "rest" => match (self.sel_sketch().or_else(|| self.last_sketch()), self.sel_bodies().first().copied().or_else(|| self.scene.as_ref().and_then(|s| s.bodies.first().map(|b| b.id)))) {
                 (Some(sketch), Some(body)) => self.open_dialog(
-                    FeatureKind::Rest { sketch, profiles: vec![], body, thickness: "2 mm".into(), side: Default::default(), offset: String::new(), flip: false },
+                    FeatureKind::Rest { sketch, profiles: vec![], body, thickness: "2 mm".into(), side: Default::default(), offset: String::new(), flip: false, draft: String::new() },
                     Field::Body,
                 ),
                 _ => self.error("Rest needs a thin-walled body and a sketch with a closed profile over the wall."),
@@ -7312,7 +7312,7 @@ impl App {
                         split_marks.push(("boss-flip".into(), r.rect));
                         changed |= r.changed();
                     }
-                    FeatureKind::Rest { sketch, profiles, body, thickness, side, offset, flip } => {
+                    FeatureKind::Rest { sketch, profiles, body, thickness, side, offset, flip, draft } => {
                         use construct_model::WallSide as Side;
                         field_btn(ui, Field::Body, format!("Body: {}", body_label(body)), &mut d);
                         let old = *sketch;
@@ -7330,6 +7330,7 @@ impl App {
                             }
                         });
                         changed |= optional_field(ui, "Offset", offset, "on the sketch", sc, Dim::LENGTH);
+                        changed |= optional_field(ui, "Draft", draft, "straight walls", sc, Dim::ANGLE);
                         let r = ui.checkbox(flip, "Outside is on the other side of the sketch");
                         split_marks.push(("rest-flip".into(), r.rect));
                         changed |= r.changed();

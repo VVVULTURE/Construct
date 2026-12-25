@@ -1844,6 +1844,10 @@ pub enum FeatureKind {
         /// The outside of the part is on the other side of the sketch, against its normal.
         #[serde(default)]
         flip: bool,
+        /// How far the walls lean out, away from the landing, so that it comes out of a mould;
+        /// empty: straight up.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        draft: String,
     },
     /// Sketch profiles raised on faces of a body, flat or curved, or sunk into them. A profile
     /// goes straight from its sketch to the first place where it meets the faces.
@@ -2637,11 +2641,9 @@ impl FeatureKind {
                 v.push(depth);
                 v.extend(shift.iter().chain([turn]).map(|s| s.as_str()).filter(|s| !s.trim().is_empty()));
             }
-            FeatureKind::Rest { thickness, offset, .. } => {
+            FeatureKind::Rest { thickness, offset, draft, .. } => {
                 v.push(thickness);
-                if !offset.is_empty() {
-                    v.push(offset);
-                }
+                v.extend([offset.as_str(), draft].into_iter().filter(|s| !s.is_empty()));
             }
             FeatureKind::Snap { shape, .. } => v.extend(shape.texts()),
             FeatureKind::Lip { width, height, gap, .. } => v.extend([width.as_str(), height, gap]),

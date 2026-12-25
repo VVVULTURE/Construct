@@ -4364,7 +4364,7 @@ fn rests_across_flat_and_sloping_walls() {
     let mut eng = engine();
     // a box 60 x 40 with walls and a roof 2 thick, the roof's top at 20 + slope (x - 30); the
     // profile 20 x 10 over its middle, `up` from z = 20
-    let mut run = |slope: f64, floor: bool, up: f64, offset: &str, thickness: &str, side: WallSide, profile: [f64; 4], flip: bool| {
+    let mut lean = |draft: &str, slope: f64, floor: bool, up: f64, offset: &str, thickness: &str, side: WallSide, profile: [f64; 4], flip: bool| {
         let mut doc = Document::new("rest");
         let mut h = History::new();
         let roof = |x: f64| 20.0 + slope * (x - 30.0);
@@ -4389,7 +4389,7 @@ fn rests_across_flat_and_sloping_walls() {
         line(&mut s, [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
         let plane = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: format!("{}", 20.0 + up) });
         let sketch = sketch_on(&mut doc, &mut h, PlaneRef::Construction(plane), s);
-        let f = add(&mut doc, &mut h, FeatureKind::Rest { sketch, profiles: vec![], body, thickness: thickness.into(), side, offset: offset.into(), flip });
+        let f = add(&mut doc, &mut h, FeatureKind::Rest { sketch, profiles: vec![], body, thickness: thickness.into(), side, offset: offset.into(), flip, draft: draft.into() });
         let s = eng.recompute(&doc);
         match s.errors() {
             0 => Ok(solid(&s, body).volume - before),
@@ -4397,6 +4397,21 @@ fn rests_across_flat_and_sloping_walls() {
         }
     };
     let p = [20.0, 15.0, 40.0, 25.0];
+    // walls that lean out by 10 degrees: over a rest that is sunk, and under one that is raised
+    for floor in [false, true] {
+        let by = 10f64.to_radians().tan();
+        let sum = |a: f64, b: f64, f: &dyn Fn(f64) -> f64| (0..1000).map(|i| f(a + (b - a) * (i as f64 + 0.5) / 1000.0)).sum::<f64>() * (b - a) / 1000.0;
+        let ring = |z: f64| 136.0 + 16.0 * z * by;
+        let clear = |z: f64| (20.0 + 2.0 * z * by) * (10.0 + 2.0 * z * by);
+        for (up, flip, wall) in [(-6.0, false, 4.0), (5.0, false, 3.0), (-8.0, true, 4.0)] {
+            let got = lean("10 deg", 0.0, floor && !flip, up, "", "2", Outside, p, flip);
+            let want = 672.0 + sum(0.0, wall, &ring) - sum(wall, wall + 2.0, &clear);
+            assert!((got.clone().unwrap() - want).abs() < 1e-4, "{up} {flip}: {got:?} for {want}");
+        }
+        assert!(lean("10 deg", 0.25, floor, 0.0, "", "2", Inside, p, false).is_ok());
+    }
+    assert!(lean("70 deg", 0.0, true, -6.0, "", "2", Outside, p, false).unwrap_err().contains("0 to 60"));
+    let mut run = |slope: f64, floor: bool, up: f64, offset: &str, thickness: &str, side: WallSide, profile: [f64; 4], flip: bool| lean("", slope, floor, up, offset, thickness, side, profile, flip);
     // what it should add: strips along x, summed by the midpoint rule
     let exact = |slope: f64, top: f64, t: f64, out: f64| {
         let (x0, x1, w) = (20.0 - out, 40.0 + out, 10.0 + 2.0 * out);
@@ -4486,7 +4501,7 @@ fn rests_on_a_tube() {
         let mut d = doc.clone();
         let mut h = History::new();
         let sketch = sketch_on(&mut d, &mut h, PlaneRef::Construction(plane), s);
-        add(&mut d, &mut h, FeatureKind::Rest { sketch, profiles: vec![], body, thickness: "2".into(), side: WallSide::Inside, offset: String::new(), flip: false });
+        add(&mut d, &mut h, FeatureKind::Rest { sketch, profiles: vec![], body, thickness: "2".into(), side: WallSide::Inside, offset: String::new(), flip: false, draft: String::new() });
         let s = eng.recompute(&d);
         assert_eq!(s.errors(), 0, "{:?}", s.status);
         let got = solid(&s, body).volume - before;
