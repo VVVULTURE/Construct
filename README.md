@@ -45,8 +45,8 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   * STEP and IGES import/export (exact B-rep).
   * STL, OBJ and 3MF import/export.
   * DXF and SVG import into sketches.
-* **3D printing**: watertightness and orientation checks, overhang analysis, a layer preview, and a
-  built-in FFF slicer (perimeters, skins, infill, supports) that writes Marlin G-code.
+* **3D printing**: checks that parts are closed, and opens them in the slicing programs you choose
+  (OrcaSlicer, Bambu Studio, PrusaSlicer, Cura or any other).
 * **CAM**: 2.5D milling (area clearing, finishing, drilling) and laser/waterjet profile cutting,
   to G-code. No toolpath has been run on a machine yet.
 * **Surfaces**: surface extrude and revolve, planar and boundary patches, trim, stitch into
@@ -56,7 +56,7 @@ lists, honestly, which of the 169 researched capabilities exist: most do not yet
   natural frequencies; steady-state heat conduction and thermal stress.
 * **Assembly**: constraints (mate, flush, concentric, angle, parallel), joints between bodies (rigid, revolute, slider, cylindrical, planar, ball) and
   interference/clearance checks.
-* **Headless CLI**: the same engine as the app, for scripts and CI (`construct slice`,
+* **Headless CLI**: the same engine as the app, for scripts and CI (`construct mill`,
   `construct drawing`, `construct export` and more).
 * **Scripts**: small programs with loops and conditions that build things, held away from files and the
   network, one step to undo each (Add-ins > Script, `construct run`).
@@ -120,7 +120,7 @@ Try the example: `construct new bracket.construct`, then
 | `construct-mesh` | triangle meshes: STL/OBJ, analysis, repair, sections |
 | `construct-io` | `.construct` archives, 3MF, export, import, drawings |
 | `construct-drawing` | 2D drawing sheets: layout, PDF/SVG/DXF writers |
-| `construct-slice` | FFF slicer, 2.5D CAM and cutting, G-code |
+| `construct-slice` | Milling, turning, cutting and nesting: toolpaths, their checks and G-code |
 | `construct-fea` | linear static stress analysis |
 | `construct-form` | free-form shapes: cages, their smooth surfaces and spline patches |
 | `construct-generative` | shape optimisation for several load cases |

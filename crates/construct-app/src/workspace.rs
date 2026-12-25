@@ -55,7 +55,7 @@ impl Space {
             Space::Mesh => "Repair and convert imported meshes",
             Space::Simulation => "Stress, thermal, interference",
             Space::Generative => "New parts between places, from their loads",
-            Space::Manufacture => "3D printing and CNC toolpaths",
+            Space::Manufacture => "CNC toolpaths, and parts handed to a slicing program",
             Space::Render => "Appearance and images",
             Space::Animation => "Exploded views and videos",
             Space::Drawing => "2D drawings from the model",
@@ -265,7 +265,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "gen_point", label: "Point", tip: "A point with a pad round it, at the selected corner if there is one" },
     ToolDef { key: "gen_clear", label: "Stay Clear", tip: "Bodies nothing of the new part may touch: select them before or after" },
     ToolDef { key: "interference", label: "Interference", tip: "Find bodies that overlap or come too close" },
-    ToolDef { key: "print", label: "3D Print", tip: "Check, orient and slice for FFF printing" },
+    ToolDef { key: "print", label: "3D Print", tip: "Open the parts in your slicing program: OrcaSlicer, Bambu Studio, PrusaSlicer, Cura or any other" },
     ToolDef { key: "mill", label: "Milling", tip: "2.5D milling toolpaths and G-code" },
     ToolDef { key: "appearance", label: "Appearance", tip: "Body colours" },
     ToolDef { key: "scene", label: "Scene", tip: "Background, edges and lighting look" },
@@ -497,7 +497,10 @@ pub struct UiSettings {
     pub sel_points: bool,
     pub sel_curves: bool,
     pub sel_vertices: bool,
-    /// The slicer prints are sent to; none: the first one found.
+    /// The slicing programs parts are opened in.
+    pub slicers: Vec<std::path::PathBuf>,
+    /// The only one, as older versions kept it.
+    #[serde(skip_serializing)]
     pub slicer: Option<std::path::PathBuf>,
     /// Middle-drag pans and Shift+middle orbits, as in Fusion (else the other way round).
     pub middle_pans: bool,
@@ -523,19 +526,6 @@ pub struct UiSettings {
     pub sheet_rules: Vec<construct_model::sheetmetal::SheetRule>,
     /// Scripts that may run as features, by their whole text.
     pub allowed_scripts: Vec<String>,
-    /// Print settings the user saved, by name.
-    pub print_profiles: Vec<PrintProfile>,
-    /// The profile printing starts with.
-    pub print_profile: Option<String>,
-    /// Printers on the network, and the one chosen last.
-    pub printers: Vec<construct_io::printer::Printer>,
-    pub printer: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PrintProfile {
-    pub name: String,
-    pub settings: construct_slice::Settings,
 }
 
 impl Default for UiSettings {
@@ -587,6 +577,7 @@ impl Default for UiSettings {
             sel_points: true,
             sel_curves: false,
             sel_vertices: true,
+            slicers: vec![],
             slicer: None,
             middle_pans: false,
             zoom_reversed: false,
@@ -600,10 +591,6 @@ impl Default for UiSettings {
             new_sheets: None,
             sheet_rules: vec![],
             allowed_scripts: vec![],
-            print_profiles: vec![],
-            print_profile: None,
-            printers: vec![],
-            printer: 0,
         }
     }
 }
@@ -625,10 +612,15 @@ impl UiSettings {
     }
 
     pub fn load() -> Self {
-        Self::path()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        Self::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| Self::read(&b)).unwrap_or_default()
+    }
+
+    fn read(b: &[u8]) -> Option<Self> {
+        let mut s: Self = serde_json::from_slice(b).ok()?;
+        // what an older version kept as the only slicing program
+        let old = s.slicer.take();
+        s.slicers.extend(old.filter(|p| !s.slicers.contains(p)).into_iter().collect::<Vec<_>>());
+        Some(s)
     }
 
     /// How much bigger or smaller a wheel turn makes the view's width.
@@ -654,23 +646,8 @@ impl UiSettings {
             background: d.background,
             new_units: d.new_units,
             recovery_minutes: d.recovery_minutes,
-            slicer: d.slicer,
             ..std::mem::take(self)
         };
-    }
-
-    /// The print settings to start with: the chosen profile's.
-    pub fn print_settings(&self) -> construct_slice::Settings {
-        self.print_profile.as_ref().and_then(|n| self.print_profiles.iter().find(|p| p.name == *n)).map(|p| p.settings.clone()).unwrap_or_default()
-    }
-
-    /// Saves print settings under a name and starts with them from now on.
-    pub fn keep_profile(&mut self, name: &str, settings: construct_slice::Settings) {
-        match self.print_profiles.iter_mut().find(|p| p.name == name) {
-            Some(p) => p.settings = settings,
-            None => self.print_profiles.push(PrintProfile { name: name.into(), settings }),
-        }
-        self.print_profile = Some(name.into());
     }
 
     /// Saves an appearance, in place of one of the user's with the same name.
@@ -790,23 +767,14 @@ mod tests {
         assert_eq!((old.background, old.recovery_minutes, old.scale), (1, 2, 1.0));
     }
 
+    /// Settings of an older version: its one slicer stays, and what printing kept is left out.
     #[test]
-    fn print_profiles_are_kept_with_the_settings() {
-        let mut s = UiSettings::default();
-        assert_eq!(s.print_settings(), construct_slice::Settings::default());
-        let mut p = construct_slice::Settings { bed: [256.0, 256.0], ..Default::default() };
-        assert!(p.set_filament("petg") && !p.set_filament("cheese"));
-        s.keep_profile("Big printer", p.clone());
-        p.perimeters = 4;
-        s.keep_profile("Big printer", p.clone());
-        s.keep_profile("Other", Default::default());
-        s.print_profile = Some("Big printer".into());
-        let mut s: UiSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert_eq!((s.print_profiles.len(), s.print_settings()), (2, p));
-        assert_eq!((s.print_settings().nozzle_temp, s.print_settings().bed[0]), (240.0, 256.0));
-        // a profile that is gone falls back to the usual settings
-        s.print_profiles.clear();
-        assert_eq!(s.print_settings(), construct_slice::Settings::default());
+    fn the_slicer_of_an_older_version_is_kept() {
+        let old = br#"{"slicer": "C:/x/orca-slicer.exe", "print_profile": "PLA", "print_profiles": [{"name": "PLA", "settings": {"layer_height": 0.2}}], "printers": [], "printer": 0, "scale": 1.25}"#;
+        let s = UiSettings::read(old).unwrap();
+        assert_eq!((s.slicers.clone(), s.scale), (vec![std::path::PathBuf::from("C:/x/orca-slicer.exe")], 1.25));
+        let again = UiSettings::read(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(again.slicers, s.slicers);
     }
 
     #[test]

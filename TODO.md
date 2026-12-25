@@ -67,6 +67,13 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 
 - [ ] **Temperature in Lightest and in Join**, optional, beside forces, pressure and weight (both refuse or lack it now)
 - [ ] **Strongest connection for a given weight**, beside "the lightest that holds", in both
+- [ ] **How it is made has to be chosen in every generative study**: CNC 2D, 3 axis or 4/5 axis (with the tool's
+      diameter), 3D print (with the lowest overhang angle, so that it needs no supports), other machines, or
+      unrestricted. The finished part is checked against it.
+- [ ] Joining picked faces and bodies without giving loads (DI-03)
+- [x] Own slicer taken out; parts open in slicing programs that are chosen once and remembered
+- [x] Out of the plan: electronics, multi-axis toolpaths, probing, machine connection, moulding and cooling
+      simulation, metal printing
 
 ## Requested 2026-12-23
 

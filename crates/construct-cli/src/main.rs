@@ -34,15 +34,6 @@ USAGE:
   construct drawing <file.construct> <out.svg|dxf|pdf> [--sheet A4|A3|A2|A1|letter|tabloid] [--portrait]
                     [--scale 1:2] [--first-angle] [--no-hidden] [--no-centres] [--bolt-circles] [--no-dims] [--parts] [--explode F] [--named NAME]... [--annotations FILE.json] [--logo FILE.png] [--row NAME=TEXT]... [--force]
   construct drawing <file.construct> <out.svg|dxf|pdf> --saved [NAME] [--force]   a drawing saved in the design (the first, or by name)
-  construct send <print.gcode> --to HOST[:PORT] [--kind octoprint|klipper|prusalink] [--start] [--force]
-      sends a sliced program to a printer on your network; its API key, if it wants one, comes from the
-      environment variable CONSTRUCT_PRINTER_KEY; --start prints it right away
-  construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
-                  [--pattern lines|grid|gyroid] [--brim MM] [--skirt LINES]
-                  [--supports [--support-trees] [--support-spacing MM] [--support-interface LAYERS] [--support-interface-spacing MM]
-                  [--support-gap LAYERS]] [--no-support-in X,Y,Z,X,Y,Z]... [--support-in X,Y,Z,X,Y,Z]...
-                  [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto]
-                  [--arrange [--copies N] [--gap MM]] [--force]   --arrange lays the bodies out on the bed
   construct mill <file.construct> <out.nc> [--tool MM] [--flute MM] [--stepover PCT] [--stepdown MM]
                   [--allowance MM] [--no-finish] [--drill MAX_DIA] [--rpm N] [--feed MM_MIN] [--force]
                   [--tool-name NAME [--material MAT --max-rpm N]] [--post generic|grbl|linuxcnc|fanuc]
@@ -104,8 +95,6 @@ USAGE:
                   (drives a parameter through a range and checks for collisions at each step)
   construct motion <file.construct> --study NAME [--every N] [--clearance MM]
                   (the same along a motion study of the design, at every N-th step; 5 without --every)
-  construct resin <file.construct> <out.sl1> [--res WxH] [--pixel MM] [--layer MM] [--exposure S] [--aa N] [--orient auto]
-                  (resin printer layer images, SL1-style zip)
   construct turn <file.construct> <out.nc> [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--nose RADIUS]
                   (lathe roughing and finishing of the part's turned profile)
   construct finish <file.construct> <out.nc> [--cutter ball|flat] [--tool D] [--stepover MM] [--along-y] [--margin MM]
@@ -1593,46 +1582,6 @@ fn main() -> ExitCode {
             }
             Ok(ExitCode::SUCCESS)
         }
-        "resin" => {
-            // construct resin FILE OUT.sl1 [--res WxH] [--pixel MM] [--layer MM] [--exposure S] [--bottom-exposure S] [--bottom-layers N] [--aa N] [--orient auto] [--force]
-            let p = args.get(1).ok_or("missing file")?;
-            let out = args.get(2).ok_or("missing output .sl1")?;
-            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
-                return Err(format!("{out} exists; pass --force to replace it"));
-            }
-            let mut r = construct_slice::resin::ResinSettings::default();
-            let num = |name: &str| -> Result<Option<f64>, String> { opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose() };
-            if let Some(v) = opt(&args, "--res") {
-                let (a, b) = v.split_once('x').ok_or("--res is WIDTHxHEIGHT in pixels")?;
-                r.resolution = [a.parse().map_err(|_| "--res width")?, b.parse().map_err(|_| "--res height")?];
-            }
-            if let Some(v) = num("--pixel")? { r.pixel = v; }
-            if let Some(v) = num("--layer")? { r.layer_height = v; }
-            if let Some(v) = num("--exposure")? { r.exposure = v; }
-            if let Some(v) = num("--bottom-exposure")? { r.bottom_exposure = v; }
-            if let Some(v) = num("--bottom-layers")? { r.bottom_layers = v as u32; }
-            if let Some(v) = num("--aa")? { r.supersample = v as u32; }
-            let doc = load(p)?;
-            let mut e = engine();
-            let scene = e.recompute(&doc);
-            if scene.errors() > 0 {
-                return Err("the document has feature errors; fix them first".into());
-            }
-            let mut mesh = construct_io::print_mesh(&scene);
-            if opt(&args, "--orient").as_deref() == Some("auto") {
-                if let Some(o) = construct_mesh::best_orientation(&mesh, 45.0) {
-                    mesh = construct_mesh::rotated(&mesh, &o);
-                }
-            }
-            let job = construct_slice::resin::slice(&mesh, &r)?;
-            let name = Path::new(p).file_stem().and_then(|s| s.to_str()).unwrap_or("construct");
-            std::fs::write(out, construct_slice::resin::write_zip(&job, name)?).map_err(|e| e.to_string())?;
-            println!("{} layers of {}x{} px, {:.2} ml of resin, about {:.0} min -> {out}", job.layers.len(), r.resolution[0], r.resolution[1], job.volume_ml, job.print_seconds / 60.0);
-            if let Some(t) = &job.inside_text {
-                eprintln!("warning: {t}");
-            }
-            Ok(ExitCode::SUCCESS)
-        }
         "turn" => {
             // construct turn FILE OUT.nc [--axis x|y|z] [--stock D] [--doc MM] [--allowance MM] [--plunge DEG] [--nose MM] [--rpm N] [--force]
             let p = args.get(1).ok_or("missing file")?;
@@ -1840,120 +1789,6 @@ fn main() -> ExitCode {
                 let job = construct_slice::sheet::Job { design: &doc.meta.name, cutter: cutter.as_ref().filter(|_| !own).map(|c| (c.0, c.1.as_str())), post: label, simulation: simulation.as_ref() };
                 std::fs::write(&h, construct_slice::sheet::setup_sheet(&tp, &st, &job)).map_err(|e| format!("{h}: {e}"))?;
                 println!("wrote {h} (setup sheet)");
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        "send" => {
-            use construct_io::printer::{self, NotSent, Printer, PrinterKind};
-            let file = args.get(1).ok_or("missing file")?;
-            let address = opt(&args, "--to").ok_or("--to HOST[:PORT] says where the printer is")?;
-            let kind = match opt(&args, "--kind").as_deref() {
-                Some("octoprint") | None => PrinterKind::OctoPrint,
-                Some("klipper" | "moonraker") => PrinterKind::Moonraker,
-                Some("prusalink") => PrinterKind::PrusaLink,
-                Some(k) => return Err(format!("--kind is octoprint, klipper or prusalink, not {k}")),
-            };
-            // not on the command line, where other programs can read it
-            let key = std::env::var("CONSTRUCT_PRINTER_KEY").unwrap_or_default();
-            let p = Printer { name: String::new(), kind, address, key };
-            let stop = std::sync::atomic::AtomicBool::new(false);
-            println!("{}", printer::hello(&p, &stop).map_err(|e| e.to_string())?);
-            let text = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-            let name = printer::file_name(&Path::new(file).file_stem().unwrap_or_default().to_string_lossy());
-            let has = |a: &str| args.iter().any(|x| x == a);
-            match printer::send(&p, &name, &text, has("--start"), has("--force"), &Default::default(), &stop) {
-                Ok(said) => {
-                    println!("{said}");
-                    Ok(ExitCode::SUCCESS)
-                }
-                Err(NotSent::Exists) => Err(format!("{name} is on the printer already; pass --force to replace it")),
-                Err(e) => Err(e.to_string()),
-            }
-        }
-        "slice" => {
-            let p = args.get(1).ok_or("missing file")?;
-            let out = args.get(2).ok_or("missing output .gcode")?;
-            if Path::new(out).exists() && !args.iter().any(|a| a == "--force") {
-                return Err(format!("{out} exists; pass --force to replace it"));
-            }
-            let mut s = construct_slice::Settings::default();
-            let num = |name: &str| -> Result<Option<f64>, String> {
-                opt(&args, name).map(|v| v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}"))).transpose()
-            };
-            if let Some(v) = num("--layer")? { s.layer_height = v; s.first_layer_height = v.max(0.2); }
-            if let Some(v) = num("--width")? { s.line_width = v; }
-            if let Some(v) = num("--perimeters")? { s.perimeters = v as usize; }
-            if let Some(v) = num("--infill")? { s.infill_density = v / 100.0; }
-            if let Some(v) = num("--brim")? { s.brim = v; }
-            if let Some(v) = opt(&args, "--skirt") { s.skirt = v.parse().map_err(|_| format!("--skirt: not a whole number: {v}"))?; }
-            s.pattern = match opt(&args, "--pattern").as_deref() {
-                None | Some("lines") => construct_slice::Pattern::Lines,
-                Some("grid") => construct_slice::Pattern::Grid,
-                Some("gyroid") => construct_slice::Pattern::Gyroid,
-                Some(v) => return Err(format!("--pattern is lines, grid or gyroid, not {v}")),
-            };
-            if let Some(v) = num("--nozzle")? { s.nozzle_temp = v; }
-            if let Some(v) = num("--bed-temp")? { s.bed_temp = v; }
-            if let Some(b) = opt(&args, "--bed") {
-                let (w, h) = b.split_once('x').ok_or("--bed is like 220x220")?;
-                s.bed = [w.parse().map_err(|_| "bad --bed")?, h.parse().map_err(|_| "bad --bed")?];
-            }
-            s.support_trees = args.iter().any(|a| a == "--support-trees");
-            s.supports = s.support_trees || args.iter().any(|a| a == "--supports");
-            let boxes = |flag: &str| -> Result<Vec<construct_slice::SupportBox>, String> {
-                let mut out = Vec::new();
-                for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == flag) {
-                    let v = args.get(i + 1).ok_or(format!("{flag} needs X,Y,Z,X,Y,Z"))?;
-                    let n: Result<Vec<f64>, _> = v.split(',').map(|x| x.trim().parse::<f64>()).collect();
-                    match n.as_deref() {
-                        Ok(&[a, b, c, d, e, f]) => out.push(construct_slice::SupportBox { min: [a, b, c], max: [d, e, f] }),
-                        _ => return Err(format!("{flag} takes two corners, the lowest first: X,Y,Z,X,Y,Z, not {v}")),
-                    }
-                }
-                Ok(out)
-            };
-            s.blockers = boxes("--no-support-in")?;
-            s.enforcers = boxes("--support-in")?;
-            let count = |flag: &str| opt(&args, flag).map(|v| v.parse::<usize>().map_err(|_| format!("{flag}: not a whole number: {v}"))).transpose();
-            if let Some(v) = num("--support-spacing")? { s.support_spacing = v; }
-            if let Some(v) = count("--support-interface")? { s.support_interface_layers = v; }
-            if let Some(v) = num("--support-interface-spacing")? { s.support_interface_spacing = v; }
-            if let Some(v) = count("--support-gap")? { s.support_z_gap = v; }
-            let doc = load(p)?;
-            let mut e = engine();
-            let scene = e.recompute(&doc);
-            if scene.errors() > 0 {
-                return Err("the document has feature errors; fix them before slicing".into());
-            }
-            let mut mesh = construct_io::print_mesh(&scene);
-            let orient = opt(&args, "--orient").as_deref() == Some("auto");
-            if args.iter().any(|a| a == "--arrange") {
-                let mut ps = construct_slice::plate::PlateSettings { orient, ..Default::default() };
-                if let Some(v) = opt(&args, "--copies") { ps.copies = v.parse().map_err(|_| format!("--copies: not a whole number: {v}"))?; }
-                if let Some(v) = num("--gap")? { ps.gap = v; }
-                let plate = construct_slice::plate::arrange(&construct_io::scene_meshes(&scene, None, true), &s, &ps)?;
-                println!("{} parts on the {} x {} mm bed", plate.parts.len(), s.bed[0], s.bed[1]);
-                mesh = plate.mesh;
-            } else if orient {
-                let o = construct_mesh::best_orientation(&mesh, 45.0).ok_or("nothing to orient")?;
-                println!(
-                    "orientation: model direction ({:.3}, {:.3}, {:.3}) down; {:.1} mm2 needs support, {:.1} mm2 on the bed, {:.2} mm tall",
-                    o.down.x, o.down.y, o.down.z, o.overhang_area, o.base_area, o.height
-                );
-                mesh = construct_mesh::rotated(&mesh, &o);
-            }
-            let sl = construct_slice::slice(&mesh, &s)?;
-            let (g, st) = construct_slice::gcode(&sl);
-            std::fs::write(out, g).map_err(|e| format!("{out}: {e}"))?;
-            println!(
-                "wrote {out}: {} layers, {:.2} m of filament ({:.2} cm3), about {:.0} min",
-                st.layers,
-                st.filament_length / 1000.0,
-                st.volume / 1000.0,
-                st.time / 60.0
-            );
-            for t in sl.left_out_text().iter().chain(&sl.inside_text) {
-                eprintln!("warning: {t}");
             }
             Ok(ExitCode::SUCCESS)
         }

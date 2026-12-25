@@ -37,6 +37,12 @@ fn roots() -> Vec<PathBuf> {
     }
 }
 
+/// The name of a usual one, by its program.
+pub fn name_of(program: &Path) -> Option<String> {
+    let file = program.file_name()?.to_string_lossy().to_lowercase();
+    KNOWN.iter().find(|k| k.1.to_lowercase() == file).map(|k| k.2.to_string())
+}
+
 /// The slicers installed here, as name and program.
 pub fn installed() -> Vec<(String, PathBuf)> {
     find_in(&roots())

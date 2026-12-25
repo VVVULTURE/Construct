@@ -394,21 +394,11 @@ allows steps that come to more triangles than the app shows without asking (see 
 
 ## Printing and cutting
 
-In MANUFACTURE, **3D Print** checks that a part is closed, can turn it to need least support and lay several on
-the bed, and either exports it for your slicer or slices it to G-code itself. Supports can leave empty
-layers towards the part, so that they break off, and end in some denser layers for a smoother side.
-The inside is filled with *Lines* (quick), a *Grid* or a *Gyroid* (waves, as strong in every direction). A *brim* is a
-rim of lines on the first layer that keeps corners on the bed; cut it off afterwards. *Skirt* lines, under the finer
-settings, only get the filament going.
+In MANUFACTURE, **3D Print** says whether the parts are closed and opens them in your slicing program, which does the
+layers, supports and printing. Choose that program once, from those found on the computer or any other; from then on it
+has a button of its own. You can keep several, and *Forget* takes one off the list. *Export* writes a 3MF or STL file
+instead. *Fineness* says how far the triangles may stand off round faces.
 
-Supports are *Lines* straight down from what hangs over, or *Trees*: thin tips that join into branches and go round
-the part to the bed, for less material and fewer marks.
-**Slice** shows the print in place of the parts: walls, skin, infill and supports each in a colour, up to the layer
-on the slider. *Save G-code* and *Send to printer* then take that very print; after a change it is sliced anew.
-**Send to printer** hands the print to OctoPrint, Klipper or PrusaLink on your network: type the address
-you would type into a browser and, if it wants one, its API key, and press *Check* to see who answers. *Start
-printing right away* is off each time; tick it only with a clear bed and someone near the printer. The key is kept
-in Construct's settings on your computer as it is.
 **Milling** works in setups, which are kept with the design. A setup is the part clamped one way:
 
 1. **+ Setup**, then say what the part is, the stock (a box, a round bar, a body, or what another setup

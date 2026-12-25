@@ -245,7 +245,7 @@ impl App {
     /// there are; the scene is made anew, for what is pointed at and picked, once it stands
     /// still or something is clicked.
     pub(super) fn stage_view(&mut self, ui: &mut egui::Ui) {
-        self.stage.quick = self.on_stage() && !self.home && self.section.is_none() && !self.overhang_view && self.ui_cfg.analysis < 4 && !self.ana.comb && !self.ana.iso;
+        self.stage.quick = self.on_stage() && !self.home && self.ui_cfg.analysis < 4 && !self.ana.comb && !self.ana.iso;
         let pose = match (&self.scene, self.board()) {
             (Some(s), Some(b)) if self.stage.quick => pose_at(s, b, self.stage.t),
             _ => {

@@ -302,9 +302,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: Delete Face on the narrow end of a cone gave a broken body; the cone runs on to its tip now.
 * Fixed: a mirrored shell of a pointed cone was drawn as something else.
 * Milling: a **machine of your own**, with its lines at the start, at a change of cutter, round the spindle and at the end, its comments, line numbers and file ending. The machine chosen is remembered.
-* 3D Print: **Slice** shows the print in the view before it is saved or sent: every line in the colour of what it is, up to the layer you choose.
 * **Compare Scan**, under INSPECT, and `construct compare`: a scanned or printed part is laid onto its model by itself, painted where it has too much or too little, and measured.
-* 3D Print: infill as lines, **grid or gyroid**, a **brim** that holds the corners on the bed, and a skirt.
+* **3D Print opens parts in your slicing programs**: choose each once, and it has a button from then on. Construct's own slicer is gone, with its supports, resin files, print profiles and sending to printers, and `construct slice`, `resin` and `send`.
 * Fixed: `--optimize` without `--member` left a temperature of the study out without a word; it refuses it now.
 * Milling, turning, finishing and laser programs are refused when the spindle would stand still or a feed is missing.
 * Holes narrower than the cutter are left alone and named; drills keep their whole width off clamps.

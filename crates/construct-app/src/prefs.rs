@@ -1,7 +1,5 @@
 //! The preferences window. Every change is applied and saved at once.
 use crate::app::App;
-#[cfg(test)]
-use crate::app::rfd;
 use construct_params::LengthUnit;
 use eframe::egui::{self, RichText};
 
@@ -20,7 +18,6 @@ impl App {
         let before = self.ui_cfg.clone();
         let mut open = true;
         let mut marks = Vec::new();
-        let mut choose = false;
         let c = &mut self.ui_cfg;
         let shown = egui::Window::new("Preferences").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             egui::Grid::new("prefs").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
@@ -68,15 +65,6 @@ impl App {
                 ui.label("Recovery copy of unsaved work");
                 ui.add(egui::DragValue::new(&mut c.recovery_minutes).range(1..=60).prefix("every ").suffix(" min"));
                 ui.end_row();
-                ui.label("Slicer");
-                ui.horizontal(|ui| {
-                    ui.label(c.slicer.as_ref().map_or("the first one found".into(), |p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned()));
-                    choose = ui.button("Choose…").clicked();
-                    if c.slicer.is_some() && ui.button("Reset").clicked() {
-                        c.slicer = None;
-                    }
-                });
-                ui.end_row();
             });
             ui.separator();
             ui.horizontal(|ui| {
@@ -88,9 +76,6 @@ impl App {
                 ui.label(RichText::new("Changes are kept at once.").weak());
             });
         });
-        if choose && let Some(p) = rfd::FileDialog::new().set_title("The slicer's program").pick_file() {
-            self.ui_cfg.slicer = Some(p);
-        }
         if let Some(r) = shown {
             marks.push(("pref-close".into(), egui::Rect::from_center_size(r.response.rect.right_top() + egui::vec2(-20.0, 20.0), egui::Vec2::ZERO)));
         }

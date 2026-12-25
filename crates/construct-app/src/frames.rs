@@ -589,7 +589,7 @@ fn what_is_marked_has_that_colour_and_nothing_else_changes() {
     let mut cards = 0;
     for rs in [card(), card_with(wgpu::Limits::downlevel_webgl2_defaults(), wgpu::Backends::GL)].into_iter().flatten() {
         cards += 1;
-        // the plate face down: where it hangs over it stays red, in patches
+        // the plate face down
         let mut under = wavy(400);
         for t in under[84..].chunks_exact_mut(50) {
             let (a, b) = t[24..48].split_at_mut(12);
@@ -607,8 +607,6 @@ fn what_is_marked_has_that_colour_and_nothing_else_changes() {
         r.a.ui_cfg.visual_style = gpu::Style::Shaded.index();
         r.a.cam.target = DVec3::new(20.0, 40.0, 0.0);
         r.a.cam.distance = 200.0;
-        r.a.overhang_view = true;
-        r.a.overhang_deg = 45.0;
         let bodies: Vec<BodyId> = r.a.scene.as_ref().unwrap().bodies.iter().map(|b| b.id).collect();
         r.a.hover = None;
         r.a.rebuild_draw();
@@ -619,7 +617,7 @@ fn what_is_marked_has_that_colour_and_nothing_else_changes() {
             r.a.rebuild_draw();
             assert_eq!(r.a.draw.rev, rev, "the geometry is left alone");
             let runs: usize = r.a.top.marked.iter().map(|m| m.runs.len()).sum();
-            assert!(if i == 0 { runs < 10 } else { runs > 1000 }, "{runs}");
+            assert!(runs < 10, "{runs}");
             let marked = screen.see(&r.a);
             r.a.sel.clear();
             r.a.doc.body_appearance.insert(*b, SEL);

@@ -36,16 +36,12 @@ mod blendui;
 mod chain;
 #[path = "roundui.rs"]
 mod roundui;
-#[path = "printing.rs"]
-mod printing;
 #[path = "postui.rs"]
 mod postui;
 #[path = "scanui.rs"]
 mod scanui;
 #[path = "printui.rs"]
 mod printui;
-#[path = "layerview.rs"]
-mod layerview;
 #[path = "gradedui.rs"]
 mod gradedui;
 #[path = "customui.rs"]
@@ -322,10 +318,6 @@ pub struct App {
     script: script::ScriptUi,
     /// Shading triangles of each shown sketch's profiles, keyed by the solved sketch.
     profile_tris: std::collections::BTreeMap<FeatureId, (usize, Arc<Vec<[[f64; 2]; 3]>>)>,
-    overhang_view: bool,
-    overhang_deg: f32,
-    print_settings: construct_slice::Settings,
-    profile_name: String,
     rule_ui: sheetrule::RuleUi,
     parts: partslist::PartsUi,
     finder: finder::Finder,
@@ -357,13 +349,6 @@ pub struct App {
     buckle_factors: Vec<f64>,
     stress_result: Option<std::sync::Arc<construct_fea::Answer>>,
     stress_view: bool,
-    auto_orient: bool,
-    /// Lay the bodies out on the bed instead of printing them where they stand.
-    arrange: bool,
-    plate_settings: construct_slice::plate::PlateSettings,
-    /// The layout being worked out, and the one last shown.
-    plating: Option<std::sync::mpsc::Receiver<Result<construct_slice::plate::Plate, String>>>,
-    plate: Option<construct_slice::plate::Plate>,
     thermal_draft: Option<ThermalStudyDef>,
     thermal_rx: Option<std::sync::mpsc::Receiver<Result<construct_fea::ThermalResults, String>>>,
     thermal_result: Option<std::sync::Arc<construct_fea::ThermalResults>>,
@@ -371,10 +356,6 @@ pub struct App {
     clearance: f64,
     interference: Option<Vec<String>>,
     interference_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
-    slicing: Option<std::sync::mpsc::Receiver<Result<layerview::Layers, String>>>,
-    /// The print made last.
-    layers: Option<layerview::Layers>,
-    section: Option<f32>,
     log: Vec<(String, bool)>,
     show_params: bool,
     configs: configs::ConfigUi,
@@ -415,15 +396,11 @@ pub struct App {
     confirm: Option<Confirm>,
     /// The version history window, when open.
     pub(crate) versions: Option<crate::versions::Versions>,
-    printing: Option<printing::Printing>,
     /// The machines of one's own that milling programs are written for.
     posts: postui::Posts,
     scan: scanui::ScanUi,
     /// The meshes to print, looked over.
     checks: printui::Checks,
-    /// What is being sliced is for a printer, not for a file.
-    /// What was asked for when slicing began.
-    slice_for: printui::For,
     last_autosave: Instant,
     recovery: crate::recovery::Copies,
     /// The revision of the design in the recovery copy.
@@ -578,7 +555,6 @@ impl App {
             worker: Worker::spawn(cc.egui_ctx.clone()),
             wgpu: cc.wgpu_render_state.clone(),
             watch: cc.wgpu_render_state.as_ref().map(|rs| card::Watch::over(rs, &cc.egui_ctx)).unwrap_or_default(),
-            print_settings: ui_cfg.print_settings(),
             ui_cfg,
             posts,
             camlib: CamLib { post: base, ..CamLib::load() },
@@ -672,10 +648,6 @@ impl App {
             scripts: vec![],
             script: Default::default(),
             profile_tris: Default::default(),
-            overhang_view: false,
-            overhang_deg: 45.0,
-            print_settings: crate::workspace::UiSettings::default().print_settings(),
-            profile_name: String::new(),
             rule_ui: Default::default(),
             parts: Default::default(),
             finder: Default::default(),
@@ -700,11 +672,6 @@ impl App {
             buckle_factors: Vec::new(),
             stress_result: None,
             stress_view: true,
-            auto_orient: false,
-            arrange: false,
-            plate_settings: Default::default(),
-            plating: None,
-            plate: None,
             thermal_draft: None,
             thermal_rx: None,
             thermal_result: None,
@@ -712,9 +679,6 @@ impl App {
             clearance: 0.0,
             interference: None,
             interference_rx: None,
-            slicing: None,
-            layers: None,
-            section: None,
             log: vec![(
                 "Welcome to Construct. Start with Sketch or a primitive.".into(),
                 false,
@@ -744,11 +708,9 @@ impl App {
             search_rows: vec![],
             confirm: None,
             versions: None,
-            printing: None,
             posts: Default::default(),
             scan: Default::default(),
             checks: Default::default(),
-            slice_for: Default::default(),
             last_autosave: Instant::now(),
             recovery: crate::recovery::Copies::new(None, PathBuf::new()),
             copied: None,
@@ -1080,9 +1042,9 @@ impl App {
             show_params: old.show_params, home: old.home, home_ui: old.home_ui, left: old.left, deleting: old.deleting, confirm: old.confirm,
             allow_close: old.allow_close, last_autosave: old.last_autosave, titled: old.titled, busy_at: old.busy_at, last_tool: old.last_tool,
             addins: old.addins, scripts: old.scripts, script: old.script.without_run(), camlib: old.camlib, posts: old.posts, slicers: old.slicers, viewport_rect: old.viewport_rect, viewport_size: old.viewport_size,
-            cube_hold: old.cube_hold, show_grid: old.show_grid, show_sketches: old.show_sketches, overhang_view: old.overhang_view,
-            overhang_deg: old.overhang_deg, print_settings: old.print_settings, profile_name: old.profile_name, mill_settings: old.mill_settings,
-            cut_kerf: old.cut_kerf, auto_orient: old.auto_orient, arrange: old.arrange, plate_settings: old.plate_settings, clearance: old.clearance,
+            cube_hold: old.cube_hold, show_grid: old.show_grid, show_sketches: old.show_sketches,
+            mill_settings: old.mill_settings,
+            cut_kerf: old.cut_kerf, clearance: old.clearance,
             export_chord: old.export_chord, stress_view: old.stress_view, thermal_view: old.thermal_view, script_events: old.script_events,
             script_last: old.script_last, script_held: old.script_held, script_resume: old.script_resume, script_solving: old.script_solving,
             ..App::blank()
@@ -1342,54 +1304,6 @@ impl App {
                 self.want += 1;
             }
         }
-    }
-
-    /// The button that sends the print to a slicer, and the choice of which.
-    fn slicer_ui(&mut self, ui: &mut egui::Ui) {
-        // looked for once: it reads folders
-        if self.slicers.is_none() {
-            let mut found = crate::slicer::installed();
-            if let Some(p) = std::env::var_os("CONSTRUCT_SLICER").map(PathBuf::from) {
-                found.insert(0, (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p));
-            }
-            self.slicers = Some(found);
-        }
-        let found = self.slicers.clone().unwrap_or_default();
-        let chosen = self.ui_cfg.slicer.clone().filter(|p| p.is_file()).map(|p| (found.iter().find(|f| f.1 == p).map(|f| f.0.clone()).unwrap_or_else(|| p.file_stem().unwrap_or_default().to_string_lossy().into_owned()), p));
-        let now = chosen.or_else(|| found.first().cloned());
-        let any = self.scene.as_ref().is_some_and(|s| s.bodies.iter().any(|b| b.visible));
-        ui.horizontal(|ui| {
-            if let Some((name, program)) = &now {
-                let r = ui.add_enabled(any, egui::Button::new(format!("Send to {name}"))).on_hover_text(format!("Exports the visible bodies as 3MF and opens them in {}", program.display()));
-                self.handle_rects.insert("slicer-send".into(), r.rect);
-                if r.clicked() {
-                    self.send_to_slicer(program.clone());
-                }
-            } else {
-                ui.label("No slicer found.");
-            }
-            ui.menu_button(if now.is_some() { "Change" } else { "Choose…" }, |ui| {
-                let mut pick = None;
-                for (name, program) in &found {
-                    if ui.button(name).on_hover_text(program.display().to_string()).clicked() {
-                        pick = Some(program.clone());
-                    }
-                }
-                if ui.button("Other program…").clicked() {
-                    let mut f = rfd::FileDialog::new().set_title("The slicer's program");
-                    if cfg!(windows) {
-                        f = f.add_filter("Program", &["exe"]);
-                    }
-                    pick = f.pick_file();
-                    ui.close();
-                }
-                if pick.is_some() {
-                    self.ui_cfg.slicer = pick;
-                    self.save_ui();
-                    ui.close();
-                }
-            });
-        });
     }
 
     // ---- tools ------------------------------------------------------------------------------
@@ -3734,8 +3648,6 @@ impl App {
             if resp.secondary_clicked() && self.dialog.is_none() {
                 self.radial = resp.interact_pointer_pos();
             }
-            // (the print is not something to pick from)
-            let seen = seen.filter(|_| self.layers_shown().is_none());
             self.hover = seen.filter(|p| rect.contains(*p)).and_then(|p| {
                 let lp = local(p);
                 let s = self.scene.as_ref()?;
@@ -5070,7 +4982,7 @@ impl App {
         let laid = on.laid(face, [0, 1, 2].map(|i| glam::Vec3::from(b.mesh.positions[t[i] as usize])));
         let covered = on.cover.is_some() && !name.is_some_and(|n| self.doc.face_looks.get(&b.id).is_some_and(|l| l.contains_key(n)));
         let surface = *surfaces.get(&(laid, covered))?;
-        if self.overhang_view || name.is_some_and(|n| self.sim_face(b.id, n).is_some()) {
+        if name.is_some_and(|n| self.sim_face(b.id, n).is_some()) {
             return None;
         }
         let over = |c: [f32; 3], much: u8| {
@@ -5092,8 +5004,7 @@ impl App {
     fn rebuild_drawn(&mut self) {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.drawn_of().hash(&mut h);
-        format!("{}{}{}{:?}", self.ui_cfg.visual_style, self.overhang_view, self.overhang_deg, self.section).hash(&mut h);
-        (self.cam_rev, self.layers_shown().is_some()).hash(&mut h);
+        (self.ui_cfg.visual_style, self.cam_rev).hash(&mut h);
         self.scan_key().hash(&mut h);
         self.mills_key().hash(&mut h);
         // (bodies that only stand elsewhere are drawn as they are, where they stand)
@@ -5124,14 +5035,13 @@ impl App {
                 self.pictured.update(&self.doc, s, self.scene_rev, most);
             }
             (dd.rows, dd.pixels) = (self.pictured.rows.clone(), self.pictured.pixels.clone());
-            let hangs = self.overhangs();
             tris.reserve_exact(s.bodies.iter().filter(|b| b.visible && self.pictured.body(b.id).is_none()).map(|b| b.mesh.indices.len()).sum());
             for (bi, b) in s.bodies.iter().enumerate() {
                 let from = [tris.len(), with_pictures.len(), dd.edges.len()];
                 dd.parts.push(from.map(|n| n as u32..n as u32));
                 let out = self.sim_moves(b.id).map_or(0.0, |(m, f)| (m.most * f.abs()) as f32);
                 dd.boxes.push(b.visible.then(|| crate::gpu::box_of(&b.mesh.positions)).flatten().map(|(lo, hi)| (lo - out, hi + out)));
-                if !b.visible || self.layers_shown().is_some() || self.scan_hides(b.id) {
+                if !b.visible || self.scan_hides(b.id) {
                     continue;
                 }
                 let base = self.body_colour(b.id, bi);
@@ -5162,8 +5072,8 @@ impl App {
                 }
                 let own = if painted.is_some() { &[][..] } else { &m.indices[..] };
                 let pictured = self.pictured.body(b.id);
-                let colour_of = |fi: usize, t: &[u32]| {
-                    let col = if hangs.as_ref().is_some_and(|f| f(m, t)) { [0.92, 0.25, 0.22] } else { face_col.get(fi).copied().unwrap_or(base) };
+                let colour_of = |fi: usize| {
+                    let col = face_col.get(fi).copied().unwrap_or(base);
                     if back { [0, 1, 2].map(|c| col[c] * 0.3 + [0.27, 0.29, 0.33][c] * 0.7) } else { col }
                 };
                 // without pictures it is the same for all, on several cores
@@ -5175,7 +5085,7 @@ impl App {
                             let ti = at / 3 + i;
                             let t = &own[3 * ti..3 * ti + 3];
                             let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
-                            let col = colour_of(fi, t);
+                            let col = colour_of(fi);
                             let fin = face_fin.get(fi).copied().unwrap_or(fin);
                             for (j, v) in to.iter_mut().enumerate() {
                                 *v = Vtx { pos: m.positions[t[j] as usize], nrm: normals[ti * 3 + j], col, fin };
@@ -5188,7 +5098,7 @@ impl App {
                 };
                 for (ti, t) in own.chunks_exact(3).enumerate() {
                     let fi = m.tri_face.get(ti).copied().unwrap_or(0) as usize;
-                    let col = colour_of(fi, t);
+                    let col = colour_of(fi);
                     if let Some((on, tint)) = pictured.and_then(|p| self.picture_on(b, p, ti, t, back)) {
                         if spot.has.is_empty() {
                             spot.has = vec![false; own.len() / 3];
@@ -5212,7 +5122,7 @@ impl App {
                 }
                 // which are clear; not where colours tell something else
                 let glass = |f: &[f32; 3]| f[2] - 2.0 * (f[2] * 0.5 + 0.01).floor() > 0.001;
-                if !spot.painted && hangs.is_none() && (through || !matches!(self.ui_cfg.space, Space::Simulation | Space::Generative)) && (glass(&fin) || face_fin.iter().any(glass)) {
+                if !spot.painted && (through || !matches!(self.ui_cfg.space, Space::Simulation | Space::Generative)) && (glass(&fin) || face_fin.iter().any(glass)) {
                     let mut at = [spot.plain, spot.pictured];
                     for ti in 0..m.indices.len() / 3 {
                         let kind = usize::from(spot.has.get(ti).copied().unwrap_or(false));
@@ -5262,32 +5172,6 @@ impl App {
             }
             self.draw_around(&mut tris, &mut dd);
             self.scan_draw(&mut tris);
-            if let Some(l) = self.layers_shown() {
-                l.draw(&mut tris, &mut dd);
-            }
-            // section curves (Make workspace)
-            if let Some(z) = self.section {
-                for b in s.bodies.iter().filter(|b| b.visible) {
-                    let tm = construct_mesh::TriMesh {
-                        positions: b.mesh.positions.clone(),
-                        indices: b.mesh.indices.clone(),
-                    };
-                    for pl in construct_mesh::section_z(&tm, z as f64) {
-                        for w in pl.windows(2) {
-                            dd.xray_lines.push(Vtx {
-                                pos: [w[0][0] as f32, w[0][1] as f32, z],
-                                nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
-                                col: [1.0, 0.85, 0.2],
-                            });
-                            dd.xray_lines.push(Vtx {
-                                pos: [w[1][0] as f32, w[1][1] as f32, z],
-                                nrm: [0.0; 3], fin: crate::gpu::NO_FINISH,
-                                col: [1.0, 0.85, 0.2],
-                            });
-                        }
-                    }
-                }
-            }
             self.mills_draw(&mut dd);
             self.generative_draw(&mut dd, &mut tris);
             // CAM toolpath preview
@@ -5361,19 +5245,6 @@ impl App {
         self.rebuild_top();
     }
 
-    /// Whether a triangle hangs over too far to be printed, while that is shown.
-    fn overhangs(&self) -> Option<impl Fn(&construct_geom::BodyMesh, &[u32]) -> bool + use<>> {
-        let s = self.scene.as_ref().filter(|_| self.overhang_view)?;
-        let bed = s.bodies.iter().filter(|b| b.visible).flat_map(|b| b.mesh.positions.iter().map(|p| p[2])).fold(f32::INFINITY, f32::min);
-        let limit = (self.overhang_deg as f64).to_radians().sin();
-        Some(move |m: &construct_geom::BodyMesh, t: &[u32]| {
-            let p = |k: u32| glam::Vec3::from(m.positions[k as usize]);
-            let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
-            let on_bed = t.iter().all(|k| (m.positions[*k as usize][2] - bed).abs() < 1e-3);
-            (n.z as f64) < -limit && !on_bed
-        })
-    }
-
     /// What the drawn geometry is made of: the same number while that is the same, whatever else
     /// of the design has changed.
     fn drawn_of(&mut self) -> u64 {
@@ -5421,7 +5292,6 @@ impl App {
         self.top_key = key;
         let mut dd = Top { rev: key, colours: [SEL, HOVER], ..Default::default() };
         if let Some(s) = &self.scene {
-            let hangs = self.overhangs();
             for (bi, b) in s.bodies.iter().enumerate() {
                 let Some(spot) = self.spots.get(&b.id).filter(|_| b.visible) else { continue };
                 let m = &b.mesh;
@@ -5434,14 +5304,11 @@ impl App {
                     // by colour, and plain or with pictures
                     let mut runs: [[Vec<std::ops::Range<u32>>; 2]; 2] = Default::default();
                     let mut at = [spot.plain, spot.pictured];
-                    for (ti, t) in m.indices.chunks_exact(3).enumerate() {
+                    for ti in 0..m.indices.len() / 3 {
                         let kind = usize::from(spot.has.get(ti).copied().unwrap_or(false));
                         let from = at[kind];
                         at[kind] += 3;
                         let Some(Some(c)) = marks.get(m.tri_face.get(ti).copied().unwrap_or(0) as usize) else { continue };
-                        if hangs.as_ref().is_some_and(|f| f(m, t)) {
-                            continue;
-                        }
                         match runs[*c][kind].last_mut() {
                             Some(r) if r.end == from => r.end += 3,
                             _ => runs[*c][kind].push(from..from + 3),
@@ -8464,96 +8331,6 @@ impl App {
         self.print_ui(ui);
     }
 
-    /// Laying the bodies out on the bed, with a plan of it.
-    fn plate_ui(&mut self, ui: &mut egui::Ui, s: &Scene) {
-        let mut marks = Vec::new();
-        let r = ui.checkbox(&mut self.arrange, "arrange the bodies on the bed").on_hover_text("Lays each visible body flat on the bed, apart from the others, instead of printing them where they stand in the design");
-        marks.push(("plate-arrange".into(), r.rect));
-        if !self.arrange {
-            self.mark_handles(marks);
-            return;
-        }
-        let before = (self.plate_settings.clone(), r.changed());
-        ui.horizontal(|ui| {
-            ui.label("copies");
-            let r = ui.add(egui::DragValue::new(&mut self.plate_settings.copies).range(1..=100));
-            marks.push(("plate-copies".into(), r.rect));
-            ui.label("gap");
-            ui.add(egui::DragValue::new(&mut self.plate_settings.gap).range(0.0..=50.0).speed(0.1).suffix(" mm"));
-            let r = ui.add_enabled(self.plating.is_none(), egui::Button::new("Show"));
-            marks.push(("plate-show".into(), r.rect));
-            if r.clicked() {
-                let (bodies, set, mut ps) = (construct_io::scene_meshes(s, None, true), self.print_settings.clone(), self.plate_settings.clone());
-                ps.orient = self.auto_orient;
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || drop(tx.send(construct_slice::plate::arrange(&bodies, &set, &ps))));
-                self.plating = Some(rx);
-            }
-        });
-        if before != (self.plate_settings.clone(), false) {
-            self.plate = None;
-        }
-        self.mark_handles(marks);
-        if let Some(rx) = &self.plating {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-            if let Ok(r) = rx.try_recv() {
-                self.plating = None;
-                match r {
-                    Ok(p) => self.plate = Some(p),
-                    Err(e) => self.error(e),
-                }
-            }
-        }
-        let Some(p) = &self.plate else { return };
-        let w = ui.available_width().min(260.0);
-        let k = w / p.bed[0] as f32;
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, p.bed[1] as f32 * k), egui::Sense::hover());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 2.0, Color32::from_rgb(46, 49, 56));
-        let at = |i: u32| {
-            let q = p.mesh.positions[i as usize];
-            egui::pos2(rect.left() + q[0] * k, rect.bottom() - q[1] * k)
-        };
-        for (n, (_, tris)) in p.parts.iter().enumerate() {
-            let ink = [Color32::from_rgb(96, 160, 224), Color32::from_rgb(120, 190, 130), Color32::from_rgb(224, 160, 90), Color32::from_rgb(180, 140, 215)][n % 4];
-            let mut m = egui::Mesh::default();
-            for t in p.mesh.indices[tris.start * 3..tris.end * 3].chunks_exact(3) {
-                for i in t {
-                    m.indices.push(m.vertices.len() as u32);
-                    m.colored_vertex(at(*i), ink);
-                }
-            }
-            painter.add(m);
-        }
-        ui.label(RichText::new(format!("{} on the bed, seen from above", if p.parts.len() == 1 { "1 part".into() } else { format!("{} parts", p.parts.len()) })).weak().small());
-    }
-
-    fn slice_start(&mut self, s: &Scene) {
-        {
-            let mesh = construct_io::print_mesh(&s);
-            let settings = self.print_settings.clone();
-            let orient = self.auto_orient;
-            let lay = self.arrange.then(|| (construct_io::scene_meshes(s, None, true), construct_slice::plate::PlateSettings { orient, ..self.plate_settings.clone() }));
-            let of = self.print_key();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                // where it is in the design: the middle of the bed goes there
-                let (lo, hi) = mesh.positions.iter().fold((glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY), |(a, b), p| (a.min((*p).into()), b.max((*p).into())));
-                let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
-                let off = DVec3::new((lo.x + hi.x - settings.bed[0]) / 2.0, (lo.y + hi.y - settings.bed[1]) / 2.0, lo.z);
-                let mesh = match lay {
-                    Some((bodies, ps)) => construct_slice::plate::arrange(&bodies, &settings, &ps).map(|p| p.mesh),
-                    None => Ok(match orient.then(|| construct_mesh::best_orientation(&mesh, 45.0)).flatten() {
-                        Some(o) => construct_mesh::rotated(&mesh, &o),
-                        None => mesh,
-                    }),
-                };
-                let _ = tx.send(mesh.and_then(|m| construct_slice::slice(&m, &settings)).map(|sl| layerview::Layers::new(sl, off, of)));
-            });
-            self.slicing = Some(rx);
-        }
-    }
-
     /// Cutter library, starting speeds and feeds, and the post-processor.
     fn cam_library_ui(&mut self, ui: &mut egui::Ui) {
         use construct_slice::tools::{WORK_MATERIALS, speeds_feeds};
@@ -8805,15 +8582,6 @@ impl App {
             }
         });
         ui.label(RichText::new("Check toolpaths in a simulator before cutting: no machine has run them yet.").weak().small());
-    }
-
-    fn save_gcode(&mut self) {
-        let Some(p) = rfd::FileDialog::new().add_filter("G-code", &["gcode"]).set_file_name(format!("{}.gcode", self.doc.meta.name)).save_file() else { return };
-        let Some(l) = &self.layers else { return };
-        match std::fs::write(&p, &l.gcode) {
-            Ok(()) => self.info(format!("{}: {}", l.about(), p.display())),
-            Err(e) => self.error(format!("{}: {e}", p.display())),
-        }
     }
 
     fn params_window(&mut self, ctx: &egui::Context) {
@@ -9633,7 +9401,6 @@ impl App {
             self.sim.pick = None;
             self.mills_leave();
             self.looks.brush = None;
-            self.overhang_view = sp == Space::Manufacture && self.overhang_view;
             self.save_ui();
         }
     }
@@ -11800,7 +11567,6 @@ impl eframe::App for App {
         if self.versions.is_some() {
             self.versions_window(&ctx);
         }
-        self.printing_window(&ctx);
         self.post_window(&ctx);
         self.scan_window(&ctx);
         self.prefs_window(&ctx);
@@ -12094,9 +11860,7 @@ impl App {
                     println!("play: {:?}", self.play.as_ref().map(|p| (p.joint, p.from, p.to, p.round)));
                     self.motion_report();
                     self.stage_report();
-                    println!("plate: {:?}", self.plate.as_ref().map(|p| p.parts.iter().map(|x| &x.0).collect::<Vec<_>>()));
                     println!("rule: {:?} mine {:?}", self.doc.sheet_rule, self.ui_cfg.sheet_rules);
-                    println!("print: {:?} nozzle {} profiles {:?}", self.ui_cfg.print_profile, self.print_settings.nozzle_temp, self.ui_cfg.print_profiles.iter().map(|p| (&p.name, p.settings.nozzle_temp)).collect::<Vec<_>>());
                     println!("dialog: {}", self.dialog.as_ref().map(|d| serde_json::to_string(&d.kind).unwrap_or_default()).unwrap_or_else(|| "none".into()));
                     if matches!(self.ui_cfg.space, Space::Simulation | Space::Generative) {
                         self.sim_report();
@@ -12205,7 +11969,6 @@ impl App {
             let shot = self.shot.as_mut().unwrap();
             if shot.make {
                 self.ui_cfg.space = Space::Manufacture;
-                self.overhang_view = true;
             }
             if shot.select_body
                 && let Some(b) = self

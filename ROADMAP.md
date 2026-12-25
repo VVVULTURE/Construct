@@ -82,14 +82,9 @@ Research needed first:
 * a path tracer, which could be wgpu compute (RN-02)
 * exploded views and storyboards (AN-01)
 
-## Phase 6 — Additive manufacturing (beyond the current checks)
+## Phase 6 — Additive manufacturing
 
-* print setup with machine profiles
-* orientation search
-* supports
-* an FFF slicer producing G-code (AM-03–AM-06)
-
-Before writing our own slicer, consider integrating with an existing open-source slicer.
+* parts opened in the user's own slicing programs (AM-02), done
 
 ## Phase 7 — CAM
 
@@ -102,12 +97,11 @@ Before writing our own slicer, consider integrating with an existing open-source
 
 Each needs its own research note; toolpath robustness is the risk.
 
-## Phase 8 — Simulation and electronics
+## Phase 8 — Simulation
 
 * linear static FEA with tetrahedral meshing (SI-01–SI-03)
 
-This needs a mesher and solver choice. Electronics (EC-*) is probably best served by
-interoperating with KiCad rather than reimplementing it.
+This needs a mesher and solver choice.
 
 ## Phase 9 — Ecosystem
 
@@ -119,4 +113,6 @@ interoperating with KiCad rather than reimplementing it.
 
 * Cloud hubs (DM-01) and cloud rendering (RN-03): Construct is local-first.
 * Native import of proprietary formats such as f3d or sldprt (IO-05): no open specification.
-* Generative design (GD-*) waits on simulation.
+* A slicer of our own, printer connections and resin files (AM-03 to AM-07, AM-10): taken out on 2026-12-24.
+* Electronics (EC-*), multi-axis toolpaths (CM-06), probing and machine connection (CM-12, CM-14), moulding and
+  electronics cooling simulation (SI-11, SI-12), metal printing and its simulation (AM-08, AM-09).
