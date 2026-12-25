@@ -302,6 +302,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Fixed: Delete Face on the narrow end of a cone gave a broken body; the cone runs on to its tip now.
 * Fixed: a mirrored shell of a pointed cone was drawn as something else.
 * Milling: a **machine of your own**, with its lines at the start, at a change of cutter, round the spindle and at the end, its comments, line numbers and file ending. The machine chosen is remembered.
+* Sweep, Pipe and Loft can run along the **edges of a body**: no sketch is needed for a path, guide, rail or centreline that is there already.
 * **Mesh to Form**, in the Mesh workspace, and `construct organic`: a rounded mesh, such as a scan or a sculpture, becomes a smooth solid whose cage can be edited.
 * Generative design and Lightest take a **temperature** as a load, if wanted, and say what it makes by itself.
 * Generative design and Lightest can look for the **strongest part for a weight**, not only for the lightest that holds.
@@ -313,6 +314,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `mill`, `cut`, `nest`, `turn` and `finish` refuse options they do not know.
 * Nested parts inside a hole are cut before that hole.
 * **Milling, turning and cutting, important:** make programs from earlier versions again.
+* Fixed: Offset Body and Shell on a mirrored body with round parts gave a wrong size without a word, or were refused.
+* Fixed: Delete Face on the end of a round boss or the bottom of a round hole left the wall open; it is refused now, and works with the wall picked as well.
+* Fixed: a Draft whose sides meet inside the body gave an unsound one; it is refused now.
 * Fixed: a disc whose two rims were rounded in two steps could not be seen.
 * Fixed: a mirrored part with a rounded boss, and some other rounded parts, came out with a wrong volume (up to 1.4 %). They are worked out anew and are right now.
 * Offset Body refuses distances at which faces run into each other, where it gave a wrong body before.

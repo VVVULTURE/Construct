@@ -1081,7 +1081,7 @@ fn loft_sweep_coil_thread_features() {
     let (l1, ..) = p.add_line_xy([100.0, 0.0], [100.0, 10.0]);
     let arc = p.add_arc([110.0, 10.0], 10.0, std::f64::consts::FRAC_PI_2, PI);
     let skp = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XZ), p);
-    let sw = add(&mut doc, &mut h, FeatureKind::Sweep { sketch: skc, profiles: vec![], path: PathRef { sketch: skp, curves: vec![arc, l1] }, way: Default::default(), op: BodyOp::NewBody, targets: vec![] });
+    let sw = add(&mut doc, &mut h, FeatureKind::Sweep { sketch: skc, profiles: vec![], path: PathRef { sketch: skp, curves: vec![arc, l1], edges: vec![] }, way: Default::default(), op: BodyOp::NewBody, targets: vec![] });
     // coil: radius-1 disc 10 from Z on the XZ plane (x = X, y = Z), 3 turns of pitch 4
     let mut d = Sketch2d::default();
     d.add_circle([-200.0 + 210.0, 0.0], 1.0);
@@ -1113,7 +1113,7 @@ fn pipe_rib_material_and_inertia() {
     let mut p = Sketch2d::default();
     p.add_line_xy([0.0, 0.0], [20.0, 0.0]);
     let skp = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), p);
-    let pipe = add(&mut doc, &mut h, FeatureKind::Pipe { path: PathRef { sketch: skp, curves: vec![] }, diameter: "4".into(), wall: "1".into(), op: BodyOp::NewBody, targets: vec![] });
+    let pipe = add(&mut doc, &mut h, FeatureKind::Pipe { path: PathRef { sketch: skp, curves: vec![], edges: vec![] }, diameter: "4".into(), wall: "1".into(), op: BodyOp::NewBody, targets: vec![] });
     // rib: an L of two plates in the XZ plane, braced by a diagonal sketched on the XZ plane
     // (sketch x = X, sketch y = Z), 2 thick, centred on y = 0..10 → plates span y 0..10
     let base = add(&mut doc, &mut h, bx("40", "10", "5", ["100", "0", "0"]));
@@ -1320,7 +1320,7 @@ fn construction_planes_along_a_path() {
     let mut ring = Sketch2d::default();
     ring.add_circle([0.0, 0.0], 50.0);
     let ring = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), ring);
-    let kind = PatternKind::Path { path: PathRef { sketch: ring, curves: vec![] }, count: "4".into(), distance: String::new(), orient: true, run: Default::default() };
+    let kind = PatternKind::Path { path: PathRef { sketch: ring, curves: vec![], edges: vec![] }, count: "4".into(), distance: String::new(), orient: true, run: Default::default() };
     let set = add(&mut doc, &mut h, FeatureKind::ConstructionPattern { of: p, kind, skip: vec![] });
     let sc = engine().recompute(&doc);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
@@ -3218,7 +3218,7 @@ fn pattern_along_a_path() {
     let rs = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), ring);
     let p = add(&mut doc, &mut h, FeatureKind::Pattern {
         bodies: vec![BodyId(a, 0)],
-        kind: PatternKind::Path { path: PathRef { sketch: rs, curves: vec![] }, count: "4".into(), distance: String::new(), orient: true, run: Default::default() },
+        kind: PatternKind::Path { path: PathRef { sketch: rs, curves: vec![], edges: vec![] }, count: "4".into(), distance: String::new(), orient: true, run: Default::default() },
         join: false,
         skip: vec![],
     });
@@ -3229,7 +3229,7 @@ fn pattern_along_a_path() {
     let ls = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), line);
     let q = add(&mut doc, &mut h, FeatureKind::Pattern {
         bodies: vec![BodyId(b, 0)],
-        kind: PatternKind::Path { path: PathRef { sketch: ls, curves: vec![] }, count: "4".into(), distance: "60".into(), orient: false, run: Default::default() },
+        kind: PatternKind::Path { path: PathRef { sketch: ls, curves: vec![], edges: vec![] }, count: "4".into(), distance: "60".into(), orient: false, run: Default::default() },
         join: false,
         skip: vec![],
     });
@@ -3574,7 +3574,7 @@ fn construction_tangent_path_axes_and_bisector() {
     let mut p = Sketch2d::default();
     p.add_line_xy([0.0, 0.0], [20.0, 0.0]);
     let skp = sketch_on(&mut doc, &mut h, PlaneRef::Origin(OriginPlane::XY), p);
-    let along = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::AlongPath { path: PathRef { sketch: skp, curves: vec![] }, at: "0.25".into() } });
+    let along = add(&mut doc, &mut h, FeatureKind::ConstructionPlaneBy { def: PlaneDef::AlongPath { path: PathRef { sketch: skp, curves: vec![], edges: vec![] }, at: "0.25".into() } });
     // a flat face is refused as a cylinder
     let bad = add(&mut doc, &mut h, FeatureKind::ConstructionAxis { def: AxisDef::ThroughFace(fr("top")) });
     let s = engine().recompute(&doc);
@@ -5449,7 +5449,7 @@ fn path_pattern_starts_flips_and_spaces() {
     let mut eng = engine();
     let mut run = |sketch, count: &str, distance: &str, orient, run: PathRun| -> Result<Vec<glam::DVec3>, String> {
         let mut d = doc.clone();
-        let kind = PatternKind::Path { path: PathRef { sketch, curves: vec![] }, count: count.into(), distance: distance.into(), orient, run };
+        let kind = PatternKind::Path { path: PathRef { sketch, curves: vec![], edges: vec![] }, count: count.into(), distance: distance.into(), orient, run };
         let id = add(&mut d, &mut History::new(), FeatureKind::Pattern { bodies: vec![a], kind, join: false, skip: vec![] });
         let s = eng.recompute(&d);
         match s.status[&id].errors.first() {
@@ -6373,7 +6373,7 @@ fn construction_points_and_what_goes_through_them() {
     let AlignOn::Face(top) = face(body, "+z") else { unreachable!() };
     let AlignOn::Face(side) = face(body, "+x") else { unreachable!() };
     let ends = |at| AlignOn::Edge { edge: long.clone(), at };
-    let path = |at: &str| PointDef::AlongPath { path: PathRef { sketch, curves: vec![] }, at: at.into() };
+    let path = |at: &str| PointDef::AlongPath { path: PathRef { sketch, curves: vec![], edges: vec![] }, at: at.into() };
     let typed = AlignOn::Place { place: ["tall / 2", "1", "2"].map(String::from) };
     let cases = [
         (PointDef::On(AlignOn::Corner { corner: long.clone(), end: false }), first),
@@ -6766,7 +6766,7 @@ fn a_surface_follows_its_rails() {
         draw(&mut s);
         sketch_on(doc, h, PlaneRef::Construction(p), s)
     };
-    let rail = |sketch| PathRef { sketch, curves: vec![] };
+    let rail = |sketch| PathRef { sketch, curves: vec![], edges: vec![] };
     let loft = |a: &[FeatureId], rails: &[FeatureId]| FeatureKind::SurfaceLoft { sections: a.iter().map(|s| (*s, vec![])).collect(), ruled: false, closed: false, rails: rails.iter().map(|r| rail(*r)).collect() };
     // where a point of each plane's sketch is
     let (mut doc, mut h) = (Document::new("rails"), History::new());

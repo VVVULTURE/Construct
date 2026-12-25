@@ -1091,11 +1091,26 @@ impl LoftSection {
     }
 }
 
-/// Curves of a sketch joined end to end.
+/// Curves of a sketch joined end to end, or edges of bodies that are.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PathRef {
     pub sketch: FeatureId,
     pub curves: Vec<u32>,
+    /// Straight and round edges in one plane, in the place of the sketch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<EdgeRef>,
+}
+
+impl PathRef {
+    /// Along edges, in any order.
+    pub fn along(edges: Vec<EdgeRef>) -> PathRef {
+        PathRef { sketch: FeatureId(0), curves: vec![], edges }
+    }
+
+    /// The features it is made from.
+    pub fn from(&self) -> Vec<FeatureId> {
+        if self.edges.is_empty() { vec![self.sketch] } else { self.edges.iter().map(|e| e.body.0).collect() }
+    }
 }
 
 /// How the skin of a loft runs between its profiles, besides through them.
@@ -2866,7 +2881,7 @@ impl FeatureKind {
                     plane(reference, &mut d);
                 }
                 PlaneDef::AlongPath { path, .. } => {
-                    d.insert(path.sketch);
+                    d.extend(path.from());
                 }
             },
             FeatureKind::ConstructionAxis { def } => match def {
@@ -2889,7 +2904,7 @@ impl FeatureKind {
                     axis(a, &mut d);
                     plane(p, &mut d);
                 }
-                PointDef::AlongPath { path, .. } => drop(d.insert(path.sketch)),
+                PointDef::AlongPath { path, .. } => d.extend(path.from()),
             },
             FeatureKind::SurfacePrimitive { plane: p, .. } => plane(p, &mut d),
             FeatureKind::Form { plane: p, targets, .. } | FeatureKind::Primitive { plane: p, targets, .. } | FeatureKind::Custom { on: p, targets, .. } => {
@@ -2977,7 +2992,7 @@ impl FeatureKind {
                         axis(a, &mut d)
                     }
                     PatternKind::Path { path, .. } => {
-                        d.insert(path.sketch);
+                        d.extend(path.from());
                     }
                     PatternKind::Mirror { plane: p } => plane(p, &mut d),
                 }
@@ -2993,7 +3008,7 @@ impl FeatureKind {
                     }
                     PatternKind::Circular { axis: a, .. } => axis(a, &mut d),
                     PatternKind::Path { path, .. } => {
-                        d.insert(path.sketch);
+                        d.extend(path.from());
                     }
                     PatternKind::Mirror { plane: p } => plane(p, &mut d),
                 }
@@ -3011,7 +3026,7 @@ impl FeatureKind {
                 }
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::SurfaceLoft { sections, rails, .. } => d.extend(sections.iter().map(|s| s.0).chain(rails.iter().map(|r| r.sketch))),
+            FeatureKind::SurfaceLoft { sections, rails, .. } => d.extend(sections.iter().map(|s| s.0).chain(rails.iter().flat_map(PathRef::from))),
             FeatureKind::MeshEdit { body, op } => {
                 d.insert(body.0);
                 if let MeshOp::PlaneCut { plane: p, .. } = op {
@@ -3048,7 +3063,7 @@ impl FeatureKind {
                 match kind {
                     PatternKind::Linear { axis: a, .. } | PatternKind::Circular { axis: a, .. } => axis(a, &mut d),
                     PatternKind::Path { path, .. } => {
-                        d.insert(path.sketch);
+                        d.extend(path.from());
                     }
                     PatternKind::Mirror { plane: p } => plane(p, &mut d),
                 }
@@ -3059,13 +3074,13 @@ impl FeatureKind {
             }
             FeatureKind::Loft { sections, targets, way, .. } => {
                 d.extend(sections.iter().map(|s| s.face.as_ref().map_or(s.sketch, |f| f.body.0)));
-                d.extend(way.rails.iter().chain(&way.centre).map(|p| p.sketch));
+                d.extend(way.rails.iter().chain(&way.centre).flat_map(PathRef::from));
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::Sweep { sketch, path, targets, way, .. } => {
                 d.insert(*sketch);
-                d.extend(way.guide.iter().map(|p| p.sketch));
-                d.insert(path.sketch);
+                d.extend(way.guide.iter().flat_map(PathRef::from));
+                d.extend(path.from());
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::Coil { sketch, axis: a, targets, .. } => {
@@ -3228,7 +3243,7 @@ impl FeatureKind {
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::Pipe { path, targets, .. } => {
-                d.insert(path.sketch);
+                d.extend(path.from());
                 d.extend(targets.iter().map(|b| b.0));
             }
             FeatureKind::Base { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } | FeatureKind::Derive { .. } => {}

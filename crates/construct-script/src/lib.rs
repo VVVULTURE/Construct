@@ -604,10 +604,10 @@ fn words(l: &mut rhai::Engine, at: &Rc<RefCell<Work>>) {
     }
     fn sweep(w: &mut Work, s: &Drawing, along: &Drawing, how: BodyOp, targets: Vec<BodyId>) -> Res<FeatureId> {
         let (sketch, path) = (w.placed(s)?, w.placed(along)?);
-        w.add(FeatureKind::Sweep { sketch, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, way: Default::default(), op: how, targets })
+        w.add(FeatureKind::Sweep { sketch, profiles: vec![], path: PathRef { sketch: path, curves: vec![], edges: vec![] }, way: Default::default(), op: how, targets })
     }
     fn pipe(w: &mut Work, along: &Drawing, wide: &Dynamic, how: BodyOp, targets: Vec<BodyId>) -> Res<FeatureId> {
-        let path = PathRef { sketch: w.placed(along)?, curves: vec![] };
+        let path = PathRef { sketch: w.placed(along)?, curves: vec![], edges: vec![] };
         w.add(FeatureKind::Pipe { path, diameter: size(wide)?, wall: String::new(), op: how, targets })
     }
     word!("loft", |w, all: Array| -> D { let f = loft(&mut w, all, BodyOp::NewBody, vec![])?; w.first(f) });

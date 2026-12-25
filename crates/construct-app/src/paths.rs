@@ -1,5 +1,6 @@
 //! Paths, guides, rails and centrelines picked by clicking a curve: what is joined to it at its
-//! ends comes along.
+//! ends comes along. An edge of a body does as well as a curve of a sketch, with the edges that run
+//! on from it.
 
 use super::*;
 use construct_sketch::Sketch2d;
@@ -49,11 +50,11 @@ impl App {
         }
     }
 
-    /// A click while a dialog asks for a path.
-    pub(super) fn pick_path(&mut self, px: DVec2) {
-        let Some((sketch, curve)) = self.path_curve(px) else { return };
+    /// A click while a dialog asks for a path, and the edge under it where no curve is.
+    pub(super) fn pick_path(&mut self, px: DVec2, edge: Option<Sel>) {
+        let Some((sketch, curve)) = self.path_curve(px) else { return self.pick_path_edge(edge) };
         let Some(s) = self.scene.as_ref().and_then(|s| s.sketches.get(&sketch)) else { return };
-        let path = PathRef { sketch, curves: joined(&s.sketch, curve) };
+        let path = PathRef { sketch, curves: joined(&s.sketch, curve), edges: vec![] };
         let Some(d) = &mut self.dialog else { return };
         let on = |at: &mut Option<PathRef>| *at = Some(path.clone()).filter(|p| at.as_ref() != Some(p));
         match (&mut d.kind, d.field) {
@@ -76,13 +77,69 @@ impl App {
         self.want += 1;
     }
 
+    /// The edge at a place in the view that is in the path asked for already, whatever lies over it.
+    pub(super) fn path_edge(&self, px: DVec2) -> Option<Sel> {
+        let (d, sc) = (self.dialog.as_ref()?, self.scene.as_ref()?);
+        let mut best: Option<(f64, Sel)> = None;
+        for p in paths_of(&d.kind, d.field) {
+            for e in &p.edges {
+                let Some((b, i)) = sc.body(e.body).and_then(|b| b.edge_names.iter().position(|n| *n == e.name).map(|i| (b, i))) else { continue };
+                let seen: Vec<DVec2> = b.mesh.edges[i].1.iter().filter_map(|q| self.cam.project(glam::Vec3::from(*q).as_dvec3(), self.viewport_size)).collect();
+                for w in seen.windows(2) {
+                    let way = w[1] - w[0];
+                    let t = ((px - w[0]).dot(way) / way.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                    let far = (w[0] + way * t).distance(px);
+                    if far < 6.0 && best.as_ref().is_none_or(|b| far < b.0) {
+                        let r = edge_ref(b, i);
+                        best = r.hint.map(|hint| (far, Sel::Edge { body: r.body, name: r.name, hint }));
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// An edge into the path that is asked for, or out of it; each rail is one click.
+    fn pick_path_edge(&mut self, edge: Option<Sel>) {
+        let Some(e @ Sel::Edge { .. }) = edge else { return };
+        let all = roundui::clicked(self.scene.as_deref(), Some(e), "", self.ui_cfg.tangent_chain);
+        let Some(d) = self.dialog.as_mut().filter(|_| !all.is_empty()) else { return };
+        let into = |at: Option<&PathRef>| -> PathRef {
+            let mut v = at.map(|p| p.edges.clone()).unwrap_or_default();
+            chain::toggle(&mut v, all.clone());
+            PathRef::along(v)
+        };
+        let on = |at: &mut Option<PathRef>| *at = Some(into(at.as_ref())).filter(|p| !p.edges.is_empty());
+        match (&mut d.kind, d.field) {
+            (FeatureKind::Sweep { path: at, .. } | FeatureKind::Pipe { path: at, .. }, Field::Curves(PATH)) => {
+                let p = into(Some(at));
+                // the last one stays: there has to be a path
+                if p.edges.is_empty() {
+                    return;
+                }
+                *at = p;
+            }
+            (FeatureKind::Sweep { way, .. }, Field::Curves(GUIDE)) => on(&mut way.guide),
+            (FeatureKind::Loft { way, .. }, Field::Curves(CENTRE)) => on(&mut way.centre),
+            (FeatureKind::Loft { way: LoftWay { rails, .. }, .. } | FeatureKind::SurfaceLoft { rails, .. }, Field::Curves(RAILS)) => {
+                match rails.iter().position(|r| r.edges.iter().any(|x| x.body == all[0].body && x.name == all[0].name)) {
+                    Some(i) => drop(rails.remove(i)),
+                    None => rails.push(PathRef::along(all)),
+                }
+            }
+            _ => return,
+        }
+        self.sel.clear();
+        self.want += 1;
+    }
+
     /// The curves of the open dialog's paths.
     pub(super) fn path_parts(&self) -> Vec<Sel> {
         let (Some(d), Some(sc)) = (&self.dialog, &self.scene) else { return vec![] };
         let of: Vec<PathRef>;
         let all: Vec<&PathRef> = match &d.kind {
             FeatureKind::SurfaceLoft { sections, rails, .. } => {
-                of = sections.iter().map(|(sketch, curves)| PathRef { sketch: *sketch, curves: curves.clone() }).chain(rails.iter().cloned()).collect();
+                of = sections.iter().map(|(sketch, curves)| PathRef { sketch: *sketch, curves: curves.clone(), edges: vec![] }).chain(rails.iter().cloned()).collect();
                 of.iter().collect()
             }
             FeatureKind::Sweep { path, way, .. } => [path].into_iter().chain(&way.guide).collect(),
@@ -92,6 +149,9 @@ impl App {
             _ => vec![],
         };
         let curves = |p: &PathRef| -> Vec<u32> {
+            if !p.edges.is_empty() {
+                return vec![];
+            }
             if !p.curves.is_empty() {
                 return p.curves.clone();
             }
@@ -101,7 +161,33 @@ impl App {
     }
 }
 
+/// The paths a field of a dialog stands for.
+fn paths_of(k: &FeatureKind, field: Field) -> Vec<&PathRef> {
+    match (k, field) {
+        (FeatureKind::Sweep { path, .. } | FeatureKind::Pipe { path, .. }, Field::Curves(PATH)) => vec![path],
+        (FeatureKind::Sweep { way, .. }, Field::Curves(GUIDE)) => way.guide.iter().collect(),
+        (FeatureKind::Loft { way, .. }, Field::Curves(CENTRE)) => way.centre.iter().collect(),
+        (FeatureKind::Loft { way: LoftWay { rails, .. }, .. } | FeatureKind::SurfaceLoft { rails, .. }, Field::Curves(RAILS)) => rails.iter().collect(),
+        _ => vec![],
+    }
+}
+
+/// Whether a path of this feature runs along the edge.
+pub(super) fn runs_along(k: &FeatureKind, body: BodyId, name: &str) -> bool {
+    let on = |p: &PathRef| p.edges.iter().any(|e| e.body == body && e.name == name);
+    match k {
+        FeatureKind::Sweep { path, way, .. } => on(path) || way.guide.iter().any(on),
+        FeatureKind::Pipe { path, .. } => on(path),
+        FeatureKind::Loft { way, .. } => way.rails.iter().chain(&way.centre).any(on),
+        FeatureKind::SurfaceLoft { rails, .. } => rails.iter().any(on),
+        _ => false,
+    }
+}
+
 pub(super) fn path_name(doc: &Document, p: &PathRef) -> String {
+    if !p.edges.is_empty() {
+        return if p.edges.len() == 1 { "1 edge".into() } else { format!("{} edges", p.edges.len()) };
+    }
     let of = doc.feature(p.sketch).map_or("?", |f| f.name.as_str());
     if p.curves.is_empty() { of.to_string() } else { format!("{} curve{} of {of}", p.curves.len(), if p.curves.len() == 1 { "" } else { "s" }) }
 }
@@ -137,7 +223,7 @@ pub(super) fn rails_ui(ui: &mut egui::Ui, rails: &mut Vec<PathRef>, closed: &mut
     let mut changed = false;
     if !*ruled && !*closed {
         ui.horizontal(|ui| {
-            let r = ui.selectable_label(*field == Field::Curves(RAILS), if rails.is_empty() { "Rails: none".into() } else { format!("Rails: {}", rails.len()) }).on_hover_text("click, then click curves in the view that cross every section; again takes one out");
+            let r = ui.selectable_label(*field == Field::Curves(RAILS), if rails.is_empty() { "Rails: none".into() } else { format!("Rails: {}", rails.len()) }).on_hover_text("click, then click curves of sketches or edges of bodies that cross every section; again takes one out");
             marks.push(("loft-rails".into(), r.rect));
             if r.clicked() {
                 *field = Field::Curves(RAILS);
@@ -167,7 +253,7 @@ pub(super) fn loft_ui(doc: &Document, sc: Option<&Scene>, ui: &mut egui::Ui, way
     let mut changed = false;
     if !ruled {
         ui.horizontal(|ui| {
-            let r = ui.selectable_label(*field == Field::Curves(RAILS), if way.rails.is_empty() { "Rails: none".into() } else { format!("Rails: {}", way.rails.len()) }).on_hover_text("click, then click curves in the view that cross the outline of every profile; again takes one out");
+            let r = ui.selectable_label(*field == Field::Curves(RAILS), if way.rails.is_empty() { "Rails: none".into() } else { format!("Rails: {}", way.rails.len()) }).on_hover_text("click, then click curves of sketches or edges of bodies that cross the outline of every profile; again takes one out");
             marks.push(("loft-rails".into(), r.rect));
             if r.clicked() {
                 *field = Field::Curves(RAILS);
@@ -230,7 +316,7 @@ pub(super) fn loft_ui(doc: &Document, sc: Option<&Scene>, ui: &mut egui::Ui, way
 fn one_path_ui(doc: &Document, ui: &mut egui::Ui, label: &str, n: u8, at: &mut Option<PathRef>, field: &mut Field, marks: &mut Vec<(String, egui::Rect)>) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        let r = ui.selectable_label(*field == Field::Curves(n), format!("{label}: {}", at.as_ref().map_or("none".into(), |p| path_name(doc, p)))).on_hover_text("click, then click a curve in the view");
+        let r = ui.selectable_label(*field == Field::Curves(n), format!("{label}: {}", at.as_ref().map_or("none".into(), |p| path_name(doc, p)))).on_hover_text("click, then click a curve of a sketch or an edge of a body in the view");
         marks.push((format!("path-{}", label.to_lowercase()), r.rect));
         if r.clicked() {
             *field = Field::Curves(n);
@@ -360,7 +446,7 @@ mod tests {
         assert!(r.a.dialog.as_ref().unwrap().field == Field::Curves(RAILS));
         let way = |r: &Run| if let FeatureKind::Loft { way, .. } = &r.a.dialog.as_ref().unwrap().kind { way.clone() } else { panic!() };
         r.click_on(DVec3::new(8.0, 0.0, 5.0));
-        assert_eq!(way(&r).rails, vec![PathRef { sketch: right, curves: vec![] }]);
+        assert_eq!(way(&r).rails, vec![PathRef { sketch: right, curves: vec![], edges: vec![] }]);
         r.click_on(DVec3::new(-8.0, 0.0, 5.0));
         assert_eq!(way(&r).rails.len(), 2);
         let wide = volume(&mut r);
@@ -463,7 +549,7 @@ mod tests {
         r.click("path-guide");
         r.click_on(DVec3::new(6.0, 0.0, 5.0));
         let FeatureKind::Sweep { way, .. } = &r.a.dialog.as_ref().unwrap().kind else { panic!() };
-        assert_eq!(way.guide, Some(PathRef { sketch: guide, curves: vec![] }));
+        assert_eq!(way.guide, Some(PathRef { sketch: guide, curves: vec![], edges: vec![] }));
         r.shown();
         (r.frame(vec![]), r.frame(vec![]));
         write(&mut r, "sweep-distance", "5");
@@ -488,5 +574,53 @@ mod tests {
         // three at one place are no path
         let (d, ..) = s.add_line_xy([10.0, 0.0], [20.0, 0.0]);
         assert_eq!((joined(&s, a), joined(&s, d)), (vec![a], vec![d]));
+    }
+
+    /// Edges of a block picked in the view: one before the tool, more after it, one out again.
+    #[test]
+    fn a_pipe_and_a_sweep_run_along_clicked_edges() {
+        let mut r = Run::new();
+        let size = ["40", "30", "20"].map(String::from);
+        let [x, y, z] = size;
+        let block = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind: PrimitiveKind::Box { x, y, z }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap();
+        // nothing to run along yet: the tool waits for it
+        open(&mut r, "pipe");
+        assert!(r.a.dialog.is_none());
+        r.click_on(DVec3::new(20.0, 0.0, 20.0));
+        r.shown();
+        let edges = |r: &Run| match &r.a.dialog.as_ref().expect("a dialog").kind {
+            FeatureKind::Pipe { path, .. } | FeatureKind::Sweep { path, .. } => path.edges.iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
+            _ => panic!(),
+        };
+        assert_eq!(edges(&r).len(), 1);
+        assert_eq!(edges(&r)[0].matches(&format!("{block}:")).count(), 2);
+        // the one round the corner goes on from it, and out again
+        r.click_on(DVec3::new(40.0, 15.0, 20.0));
+        r.shown();
+        assert_eq!(edges(&r).len(), 2);
+        assert_eq!(r.a.scene.as_ref().unwrap().errors(), 0, "{:?}", r.a.scene.as_ref().unwrap().status);
+        r.click_on(DVec3::new(40.0, 25.0, 20.0));
+        r.shown();
+        assert_eq!(edges(&r).len(), 1);
+        r.key(egui::Key::Enter, egui::Modifiers::NONE);
+        let n = r.shown();
+        let s = r.a.scene.as_ref().unwrap();
+        assert!(n == 2 && s.errors() == 0 && r.a.dialog.is_none(), "{n} {:?}", s.status);
+        let SceneBodyKind::Solid { mass: Some(m), .. } = &s.bodies.iter().find(|b| b.id.0 != block).unwrap().kind else { panic!() };
+        assert!((m.volume / (std::f64::consts::PI * 2.5 * 2.5 * 40.0) - 1.0).abs() < 1e-9, "{}", m.volume);
+        // a square beside the far end of another edge, which was picked first
+        sketch(&mut r, PlaneRef::Origin(OriginPlane::XZ), &|s| { s.add_rectangle([39.0, -1.0], [41.0, 1.0]); });
+        r.shown();
+        r.a.sel.clear();
+        r.click_on(DVec3::new(40.0, 15.0, 0.0));
+        r.a.start_tool("sweep");
+        r.shown();
+        assert_eq!(edges(&r).len(), 1);
+        r.key(egui::Key::Enter, egui::Modifiers::NONE);
+        let n = r.shown();
+        let s = r.a.scene.as_ref().unwrap();
+        assert!(n == 3 && s.errors() == 0, "{n} {:?}", s.status);
+        let SceneBodyKind::Solid { mass: Some(m), .. } = &s.bodies.iter().max_by_key(|b| b.id.0).unwrap().kind else { panic!() };
+        assert!((m.volume - 4.0 * 30.0).abs() < 1e-6, "{}", m.volume);
     }
 }

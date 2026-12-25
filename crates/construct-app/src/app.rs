@@ -1776,7 +1776,7 @@ impl App {
                 Some(sk) => self.open_dialog(
                     FeatureKind::Pattern {
                         bodies: self.sel_bodies(),
-                        kind: PatternKind::Path { path: PathRef { sketch: sk, curves: vec![] }, count: "5".into(), distance: String::new(), orient: true, run: Default::default() },
+                        kind: PatternKind::Path { path: PathRef { sketch: sk, curves: vec![], edges: vec![] }, count: "5".into(), distance: String::new(), orient: true, run: Default::default() },
                         join: false,
                         skip: vec![],
                     },
@@ -1988,8 +1988,14 @@ impl App {
             }
             "sweep" => {
                 let sk: Vec<FeatureId> = self.doc.active().iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id).collect();
-                if sk.len() < 2 {
-                    self.error("Sweep needs a profile sketch and a path sketch.");
+                let edges = self.sel_edges_chained();
+                if sk.is_empty() {
+                    self.error("Sweep needs a sketch with a profile, and a path: a second sketch, or edges of a body.");
+                } else if !edges.is_empty() {
+                    let sketch = self.sketches_with(|p| matches!(p, Part::Profile(_))).first().copied().unwrap_or(sk[sk.len() - 1]);
+                    self.open_dialog(FeatureKind::Sweep { sketch, profiles: vec![], path: PathRef::along(edges), way: Default::default(), op: BodyOp::NewBody, targets: vec![] }, Field::Curves(paths::PATH));
+                } else if sk.len() < 2 {
+                    self.wait_for(t, "an edge for the profile to run along, or draw a second sketch for the path");
                 } else {
                     let (mut prof, mut path) = (sk[sk.len() - 2], sk[sk.len() - 1]);
                     // what is selected: a profile, and then a path or a whole sketch for it
@@ -2004,7 +2010,7 @@ impl App {
                             prof = sk.iter().rev().copied().find(|s| *s != path).unwrap_or(prof);
                         }
                     }
-                    self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![] }, way: Default::default(), op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
+                    self.open_dialog(FeatureKind::Sweep { sketch: prof, profiles: vec![], path: PathRef { sketch: path, curves: vec![], edges: vec![] }, way: Default::default(), op: BodyOp::NewBody, targets: vec![] }, Field::Profiles);
                 }
             }
             "mesh2brep" => {
@@ -2209,7 +2215,7 @@ impl App {
                 self.open_dialog(FeatureKind::ConstructionPlaneBy { def: PlaneDef::Tangent { face, reference: PlaneRef::Origin(OriginPlane::XZ), angle: "0 deg".into() } }, Field::Face);
             }
             "plane_path" => match self.last_sketch() {
-                Some(sk) => self.open_dialog(FeatureKind::ConstructionPlaneBy { def: PlaneDef::AlongPath { path: PathRef { sketch: sk, curves: vec![] }, at: "0.5".into() } }, Field::None),
+                Some(sk) => self.open_dialog(FeatureKind::ConstructionPlaneBy { def: PlaneDef::AlongPath { path: PathRef { sketch: sk, curves: vec![], edges: vec![] }, at: "0.5".into() } }, Field::None),
                 None => self.error("Plane Along Path needs a sketch with a line, arc or spline chain."),
             },
             "axis_cyl" => {
@@ -2279,8 +2285,12 @@ impl App {
                 None => self.wait_for(t, "the flat face of the sheet that stays put"),
             },
             "pipe" => match self.last_sketch() {
-                Some(sk) => self.open_dialog(FeatureKind::Pipe { path: PathRef { sketch: sk, curves: vec![] }, diameter: "5 mm".into(), wall: String::new(), op: BodyOp::NewBody, targets: vec![] }, Field::None),
-                None => self.error("Pipe needs a sketch with a path of lines and arcs."),
+                _ if !self.sel_edges_chained().is_empty() => {
+                    let path = PathRef::along(self.sel_edges_chained());
+                    self.open_dialog(FeatureKind::Pipe { path, diameter: "5 mm".into(), wall: String::new(), op: BodyOp::NewBody, targets: vec![] }, Field::Curves(paths::PATH));
+                }
+                Some(sk) => self.open_dialog(FeatureKind::Pipe { path: PathRef { sketch: sk, curves: vec![], edges: vec![] }, diameter: "5 mm".into(), wall: String::new(), op: BodyOp::NewBody, targets: vec![] }, Field::Curves(paths::PATH)),
+                None => self.wait_for(t, "an edge for the pipe to run along, or draw a path of lines and arcs first"),
             },
             "coil" => match self.last_sketch() {
                 Some(s) => self.open_dialog(
@@ -2823,6 +2833,11 @@ impl App {
         }
         let Some(d) = &self.dialog else { return };
         let field = d.field;
+        if matches!(field, Field::Curves(_)) {
+            // before what the feature makes: a pipe lies over the edge it runs along
+            let edge = self.path_edge(px).or_else(|| hit.as_ref().and_then(|h| self.hit_to_sel(h)).filter(|s| !self.own_result(s)));
+            return self.pick_path(px, edge);
+        }
         if field != Field::None && hit.as_ref().and_then(|h| self.hit_to_sel(h)).is_some_and(|s| self.own_result(&s)) {
             return self.info("That is what this feature makes: it cannot also be made from it.");
         }
@@ -2832,9 +2847,6 @@ impl App {
         }
         if field == Field::Profiles && matches!(d.kind, FeatureKind::Loft { .. }) {
             return self.pick_section(hit, px);
-        }
-        if matches!(field, Field::Curves(_)) {
-            return self.pick_path(px);
         }
         let sel = hit.as_ref().and_then(|h| self.hit_to_sel(h));
         self.dialog_take(sel, px);
@@ -3660,7 +3672,7 @@ impl App {
                 }
                 let edge_first = matches!(
                     self.dialog.as_ref().map(|d| d.field),
-                    Some(Field::Edges | Field::Edges2 | Field::RoundSet(_) | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB | Field::Spot(_))
+                    Some(Field::Edges | Field::Edges2 | Field::RoundSet(_) | Field::AxisEdge | Field::AxisEdge2 | Field::JointA | Field::JointB | Field::Spot(_) | Field::Curves(paths::PATH | paths::GUIDE | paths::RAILS | paths::CENTRE))
                 ) || self.dialog.as_ref().is_some_and(|d| d.field == Field::Tools && matches!(d.kind, FeatureKind::Hole { .. })) || self.dialog.as_ref().is_some_and(|d| matches!(d.kind, FeatureKind::Align { .. }));
                 let e = if edge_first {
                     pick::pick_edge(s, &self.cam, lp, size, 6.0)
@@ -4925,6 +4937,7 @@ impl App {
         self.is_measured(body, name, false) || self.sel
             .iter()
             .any(|s| matches!(s, Sel::Edge { body: b, name: n, .. } if *b == body && n == name))
+            || self.dialog.as_ref().is_some_and(|d| paths::runs_along(&d.kind, body, name))
             || self.dialog.as_ref().is_some_and(|d| match &d.kind {
                 FeatureKind::Fillet { edges, how, .. } => edges.iter().chain(how.sets.iter().flat_map(|s| &s.edges)).any(|e| e.body == body && e.name == name),
                 FeatureKind::Chamfer { edges, .. } | FeatureKind::BoundaryPatch { edges, .. } | FeatureKind::Extend { edges, .. } | FeatureKind::Ruled { edges, .. } | FeatureKind::Untrim { edges, .. } => {
@@ -6833,7 +6846,7 @@ impl App {
                     FeatureKind::Sweep { sketch, profiles, path, way, op, .. } => {
                         changed |= sketch_combo(ui, sketch, &sketches);
                         field_btn(ui, Field::Profiles, format!("Profiles: {}", if profiles.is_empty() { "all".to_string() } else { profiles.len().to_string() }), &mut d);
-                        let r = ui.selectable_label(d.field == Field::Curves(paths::PATH), format!("Path: {}", paths::path_name(&self.doc, path))).on_hover_text("click, then click a curve in the view");
+                        let r = ui.selectable_label(d.field == Field::Curves(paths::PATH), format!("Path: {}", paths::path_name(&self.doc, path))).on_hover_text("click, then click a curve of a sketch or an edge of a body in the view");
                         split_marks.push(("path-path".into(), r.rect));
                         if r.clicked() {
                             d.field = Field::Curves(paths::PATH);
@@ -7435,7 +7448,7 @@ impl App {
                                     1 => (PointDef::Axes(x, z), Field::Spot(0)),
                                     2 => (PointDef::Planes(o(OriginPlane::XY), o(OriginPlane::XZ), o(OriginPlane::YZ)), Field::Spot(0)),
                                     3 => (PointDef::Through(z, o(OriginPlane::XY)), Field::Spot(0)),
-                                    _ => (PointDef::AlongPath { path: PathRef { sketch: sketches.last().map_or(FeatureId(0), |s| s.0), curves: vec![] }, at: "0.5".into() }, Field::None),
+                                    _ => (PointDef::AlongPath { path: PathRef { sketch: sketches.last().map_or(FeatureId(0), |s| s.0), curves: vec![], edges: vec![] }, at: "0.5".into() }, Field::None),
                                 };
                                 changed = true;
                             }
@@ -7649,8 +7662,16 @@ impl App {
                         changed |= ui.checkbox(flip, "Bend the other side").changed();
                     }
                     FeatureKind::Pipe { path, diameter, wall, op, .. } => {
-                        ui.label("Path sketch (all its curves unless listed):");
-                        changed |= sketch_combo(ui, &mut path.sketch, &sketches);
+                        let r = ui.selectable_label(d.field == Field::Curves(paths::PATH), format!("Path: {}", paths::path_name(&self.doc, path))).on_hover_text("click, then click a curve of a sketch or edges of a body in the view");
+                        split_marks.push(("path-path".into(), r.rect));
+                        if r.clicked() {
+                            d.field = Field::Curves(paths::PATH);
+                        }
+                        let mut sketch = if path.edges.is_empty() { path.sketch } else { FeatureId(0) };
+                        if sketch_combo(ui, &mut sketch, &sketches) {
+                            *path = PathRef { sketch, curves: vec![], edges: vec![] };
+                            changed = true;
+                        }
                         changed |= expr_field(ui, "Diameter", diameter, sc, Dim::LENGTH);
                         let mut hollow = !wall.is_empty();
                         if ui.checkbox(&mut hollow, "Hollow").changed() {
@@ -11037,7 +11058,7 @@ fn pattern_kind_ui(ui: &mut egui::Ui, pk: &mut PatternKind, field: &mut Field, s
         *pk = match want {
             1 => PatternKind::Circular { axis: AxisRef::Origin(OriginAxis::Z), count: "6".into(), angle: "360 deg".into(), both: false },
             2 => PatternKind::Path {
-                path: PathRef { sketch: sketches.last().map(|s| s.0).unwrap_or(FeatureId(0)), curves: vec![] },
+                path: PathRef { sketch: sketches.last().map(|s| s.0).unwrap_or(FeatureId(0)), curves: vec![], edges: vec![] },
                 count: "5".into(),
                 distance: String::new(),
                 orient: true,

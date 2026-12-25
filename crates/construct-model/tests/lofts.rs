@@ -102,7 +102,7 @@ impl Part {
     fn path(&mut self, plane: OriginPlane, draw: impl Fn(&mut Sketch2d)) -> PathRef {
         let mut s = Sketch2d::default();
         draw(&mut s);
-        PathRef { sketch: self.on(PlaneRef::Origin(plane), s).sketch, curves: vec![] }
+        PathRef { sketch: self.on(PlaneRef::Origin(plane), s).sketch, curves: vec![], edges: vec![] }
     }
     fn swept(&mut self, profile: LoftSection, path: PathRef, way: SweepWay) -> Result<(f64, BodyId), String> {
         let f = self.add(FeatureKind::Sweep { sketch: profile.sketch, profiles: vec![], path, way, op: BodyOp::NewBody, targets: vec![] });
@@ -188,7 +188,7 @@ fn a_loft_follows_rails() {
         let out = 5.0 * 2f64.sqrt();
         let place = |r: f64, z: f64| { let a = turn.trim_end_matches(" deg").parse::<f64>().unwrap().to_radians(); let q = f.to_local(glam::DVec3::new(r * a.cos(), r * a.sin(), z)); [q.x, q.y] };
         s.add_spline(&[place(out, 0.0), place(out + 2.0, 5.0), place(out, 10.0)], false);
-        corners.push(PathRef { sketch: p.on(PlaneRef::Construction(plane), s).sketch, curves: vec![] });
+        corners.push(PathRef { sketch: p.on(PlaneRef::Construction(plane), s).sketch, curves: vec![], edges: vec![] });
     }
     let (_, id) = p.way(vec![c.clone(), d.clone()], LoftWay { rails: corners, ..Default::default() }).unwrap();
     let at = p.places(id);
@@ -457,3 +457,120 @@ fn ways_are_written_only_where_they_say_something() {
     assert!(f.kind.expressions().contains(&"a * 2"));
 }
 
+
+/// Paths along the edges of a body, in the place of a sketch.
+mod along_edges {
+    use super::*;
+    use construct_model::{EdgeRef, PatternKind, PlaneDef};
+    use std::f64::consts::PI;
+
+    /// A plate of 60 by 40 by 10 with its four upright edges rounded by 8.
+    fn plate(p: &mut Part) -> BodyId {
+        let f = p.add(FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "60".into(), y: "40".into(), z: "10".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] });
+        let b = BodyId(f, 0);
+        let edges = [("-x", "-y"), ("+y", "-x"), ("+x", "-y"), ("+x", "+y")].map(|(a, c)| edge(p, b, &format!("{f}:{a}"), &format!("{f}:{c}"))).to_vec();
+        p.add(FeatureKind::Fillet { edges, radius: "8".into(), radius_end: String::new(), how: Default::default() });
+        b
+    }
+
+    fn edge(p: &mut Part, b: BodyId, one: &str, other: &str) -> EdgeRef {
+        let s = p.scene();
+        let names = &s.body(b).unwrap().edge_names;
+        let name = names.iter().find(|n| **n == format!("{one}&{other}") || **n == format!("{other}&{one}")).unwrap_or_else(|| panic!("{one} {other}: {names:?}")).clone();
+        EdgeRef { body: b, name, hint: None }
+    }
+
+    /// All eight edges round the top.
+    fn rim(p: &mut Part, b: BodyId) -> Vec<EdgeRef> {
+        let s = p.scene();
+        let body = s.body(b).unwrap();
+        let at = |i: usize| body.mesh.edges[i].1.iter().all(|q| (q[2] - 10.0).abs() < 1e-4);
+        (0..body.edge_names.len()).filter(|i| at(*i)).map(|i| EdgeRef { body: b, name: body.edge_names[i].clone(), hint: None }).collect()
+    }
+
+    fn pipe(p: &mut Part, edges: Vec<EdgeRef>) -> Result<f64, String> {
+        let f = p.add(FeatureKind::Pipe { path: PathRef::along(edges), diameter: "2".into(), wall: String::new(), op: BodyOp::NewBody, targets: vec![] });
+        p.made(f)
+    }
+
+    #[test]
+    fn a_pipe_runs_along_straight_and_round_edges() {
+        let mut p = Part::new();
+        let b = plate(&mut p);
+        let all = rim(&mut p, b);
+        assert_eq!(all.len(), 8);
+        let round = 2.0 * (44.0 + 24.0) + 2.0 * PI * 8.0;
+        near(pipe(&mut p, all.clone()), PI * round, 1e-6, "all round");
+        // in whatever order they were picked
+        let mut other = all.clone();
+        (other.reverse(), other.swap(1, 5));
+        near(pipe(&mut p, other), PI * round, 1e-6, "picked in disorder");
+        let front = |n: &str| all.iter().find(|e| e.name.contains(n) && !e.name.contains("blend")).unwrap().clone();
+        near(pipe(&mut p, vec![front(":-y")]), PI * 44.0, 1e-9, "one straight edge");
+        // two that do not meet, and three that are not in one plane
+        assert!(pipe(&mut p, vec![front(":-y"), front(":+y")]).unwrap_err().contains("run on"));
+        let s = p.scene();
+        let body = s.body(b).unwrap();
+        let up = (0..body.edge_names.len()).find(|i| { let l = &body.mesh.edges[*i].1; (l[0][2] - l[l.len() - 1][2]).abs() > 9.0 }).unwrap();
+        let mut bent = all.clone();
+        bent.push(EdgeRef { body: b, name: body.edge_names[up].clone(), hint: None });
+        assert!(pipe(&mut p, bent).unwrap_err().contains("one plane"));
+        // it is made from the plate, and says so
+        let kind = FeatureKind::Pipe { path: PathRef::along(all), diameter: "2".into(), wall: String::new(), op: BodyOp::NewBody, targets: vec![] };
+        assert_eq!(kind.depends_on().into_iter().collect::<Vec<_>>(), vec![b.0]);
+        let text = serde_json::to_string(&kind).unwrap();
+        assert_eq!(serde_json::from_str::<FeatureKind>(&text).unwrap(), kind);
+        // a path from before has no such field, and none is written for a sketch
+        let old: PathRef = serde_json::from_str(r#"{"sketch":3,"curves":[1]}"#).unwrap();
+        assert!(old.edges.is_empty() && !serde_json::to_string(&old).unwrap().contains("edges"));
+    }
+
+    #[test]
+    fn it_follows_the_body() {
+        let mut p = Part::new();
+        let b = plate(&mut p);
+        let all = rim(&mut p, b);
+        let f = p.add(FeatureKind::Pipe { path: PathRef::along(all), diameter: "2".into(), wall: String::new(), op: BodyOp::NewBody, targets: vec![] });
+        let i = p.doc.index_of(b.0).unwrap();
+        let FeatureKind::Primitive { kind: PrimitiveKind::Box { x, .. }, .. } = &mut p.doc.features[i].kind else { panic!() };
+        *x = "80".into();
+        near(p.made(f), PI * (2.0 * (64.0 + 24.0) + 2.0 * PI * 8.0), 1e-6, "a longer plate");
+    }
+
+    #[test]
+    fn a_sweep_a_pattern_and_a_plane_take_edges_too() {
+        let mut p = Part::new();
+        let b = plate(&mut p);
+        let front = edge(&mut p, b, &format!("{}:+z", b.0), &format!("{}:-y", b.0));
+        // a square of 2 at the start of the front edge, square to it
+        let plane = p.add(FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::YZ), offset: "8".into() });
+        let mut s = Sketch2d::default();
+        s.add_rectangle([-1.0, 9.0], [1.0, 11.0]);
+        let profile = p.on(PlaneRef::Construction(plane), s);
+        near(p.swept(profile, PathRef::along(vec![front.clone()]), SweepWay::default()).map(|v| v.0), 4.0 * 44.0, 1e-9, "a swept square");
+        let along = PathRef::along(vec![front]);
+        let mid = p.add(FeatureKind::ConstructionPlaneBy { def: PlaneDef::AlongPath { path: along.clone(), at: "0.5".into() } });
+        let s = p.scene();
+        let fr = s.planes.get(&mid).unwrap();
+        assert!((fr.origin.x - 30.0).abs() < 1e-9 && fr.z().x.abs() > 1.0 - 1e-12, "{fr:?}");
+        let ball = p.add(FeatureKind::Primitive { kind: PrimitiveKind::Sphere { radius: "1".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["8", "0", "10"].map(String::from), op: BodyOp::NewBody, targets: vec![] });
+        p.add(FeatureKind::Pattern { bodies: vec![BodyId(ball, 0)], kind: PatternKind::Path { path: along, count: "5".into(), distance: String::new(), orient: false, run: Default::default() }, join: false, skip: vec![] });
+        let s = p.scene();
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        let mut x: Vec<f64> = s.bodies.iter().filter_map(|b| { let v: Vec<f64> = b.mesh.positions.iter().map(|q| f64::from(q[0])).collect(); let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |m, v| (m.0.min(*v), m.1.max(*v))); (hi - lo < 2.1).then_some((lo + hi) / 2.0) }).filter(|x| *x > 0.0).collect();
+        x.sort_by(f64::total_cmp);
+        x.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+        assert!(x.len() == 5 && x.iter().zip(0..).all(|(x, i)| (x - 8.0 - 11.0 * i as f64).abs() < 0.02), "{x:?}");
+    }
+
+    /// Two squares, whose corners are joined by the long edges of a block: rails that were never drawn.
+    #[test]
+    fn a_loft_takes_edges_as_rails() {
+        let mut p = Part::new();
+        let f = p.add(FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "10".into(), y: "10".into(), z: "30".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["-5", "-5", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] });
+        let b = BodyId(f, 0);
+        let rails: Vec<PathRef> = [("-x", "-y"), ("+x", "-y"), ("+x", "+y"), ("-x", "+y")].map(|(x, y)| PathRef::along(vec![edge(&mut p, b, &format!("{f}:{x}"), &format!("{f}:{y}"))])).into();
+        let (one, two) = (p.up(0.0, square(5.0, 0, false)), p.up(30.0, square(5.0, 0, false)));
+        near(p.way(vec![one, two], LoftWay { rails, ..Default::default() }).map(|v| v.0), 3000.0, 1e-9, "along four edges");
+    }
+}

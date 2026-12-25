@@ -481,7 +481,7 @@ impl App {
             let fr = self.form_frame().ok_or("the form's plane is not known")?;
             let s = self.scene.as_ref().and_then(|s| s.sketches.get(&sketch)).ok_or("the sketch is not there")?;
             let ids = paths::joined(&s.sketch, curve);
-            let pieces = self.form_pieces(&fr, &PathRef { sketch, curves: ids })?;
+            let pieces = self.form_pieces(&fr, &PathRef { sketch, curves: ids, edges: vec![] })?;
             let ui = &self.form;
             let line = construct_form::Line::along(&pieces, ui.line.0)?;
             let away = s.frame.z();
@@ -526,7 +526,7 @@ impl App {
     /// by itself with the second.
     fn form_line(&mut self, k: &'static str, sketch: FeatureId, curve: u32) {
         let Some(s) = self.scene.as_ref().and_then(|s| s.sketches.get(&sketch)) else { return };
-        let line = PathRef { sketch, curves: paths::joined(&s.sketch, curve) };
+        let line = PathRef { sketch, curves: paths::joined(&s.sketch, curve), edges: vec![] };
         match self.form.lines.iter().position(|l| *l == line) {
             Some(i) => drop(self.form.lines.remove(i)),
             None => self.form.lines.push(line),

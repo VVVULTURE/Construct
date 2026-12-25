@@ -1228,16 +1228,15 @@ impl Engine {
     }
 
     /// The point this far (0 to 1) along a sketch path, and the way it runs there.
-    fn on_path(ev: &Evaluated, st: &State, path: &PathRef, at: &str) -> FResult<(Frame3, DVec3, DVec3)> {
+    fn on_path(&mut self, ev: &Evaluated, st: &State, path: &PathRef, at: &str, status: &mut FeatureStatus) -> FResult<(Frame3, DVec3, DVec3)> {
         use construct_sketch::profile::{chain_length, chain_point};
         let t = Self::num(ev, at)?;
         if !(0.0..=1.0).contains(&t) {
             return Err("the position along the path is a fraction from 0 (start) to 1 (end)".into());
         }
-        let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?;
-        let chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
+        let (frame, chain) = self.chain_of(st, path, status)?;
         let (p, tan) = chain_point(&chain, t * chain_length(&chain)).ok_or("the path is empty")?;
-        Ok((ps.frame, ps.frame.to_world(DVec2::new(p[0], p[1])), (ps.frame.x * tan[0] + ps.frame.y * tan[1]).normalize()))
+        Ok((frame, frame.to_world(DVec2::new(p[0], p[1])), (frame.x * tan[0] + frame.y * tan[1]).normalize()))
     }
 
     fn align_on(&mut self, on: &AlignOn, ev: &Evaluated, st: &State, status: &mut FeatureStatus) -> FResult<(DVec3, Option<DVec3>)> {
@@ -1958,13 +1957,63 @@ impl Engine {
     }
 
     /// Curves of a sketch joined end to end, where they are in space.
-    fn path(&self, st: &State, p: &crate::PathRef) -> FResult<crate::loft::Section> {
+    fn path(&mut self, st: &State, p: &PathRef, status: &mut FeatureStatus) -> FResult<crate::loft::Section> {
+        let (frame, chain) = self.chain_of(st, p, status)?;
+        Ok((frame, chain.iter().map(to_pseg).collect()))
+    }
+
+    /// The curves of a path in the order it runs, and the plane they lie in.
+    fn chain_of(&mut self, st: &State, p: &PathRef, status: &mut FeatureStatus) -> FResult<(Frame3, Vec<Seg>)> {
+        if !p.edges.is_empty() {
+            return self.chain_of_edges(st, &p.edges, status);
+        }
         let sk = st.sketches.get(&p.sketch).ok_or_else(|| format!("sketch {} is not available", p.sketch))?;
         let chain = sk.sketch.chain(&all_if_empty(&sk.sketch, &p.curves))?;
         if chain.is_empty() {
             return Err(format!("sketch {} has no curves to follow", p.sketch));
         }
-        Ok((sk.frame, chain.iter().map(to_pseg).collect()))
+        Ok((sk.frame, chain))
+    }
+
+    /// Edges as curves in the plane they lie in.
+    fn chain_of_edges(&mut self, st: &State, edges: &[EdgeRef], status: &mut FeatureStatus) -> FResult<(Frame3, Vec<Seg>)> {
+        use construct_geom::CurveKind;
+        let mut hs = Vec::new();
+        for e in edges {
+            let h = self.edge(st, e, status)?;
+            if !hs.contains(&h) {
+                hs.push(h);
+            }
+        }
+        let infos: Vec<_> = hs.iter().map(|h| self.kernel.edge_info(*h).map_err(ke)).collect::<FResult<_>>()?;
+        if infos.iter().any(|i| !matches!(i.kind, CurveKind::Line | CurveKind::Circle)) {
+            return Err("a path along edges takes straight and round edges only: for another curve, project the edge into a sketch and take that".into());
+        }
+        let ends: Vec<DVec3> = infos.iter().flat_map(|i| [i.start, i.mid, i.end]).collect();
+        let size = ends.iter().map(|p| p.distance(ends[0])).fold(0.0, f64::max);
+        // square to a round edge, or to the two straight ones that differ most in direction
+        let ways: Vec<DVec3> = infos.iter().map(|i| (i.end - i.start).normalize_or_zero()).collect();
+        let normal = infos.iter().find_map(|i| i.circle.map(|c| c.1)).unwrap_or_else(|| {
+            let widest = ways.iter().flat_map(|a| ways.iter().map(|b| a.cross(*b))).fold(DVec3::ZERO, |m, c| if c.length() > m.length() * (1.0 + 1e-9) { c } else { m });
+            if widest.length() > 1e-6 { widest } else { ways[0].any_orthogonal_vector() }
+        });
+        // the same way up however the edges run
+        let normal = normal.normalize();
+        let first = normal.to_array().into_iter().find(|v| v.abs() > 1e-6).unwrap_or(1.0);
+        let frame = face_frame(ends[0], normal * first.signum());
+        let up = frame.z();
+        let level = |p: DVec3| (p - ends[0]).dot(up).abs() < 1e-6 * size.max(1.0);
+        if !ends.iter().all(|p| level(*p)) || infos.iter().filter_map(|i| i.circle).any(|c| !level(c.0) || c.1.normalize().cross(up).length() > 1e-6) {
+            return Err("the edges of a path have to lie in one plane".into());
+        }
+        let proj: Vec<_> = self.kernel.project_edges(&hs, &frame).map_err(ke)?.iter().map(to_proj).collect();
+        let mut s = construct_sketch::Sketch2d::default();
+        construct_sketch::import::add_projected(&mut s, &proj);
+        let chain = s.chain(&all_if_empty(&s, &[])).map_err(|_| "the edges of a path have to run on from one another, without gaps or branches".to_string())?;
+        if chain.is_empty() {
+            return Err("the path is empty".into());
+        }
+        Ok((frame, chain))
     }
 
     fn new_body_id(st: &State, fid: FeatureId) -> BodyId {
@@ -3639,7 +3688,7 @@ impl Engine {
                         }
                         o + d * (f.origin - o).dot(n) / d.dot(n)
                     }
-                    PointDef::AlongPath { path, at } => Self::on_path(ev, st, path, at)?.1,
+                    PointDef::AlongPath { path, at } => self.on_path(ev, st, path, at, status)?.1,
                 };
                 st.points.insert(fid, p);
             }
@@ -3709,7 +3758,7 @@ impl Engine {
                         Frame3 { origin: o + d * along + radial * r, x: d, y: radial.cross(d) }
                     }
                     PlaneDef::AlongPath { path, at } => {
-                        let (frame, o, tw) = Self::on_path(ev, st, path, at)?;
+                        let (frame, o, tw) = self.on_path(ev, st, path, at, status)?;
                         let nz = frame.z().normalize();
                         Frame3 { origin: o, x: nz, y: tw.cross(nz) }
                     }
@@ -4454,10 +4503,10 @@ impl Engine {
                     let (first, last) = (crate::loft::middle(&sec[0]), crate::loft::middle(&sec[sec.len() - 1]));
                     let mut r = Vec::new();
                     for p in way.rails.iter().filter(|_| rails) {
-                        r.push(crate::loft::from_near(&s.path(st, p)?, first, last));
+                        r.push(crate::loft::from_near(&s.path(st, p, status)?, first, last));
                     }
                     let centre = match &way.centre {
-                        Some(p) => Some(crate::loft::from_near(&s.path(st, p)?, first, last)),
+                        Some(p) => Some(crate::loft::from_near(&s.path(st, p, status)?, first, last)),
                         None => None,
                     };
                     let mut on = [None, None];
@@ -4494,7 +4543,7 @@ impl Engine {
             FeatureKind::Sweep { sketch, profiles, path, way, op, targets } => {
                 let (frame, regions) = self.regions(st, *sketch, profiles)?;
                 // start the path at the end nearest the profile
-                let mut path = self.path(st, path)?;
+                let mut path = self.path(st, path, status)?;
                 if crate::loft::ends(&path)[1].distance(frame.origin) < crate::loft::ends(&path)[0].distance(frame.origin) - 1e-9 {
                     path = crate::loft::reversed(&path);
                 }
@@ -4513,7 +4562,7 @@ impl Engine {
                     }
                 }
                 if let Some(g) = &way.guide {
-                    let g = self.path(st, g)?;
+                    let g = self.path(st, g, status)?;
                     let start = crate::loft::ends(&path)[0];
                     let g = if crate::loft::ends(&g)[1].distance(start) < crate::loft::ends(&g)[0].distance(start) - 1e-9 { crate::loft::reversed(&g) } else { g };
                     if way.grow {
@@ -4979,7 +5028,7 @@ impl Engine {
                 let mut how = LoftHow { ruled: *ruled, closed: *closed, ..Default::default() };
                 if let [first, .., last] = &secs[..] {
                     for r in rails {
-                        how.rails.push(crate::loft::from_near(&self.path(st, r)?, crate::loft::middle(first), crate::loft::middle(last)));
+                        how.rails.push(crate::loft::from_near(&self.path(st, r, status)?, crate::loft::middle(first), crate::loft::middle(last)));
                     }
                 }
                 let out = self.kernel.sheet_loft(&secs, &how).map_err(|e| loft_error(ke(e), &how))?;
@@ -5389,8 +5438,7 @@ impl Engine {
                 if w.is_some_and(|w| w <= 0.0 || w >= r) {
                     return Err("the wall must be thinner than the pipe's radius".into());
                 }
-                let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
-                let chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
+                let (pf0, chain) = self.chain_of(st, path, status)?;
                 let first = chain.first().ok_or("the pipe path is empty")?;
                 let t2 = match *first {
                     Seg::Line { a, b, .. } => DVec2::new(b[0] - a[0], b[1] - a[1]),
@@ -5403,16 +5451,16 @@ impl Engine {
                     }
                 };
                 let s0 = first.start();
-                let o = ps.frame.to_world(DVec2::new(s0[0], s0[1]));
-                let z = (ps.frame.x * t2.x + ps.frame.y * t2.y).normalize();
-                let x = ps.frame.z().normalize();
+                let o = pf0.to_world(DVec2::new(s0[0], s0[1]));
+                let z = (pf0.x * t2.x + pf0.y * t2.y).normalize();
+                let x = pf0.z().normalize();
                 let pf = Frame3 { origin: o, x, y: z.cross(x) };
                 let region = PRegion {
                     outer: vec![PSeg::Circle { c: DVec2::ZERO, r, tag: 1 }],
                     holes: w.map(|w| vec![vec![PSeg::Circle { c: DVec2::ZERO, r: r - w, tag: 2 }]]).unwrap_or_default(),
                 };
                 let segs: Vec<PSeg> = chain.iter().map(to_pseg).collect();
-                let out = self.kernel.sweep(&pf, &[region], &(ps.frame, segs), &SweepHow::default()).map_err(ke)?;
+                let out = self.kernel.sweep(&pf, &[region], &(pf0, segs), &SweepHow::default()).map_err(ke)?;
                 let names = self.name(fid, &out, vec![])?;
                 self.apply_op(st, fid, *op, out, names, targets, status)?;
             }
@@ -5947,8 +5995,7 @@ impl Engine {
             }
             PatternKind::Path { path, count, distance, orient, run } => {
                 use construct_sketch::profile::{chain_length, chain_point};
-                let ps = st.sketches.get(&path.sketch).ok_or_else(|| format!("sketch {} is not available", path.sketch))?.clone();
-                let chain = ps.sketch.chain(&all_if_empty(&ps.sketch, &path.curves))?;
+                let (pf0, chain) = self.chain_of(st, path, status)?;
                 let n = Self::count(ev, count)?;
                 let total = chain_length(&chain);
                 if !(total > 0.0) {
@@ -6007,15 +6054,15 @@ impl Engine {
                     Ok(s.clamp(0.0, total))
                 };
                 let (p0, t0) = chain_point(&chain, from).ok_or("the pattern path is empty")?;
-                let w0 = ps.frame.to_world(DVec2::new(p0[0], p0[1]));
-                let nz = ps.frame.z().normalize();
+                let w0 = pf0.to_world(DVec2::new(p0[0], p0[1]));
+                let nz = pf0.z().normalize();
                 let a0 = t0[1].atan2(t0[0]);
                 let places = (1..n).map(place).collect::<FResult<Vec<f64>>>()?;
                 places
                     .into_iter()
                     .map(|s| {
                         let (p, t) = chain_point(&chain, s).unwrap_or((p0, t0));
-                        let w = ps.frame.to_world(DVec2::new(p[0], p[1]));
+                        let w = pf0.to_world(DVec2::new(p[0], p[1]));
                         if *orient {
                             let da = t[1].atan2(t[0]) - a0;
                             DMat4::from_translation(w) * DMat4::from_axis_angle(nz, da) * DMat4::from_translation(-w0)
