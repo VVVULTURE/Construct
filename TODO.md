@@ -73,7 +73,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [x] make an area on the spot, a box, a cylinder or a ball, without modelling a body first; it is not part of the design's parts
   - [ ] drag an area in the view, by its middle and its sides
   - [x] a step in the guide
-  - [ ] the finished solid leaves a sliver of a gap at the rim of round faces it is joined to
+  - [ ] a finished part is rounded off at the rim of round faces it lies against: flush to 7 mm of 8, up to 0.5 mm off beyond (cells of 1.5 mm)
 - [ ] Topology faster without losing detail, strength or honesty
   - [ ] no limbs that stick out and carry nothing
   - [x] the check of the finished shape (one core, minutes)
