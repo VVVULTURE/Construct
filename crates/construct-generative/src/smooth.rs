@@ -40,7 +40,7 @@ pub struct Smooth {
 /// Samples for each cell, along an edge.
 pub(crate) const FINE: usize = 2;
 /// The same for one that may only weigh so much: thinner, while it is too heavy.
-const THINNER: [f64; 5] = [0.0, -0.05, -0.1, -0.2, -0.3];
+pub(crate) const THINNER: [f64; 5] = [0.0, -0.05, -0.1, -0.2, -0.3];
 /// So high over the bed a print stands straight on it (cells).
 const FOOT: usize = 1;
 /// The first sample within the room, see [`Grid::round`].
@@ -75,11 +75,11 @@ impl Grid {
         Grid { o: origin - 1.75 * cell, step, n: dims.map(|d| (d + 4) * FINE) }
     }
 
-    fn count(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.n.iter().product()
     }
 
-    fn sample(&self, field: &[f32], origin: DVec3, cell: f64, dims: [usize; 3]) -> Vec<f32> {
+    pub fn sample(&self, field: &[f32], origin: DVec3, cell: f64, dims: [usize; 3]) -> Vec<f32> {
         let at = |i: i64, a: usize| (i >= 0 && i < dims[a] as i64).then_some(i as usize);
         // along each axis: the four cells round a sample and how far it is between the middle two
         let along: Vec<Vec<([Option<usize>; 4], f32)>> = (0..3)
@@ -103,7 +103,7 @@ impl Grid {
             .collect()
     }
 
-    fn cells(&self) -> Cells {
+    pub fn cells(&self) -> Cells {
         Cells { origin: self.o - self.step / 2.0, cell: self.step, dims: self.n }
     }
 
@@ -331,7 +331,7 @@ fn surface_field(j: &Join, q: &Joined, l: &Light, o: &Outcome, g: &Grid, with_pa
 
 /// Thin struts from every cell to the one in the layer beneath that holds it, at the lean the design
 /// was allowed: smoothing alone wears those places away.
-fn struts(field: &mut [f32], b: Build, o: &Outcome, g: &Grid) {
+pub(crate) fn struts(field: &mut [f32], b: Build, o: &Outcome, g: &Grid) {
     let c = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
     let far = b.overhang.to_radians().tan() + 1e-9;
     let r = far as i64;
@@ -371,7 +371,7 @@ fn struts(field: &mut [f32], b: Build, o: &Outcome, g: &Grid) {
 /// Smoothing rounds what a printer or a tool needs as it is. This takes away what leans out further than
 /// is printed without support, and fills what no tool gets to. `bodies` holds up and is in the way as well,
 /// and pads stay where they are, even if they begin above the bed.
-fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads: &[f32], hold: &[f32]) {
+pub(crate) fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads: &[f32], hold: &[f32]) {
     let step = [1, g.n[0], g.n[0] * g.n[1]];
     if let Some(b) = l.making.print {
         let (u, w) = ((b.axis + 1) % 3, (b.axis + 2) % 3);
@@ -730,7 +730,7 @@ impl<'a> Exact<'a> {
 }
 
 /// How far the surface of a mesh is from that of the cells, at its corners that are not in a place.
-fn furthest(m: &TriMesh, o: &Outcome, placed: &[bool]) -> f64 {
+pub(crate) fn furthest(m: &TriMesh, o: &Outcome, placed: &[bool]) -> f64 {
     let all = |at: [i64; 3]| (0..3).all(|a| at[a] >= 0 && at[a] < o.dims[a] as i64) && o.solid[((at[2] as usize) * o.dims[1] + at[1] as usize) * o.dims[0] + at[0] as usize];
     // the sides between a full and an empty cell
     let mut sides = std::collections::HashMap::<[i64; 3], Vec<[DVec3; 2]>>::new();
@@ -826,7 +826,7 @@ pub(crate) fn filled(j: &Join, q: &Joined, o: &Outcome, mesh: &TriMesh, parts: u
 
 /// Whether figures keep the limits.
 pub(crate) fn keeps(l: &Light, checked: &[Checked]) -> bool {
-    checked.iter().all(|c| c.safety >= l.asks() && c.still.iter().zip(&l.still_in).all(|(a, s)| *a <= s.1) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)))
+    checked.iter().all(|c| c.safety >= l.asks() && c.still.iter().zip(l.still.iter().map(|s| s.1).chain(l.still_in.iter().map(|s| s.1))).all(|(a, most)| *a <= most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)))
 }
 
 /// The stress in the new part `mesh` with its places, everywhere the highest of all load cases, from the
@@ -855,13 +855,24 @@ pub fn stress_of(j: &Join, q: &Joined, o: &Outcome, mesh: &TriMesh) -> Result<co
 pub(crate) fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh, parts: usize) -> Result<Vec<Checked>, String> {
     let (cells, all, _) = filled(j, q, o, mesh, parts);
     let shape = shape_of(cells.origin, cells.cell, cells.dims, &all);
+    // the corners of cells each face with a limit on its movement has
+    let mut faces: Vec<std::collections::HashSet<[i64; 3]>> = Vec::new();
+    for (patch, _) in &l.still {
+        let spot = SlidingSupport::new(patch.clone(), true, true, true);
+        let hold = construct_fea::grid_case(&q.problem.part, &j.material, cells.cell, &[], &[spot], &[])?.hold;
+        let n = cells.dims.map(|d| d + 1);
+        if hold.len() != n[0] * n[1] * n[2] {
+            return Err("the cells do not fit the part".into());
+        }
+        faces.push((0..hold.len()).filter(|e| hold[*e] != 0).map(|e| [e % n[0], e / n[0] % n[1], e / n[0] / n[1]].map(|v| v as i64)).collect());
+    }
     let mut checked = Vec::new();
     for c in &q.problem.cases {
         let mut study = construct_fea::Study::new(j.material, cells.cell);
         (study.fixed, study.sliding, study.loads, study.temperature) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone(), c.heat.as_ref().map(|h| h.rise.clone()));
         // in pieces it cannot be studied, and does not hold
         let Ok(r) = construct_fea::solve(&shape, &study) else {
-            checked.push(Checked { name: c.name.clone(), stress: f64::INFINITY, movement: f64::INFINITY, safety: 0.0, across: None, heat_alone: None, still: vec![f64::INFINITY; l.still_in.len()], frequency: l.above.map(|_| 0.0) });
+            checked.push(Checked { name: c.name.clone(), stress: f64::INFINITY, movement: f64::INFINITY, safety: 0.0, across: None, heat_alone: None, still: vec![f64::INFINITY; l.still.len() + l.still_in.len()], frequency: l.above.map(|_| 0.0) });
             continue;
         };
         let (safety, across) = super::lightest::safety_of(&r, c.yields(&j.material), &l.making);
@@ -873,14 +884,18 @@ pub(crate) fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh
             Some(_) => Some(construct_fea::modes(&shape, &j.material, cells.cell, &c.fixed, &c.sliding, 1)?.frequencies[0]),
             None => None,
         };
-        let still = l
+        let far = |on: &std::collections::HashSet<[i64; 3]>| {
+            let at = |n: usize| ((r.node_position(n) - cells.origin) / cells.cell).round().to_array().map(|v| v as i64);
+            (0..r.nodes.len()).filter(|n| on.contains(&at(*n))).map(|n| r.displacement[n].length()).reduce(f64::max).unwrap_or(f64::INFINITY)
+        };
+        let within = l
             .still_in
             .iter()
             .map(|(b, _)| {
                 let (lo, hi) = b.positions.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, c), p| { let p = DVec3::from(p.map(f64::from)); (a.min(p), c.max(p)) });
                 (0..r.nodes.len()).filter(|n| { let p = r.node_position(*n); p.cmpge(lo - 1e-6).all() && p.cmple(hi + 1e-6).all() }).map(|n| r.displacement[n].length()).reduce(f64::max).unwrap_or(f64::INFINITY)
-            })
-            .collect();
+            });
+        let still = faces.iter().map(far).chain(within).collect();
         checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety, across, heat_alone, still, frequency });
     }
     Ok(checked)

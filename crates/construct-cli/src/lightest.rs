@@ -3,7 +3,7 @@
 
 use crate::opt;
 use construct_io::generative::{MADE, made_of, making, thinnest_for};
-use construct_model::generative::{Made, Wishes};
+use construct_model::generative::{Made, Wishes, Verdict};
 use construct_generative::{Light, Most, Problem, Why, lightest};
 use construct_model::engine::Scene;
 use construct_model::{BodyId, Document, FaceRef, StressStudy};
@@ -20,17 +20,51 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
     {
         return Err(format!("{o} exists; pass --overwrite to replace it"));
     }
-    let r = lightest(&p, &l, &std::sync::atomic::AtomicBool::new(false), &mut |g| {
+    let mut r = lightest(&p, &l, &std::sync::atomic::AtomicBool::new(false), &mut |g| {
         eprint!("\rstep {} of at most {}, {:.1}% kept ", g.step, g.steps, g.kept * 100.0);
         true
     })?;
     eprintln!();
-    tell(&r, &l, &construct_generative::measure_cells(&r.outcome, &l));
+    // with --cells the shape keeps the steps of its cells
+    let smooth = if args.iter().any(|a| a == "--cells") { None } else { construct_io::generative::smooth_part_if(&p, &l, &r, &Default::default())? };
+    let cells = r.mass;
+    if let Some(s) = &smooth {
+        (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked.clone());
+    }
+    let measured = smooth.as_ref().map_or_else(|| construct_generative::measure_cells(&r.outcome, &l), |s| construct_generative::measure_part(&p, &l, &r.outcome, &s.mesh));
+    tell(&r, &l, &measured);
+    if let Some(s) = &smooth {
+        tell_smooth(s, cells);
+    }
     if let Some(o) = out {
-        std::fs::write(&o, construct_mesh::write_stl_binary(&r.outcome.shape(), "Construct lightest shape")).map_err(|e| e.to_string())?;
+        std::fs::write(&o, construct_mesh::write_stl_binary(&smooth.map_or_else(|| r.outcome.shape(), |s| s.mesh), "Construct lightest shape")).map_err(|e| e.to_string())?;
         println!("shape -> {o} (import it as a mesh to model over it)");
     }
     Ok(())
+}
+
+/// What a smooth part is, beside the cells it was made from.
+pub fn tell_smooth(s: &construct_generative::Smooth, cells: f64) {
+    let fuller = if s.fuller > 0.0 { format!("; made {:.2} mm fuller{}", s.fuller, if s.holds { " to keep the limits" } else { ", in vain" }) } else { String::new() };
+    println!("  that is the smooth part, up to {:.2} mm from its cells, which weigh {cells:.2} g{fuller}", s.off);
+    if let Some(f) = construct_io::generative::least_safety(s) {
+        println!("  with cells half as large its safety is {f:.2}");
+    }
+    match Verdict::new(s.holds, s.finer_holds) {
+        Verdict::CoarseOnly => println!("IT HOLDS WITH COARSE CELLS ONLY: with cells half as large the limits are not met; take a finer detail or ask for more safety"),
+        Verdict::CoarseTried => println!("  it holds with these cells; finer ones would be too many and were not tried"),
+        Verdict::Holds => println!("  it holds with both"),
+        Verdict::No => {}
+    }
+    if s.crossings > 0 {
+        println!("  note: its surface goes through itself in {} places; repair the mesh, or take a finer detail", s.crossings);
+    }
+    if s.hollows > 0 {
+        println!("  it has {} closed hollow{} inside", s.hollows, if s.hollows == 1 { "" } else { "s" });
+    }
+    if s.mesh.triangle_count() > 500_000 {
+        println!("  note: {} triangles; a coarser detail gives fewer", s.mesh.triangle_count());
+    }
 }
 
 /// Says what came out.

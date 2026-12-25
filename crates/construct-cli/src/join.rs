@@ -64,26 +64,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
         };
         crate::lightest::tell(&r, &l, &measured);
         if let Some(s) = &smooth {
-            let fuller = if s.fuller > 0.0 { format!("; made {:.2} mm fuller{}", s.fuller, if s.holds { " to keep the limits" } else { ", in vain" }) } else { String::new() };
-            println!("  that is the smooth part, up to {:.2} mm from its cells, which weigh {cells:.2} g{fuller}", s.off);
-            if let Some(f) = construct_io::generative::least_safety(s) {
-                println!("  with cells half as large its safety is {f:.2}");
-            }
-            match Verdict::new(s.holds, s.finer_holds) {
-                Verdict::CoarseOnly => println!("IT HOLDS WITH COARSE CELLS ONLY: with cells half as large the limits are not met; take a finer detail or ask for more safety"),
-                Verdict::CoarseTried => println!("  it holds with these cells; finer ones would be too many and were not tried"),
-                Verdict::Holds => println!("  it holds with both"),
-                Verdict::No => {}
-            }
-            if s.crossings > 0 {
-                println!("  note: its surface goes through itself in {} places; repair the mesh, or take a finer detail", s.crossings);
-            }
-            if s.hollows > 0 {
-                println!("  it has {} closed hollow{} inside", s.hollows, if s.hollows == 1 { "" } else { "s" });
-            }
-            if s.mesh.triangle_count() > 500_000 {
-                println!("  note: {} triangles; a coarser detail gives fewer", s.mesh.triangle_count());
-            }
+            crate::lightest::tell_smooth(s, cells);
         }
         if let Some(o) = &solid {
             let p = construct_io::generative::into_solid(scene, doc, (s, &j, &q, &l), &r.outcome, args.iter().any(|a| a == "--keep-places"), &Default::default(), &|d| crate::engine().recompute(d))?;

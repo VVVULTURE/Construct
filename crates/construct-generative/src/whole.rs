@@ -1,0 +1,420 @@
+//! What [`lightest`] left of a part, smooth: where material was taken away the surface follows the field
+//! the design was cut from, and everywhere else the part's own faces, edges and holes stay as they are.
+//!
+//! The net is laid round "part and design" with a point in every cell the surface goes through. Each
+//! point is then put on the surfaces near it: on one, on the edge between two, or in a corner of three.
+
+use super::join::{Cells, Join, Joined, Room};
+use super::smooth::{FINE, FINER, FULLER, Grid, Smooth, THINNER, crossings, furthest, keeps, made, struts, study};
+use super::solid::{between, faces_round, onto};
+use super::*;
+use construct_mesh::compare::Surface;
+use nalgebra::{Matrix3, Vector3};
+
+/// Normals nearer together than this belong to one surface; else there is an edge between them.
+const SAME: f64 = 0.85;
+/// The design goes on outside of the part by so many cells, so that it is the part's skin that ends it.
+const ON: usize = 3;
+/// What is less than this beneath the skin is on it (steps): a cut that runs nearly along a face would fray.
+const FRAY: f64 = 0.35;
+
+/// The part's skin, and that of the regions nothing may be in.
+struct Skins(Vec<(Surface, f64)>);
+
+impl Skins {
+    fn new(p: &Problem) -> Result<Skins, String> {
+        let one = |m: &TriMesh, side: f64| Surface::new(m).map(|s| (s, side)).ok_or_else(|| "a body has no surface".to_string());
+        Ok(Skins(std::iter::once(one(&p.part, 1.0)).chain(p.empty.iter().map(|m| one(m, -1.0))).collect::<Result<_, _>>()?))
+    }
+
+    /// The skin that ends the room next to a place: how far it is outside, where, and which way it looks.
+    fn at(&self, p: DVec3, far: f64) -> Option<(f64, DVec3, DVec3)> {
+        self.0.iter().filter_map(|(s, side)| s.nearest(p, far).map(|n| (n.off * side, n.at, n.normal * *side))).max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+}
+
+/// All that is needed to make the shape as full as is asked.
+struct Shaper<'a> {
+    l: &'a Light,
+    g: Grid,
+    skins: Skins,
+    free: Vec<f32>,
+    hold: Vec<f32>,
+    own: f32,
+}
+
+impl<'a> Shaper<'a> {
+    fn new(p: &Problem, l: &'a Light, o: &Outcome) -> Result<Shaper<'a>, String> {
+        if o.field.len() != o.solid.len() {
+            return Err("the design was kept without what a smooth shape is made from".into());
+        }
+        let g = Grid::round(o.origin, o.cell, o.dims);
+        let far = 2.0 * o.cell;
+        let mut hold = g.outside(&p.part, far);
+        for m in &p.empty {
+            hold.iter_mut().zip(g.outside(m, far)).for_each(|(a, b)| *a = a.max(-b));
+        }
+        // the design with room round it, where it goes on as it is at the part's skin
+        let dims = o.dims.map(|d| d + 2 * ON);
+        let c = Cells { origin: o.origin - ON as f64 * o.cell, cell: o.cell, dims };
+        let of = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
+        let within = |e: usize| { let at = c.at(e); (0..3).all(|a| (ON..ON + o.dims[a]).contains(&at[a])).then(|| of.id(at.map(|v| v - ON))) };
+        let mut known: Vec<bool> = (0..c.count()).map(|e| within(e).is_some_and(|e| o.part[e])).collect();
+        let mut field: Vec<f32> = (0..c.count()).map(|e| within(e).filter(|_| known[e]).map_or(0.0, |e| o.field[e])).collect();
+        let step = [1, dims[0], dims[0] * dims[1]];
+        if let Some(a) = l.making.plate {
+            // one outline all the way through
+            for e in (0..c.count()).filter(|e| c.at(*e)[a] == 0) {
+                let line = (0..dims[a]).map(|i| e + i * step[a]);
+                let in_it: Vec<f32> = line.clone().filter(|e| known[*e]).map(|e| field[e]).collect();
+                if !in_it.is_empty() {
+                    let v = in_it.iter().sum::<f32>() / in_it.len() as f32;
+                    line.for_each(|e| (field[e], known[e]) = (v, true));
+                }
+            }
+        }
+        for _ in 0..ON {
+            let more: Vec<(usize, f32)> = (0..field.len())
+                .filter(|e| !known[*e])
+                .filter_map(|e| {
+                    let at = c.at(e);
+                    let beside = (0..3).flat_map(|a| [(at[a] > 0).then(|| e - step[a]), (at[a] + 1 < dims[a]).then(|| e + step[a])]).flatten();
+                    beside.filter(|q| known[*q]).map(|q| field[q]).reduce(f32::max).map(|v| (e, v))
+                })
+                .collect();
+            for (e, v) in more {
+                (field[e], known[e]) = (v, true);
+            }
+        }
+        let scale = (l.member / PLATE) as f32;
+        let mut free: Vec<f32> = g.sample(&field, c.origin, o.cell, dims).into_iter().map(|v| (0.5 - v) * scale).collect();
+        if let Some(b) = l.making.print {
+            struts(&mut free, b, o, &g);
+        }
+        for m in &p.solid {
+            free.iter_mut().zip(g.outside(m, far)).for_each(|(a, b)| *a = a.min(b));
+        }
+        // so full that there is as much of it as of the cells
+        let wanted = o.solid.iter().filter(|s| **s).count() * FINE.pow(3);
+        let much = |by: f32| free.par_chunks(4096).zip(hold.par_chunks(4096)).map(|(f, h)| f.iter().zip(h).map(|(f, h)| (0.5 - (f - by).max(*h) / g.step as f32).clamp(0.0, 1.0) as f64).sum::<f64>()).collect::<Vec<_>>().iter().sum::<f64>();
+        let (mut lo, mut hi) = (-o.cell as f32, o.cell as f32);
+        for _ in 0..16 {
+            let mid = (lo + hi) / 2.0;
+            if much(mid) < wanted as f64 { lo = mid } else { hi = mid }
+        }
+        Ok(Shaper { l, skins: Skins::new(p)?, g, free, hold, own: (lo + hi) / 2.0 })
+    }
+
+    fn shape(&self, fuller: f64) -> Result<TriMesh, String> {
+        let g = &self.g;
+        let level = self.own + fuller as f32;
+        let before: Vec<f32> = self.free.iter().map(|v| v - level).collect();
+        let mut field: Vec<f32> = before.iter().zip(&self.hold).map(|(a, b)| a.max(*b)).collect();
+        let none = vec![f32::INFINITY; g.count()];
+        made(&mut field, self.l, g, &none, &none, &self.hold);
+        // the design by itself: as it was where the printer or the tool changed nothing
+        let design: Vec<f32> = before.iter().zip(&self.hold).zip(&field).map(|((a, h), f)| if (a.max(*h) - f).abs() < 1e-6 { *a } else { *f }).collect();
+        let (raw, faces) = faces_round(&field, g, 1, 0.0);
+        if faces.is_empty() {
+            return Err("nothing is left of the part".into());
+        }
+        let put: Vec<[DVec3; 2]> = raw.par_iter().map(|p| self.put(*p, &design)).collect();
+        // on edges and corners; where that folds the surface, only on the nearest surface, else as it was
+        let mut how = vec![0u8; raw.len()];
+        let mut mesh = TriMesh::default();
+        for _ in 0..8 {
+            let at: Vec<DVec3> = (0..raw.len()).map(|i| match how[i] { 0 => put[i][0], 1 => put[i][1], _ => raw[i] }).collect();
+            mesh = triangles(&at, &faces);
+            let bad = crossings(&mesh, g.step);
+            if bad.is_empty() {
+                break;
+            }
+            let mut changed = false;
+            for (i, h) in how.iter_mut().enumerate().filter(|(_, h)| **h < 2) {
+                if bad.iter().any(|b| b.distance(at[i]) < 1.5 * g.step) {
+                    (*h, changed) = (*h + 1, true);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Ok(without_crumbs(&mesh, (0.5 / FINE as f64 * self.l.member).powi(3)))
+    }
+
+    /// A point of the net on the edge or corner it is at, and on the nearest surface alone.
+    fn put(&self, p: DVec3, design: &[f32]) -> [DVec3; 2] {
+        let (g, step) = (&self.g, self.g.step);
+        let value = |p: DVec3| between(design, g, p);
+        // where the surface ends at the skin, and where at the design
+        let skin = |q: DVec3| self.skins.at(q, 2.0 * step).filter(|s| value(s.1).0 < 0.02 * step).map(|s| (s.1, s.2));
+        let cut = |q: DVec3| {
+            let at = onto(design, g, q);
+            let (v, slope) = value(at);
+            (v.abs() < 0.02 * step && slope.length() > 1e-3 && self.skins.at(at, 2.0 * step).is_none_or(|s| s.0 < 0.02 * step)).then(|| (at, slope.normalize()))
+        };
+        let one = match (skin(p), cut(p)) {
+            (Some(a), Some(b)) => if a.0.distance(p) <= b.0.distance(p) { a.0 } else { b.0 },
+            (Some(a), None) | (None, Some(a)) => a.0,
+            (None, None) => p,
+        };
+        // onto the skin, if it is all but there or a little outside
+        let near = |x: DVec3| self.skins.at(x, 2.0 * step).filter(|s| s.0 > -FRAY * step).map_or(x, |s| s.1);
+        let one = near(if one.distance(p) < 1.2 * step { one } else { p });
+        let mut planes: Vec<(DVec3, DVec3)> = Vec::new();
+        for k in 0..27 {
+            let q = p + DVec3::new((k % 3) as f64 - 1.0, (k / 3 % 3) as f64 - 1.0, (k / 9) as f64 - 1.0) * 0.5 * step;
+            planes.extend([skin(q), cut(q)].into_iter().flatten().filter(|s| s.0.distance(p) < 0.95 * step));
+        }
+        let edge = planes.iter().any(|a| planes.iter().any(|b| a.1.dot(b.1) < SAME));
+        if !edge {
+            return [one, one];
+        }
+        let mut x = p;
+        for _ in 0..4 {
+            let (mut a, mut b) = (Matrix3::<f64>::identity() * (1e-3 * planes.len() as f64), Vector3::<f64>::zeros());
+            for (at, n) in &planes {
+                let v = Vector3::new(n.x, n.y, n.z);
+                a += v * v.transpose();
+                b += v * n.dot(*at - x);
+            }
+            let Some(d) = a.cholesky().map(|c| c.solve(&b)) else { return [one, one] };
+            x += DVec3::new(d.x, d.y, d.z);
+        }
+        if x.distance(p) < 1.2 * step { [near(x), one] } else { [one, one] }
+    }
+}
+
+/// Four-sided faces as triangles, cut along the way that bends less.
+fn triangles(at: &[DVec3], faces: &[Vec<u32>]) -> TriMesh {
+    let up = |t: [u32; 3]| { let [a, b, c] = t.map(|i| at[i as usize]); (b - a).cross(c - a) };
+    let bend = |p: [[u32; 3]; 2]| { let [a, b] = p.map(up); if a.length().min(b.length()) < 1e-12 { -1.0 } else { a.normalize().dot(b.normalize()) } };
+    let indices = faces
+        .iter()
+        .flat_map(|f| {
+            let [a, b, c, d] = [f[0], f[1], f[2], f[3]];
+            let ways = [[[a, b, c], [a, c, d]], [[a, b, d], [b, c, d]]];
+            let k = usize::from(bend(ways[1]) > bend(ways[0]) + 1e-9);
+            ways[k].into_iter().flatten()
+        })
+        .collect();
+    TriMesh { positions: at.iter().map(|p| p.as_vec3().to_array()).collect(), indices }
+}
+
+/// The mesh without loose pieces and hollows smaller than `least` (mm³).
+fn without_crumbs(m: &TriMesh, least: f64) -> TriMesh {
+    let (of, volume) = pieces(m);
+    let keep: Vec<bool> = of.iter().map(|p| volume[p].abs() > least).collect();
+    let mut to = vec![u32::MAX; keep.len()];
+    let mut positions = Vec::new();
+    for i in (0..keep.len()).filter(|i| keep[*i]) {
+        to[i] = positions.len() as u32;
+        positions.push(m.positions[i]);
+    }
+    TriMesh { positions, indices: m.indices.chunks_exact(3).filter(|t| keep[t[0] as usize]).flatten().map(|i| to[*i as usize]).collect() }
+}
+
+/// For each corner the piece it is of, and the volume within each; below 0 for a hollow.
+fn pieces(m: &TriMesh) -> (Vec<u32>, std::collections::BTreeMap<u32, f64>) {
+    let mut to: Vec<u32> = (0..m.positions.len() as u32).collect();
+    fn root(to: &mut [u32], mut a: u32) -> u32 {
+        while to[a as usize] != a {
+            to[a as usize] = to[to[a as usize] as usize];
+            a = to[a as usize];
+        }
+        a
+    }
+    for t in m.indices.chunks_exact(3) {
+        for b in &t[1..] {
+            let (x, y) = (root(&mut to, t[0]), root(&mut to, *b));
+            to[x.max(y) as usize] = x.min(y);
+        }
+    }
+    let of: Vec<u32> = (0..to.len() as u32).map(|i| root(&mut to, i)).collect();
+    let mut volume = std::collections::BTreeMap::new();
+    for t in m.indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|i| DVec3::from(m.positions[t[i] as usize].map(f64::from)));
+        *volume.entry(of[t[0] as usize]).or_insert(0.0) += a.dot(b.cross(c)) / 6.0;
+    }
+    (of, volume)
+}
+
+/// A part without places is a join of nothing, in a room that is the part.
+fn alone(p: &Problem, l: &Light, o: &Outcome) -> (Join, Joined) {
+    let j = Join { places: vec![], cases: vec![], clear: vec![], room: Room::Body(p.part.clone()), material: p.material, cell: o.cell, member: l.member };
+    let q = Joined { problem: p.clone(), origin: o.origin, dims: o.dims, places: vec![], clear: vec![false; o.solid.len()], bodies: vec![], notes: vec![] };
+    (j, q)
+}
+
+/// Smooths what [`lightest`] left of a part, and works its figures out again.
+pub fn smooth_part(p: &Problem, l: &Light, o: &Outcome, stop: &AtomicBool) -> Result<Smooth, String> {
+    let shaper = Shaper::new(p, l, o)?;
+    let (j, q) = alone(p, l, o);
+    let full = o.part.iter().filter(|p| **p).count() as f64 * o.cell.powi(3) * p.material.density / 1000.0;
+    let volume_of = |m: &TriMesh| pieces(m).1.values().sum::<f64>();
+    let mut last = None;
+    for by in if l.weighs.is_some() { &THINNER[..] } else { &FULLER[..] } {
+        if stop.load(Relaxed) {
+            return Err(construct_fea::STOPPED.into());
+        }
+        let mesh = shaper.shape(by * o.cell)?;
+        let checked = study(&j, &q, l, o, &mesh, 1)?;
+        let mass = volume_of(&mesh) * p.material.density / 1000.0;
+        let holds = keeps(l, &checked) && l.weighs.is_none_or(|w| mass <= w.grams(full) * (1.0 + 1e-9));
+        last = Some((mesh, by * o.cell, checked, holds));
+        if holds {
+            break;
+        }
+    }
+    let (mesh, fuller, checked, holds) = last.ok_or("nothing is left of the part")?;
+    let finer = if o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(&j, &q, l, o, &mesh, 2)?) } else { None };
+    let volume = volume_of(&mesh);
+    Ok(Smooth {
+        off: furthest(&mesh, o, &vec![false; o.solid.len()]),
+        fuller,
+        volume,
+        mass: volume * p.material.density / 1000.0,
+        hollows: pieces(&mesh).1.values().filter(|v| **v < 0.0).count(),
+        crossings: crossings(&mesh, o.cell / FINE as f64).len(),
+        finer_holds: finer.as_ref().map(|f| keeps(l, f)),
+        finer,
+        checked,
+        holds,
+        mesh,
+    })
+}
+
+/// The smooth part against the way it is made, see [`measure`].
+pub fn measure_part(p: &Problem, l: &Light, o: &Outcome, mesh: &TriMesh) -> Vec<Measured> {
+    let (j, q) = alone(p, l, o);
+    measure(&j, &q, l, o, mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::*;
+    use construct_mesh::analyse;
+
+    fn light(making: Making, member: f64, steps: usize) -> Light {
+        Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member, thickest: None, steps, threads: 8 }
+    }
+
+    fn made_smooth(name: &str, p: &Problem, l: &Light) -> (Lightest, Smooth) {
+        let r = lightest(p, l, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let t = std::time::Instant::now();
+        let s = smooth_part(p, l, &r.outcome, &AtomicBool::new(false)).unwrap();
+        println!("{name}: cells {:.2} g safety {:.2}; smooth {:.2} g, {:.2} mm fuller, safety {:.2} (finer {:?}), {} triangles, {} hollows, {} crossings, up to {:.2} mm off, {:.1} s", r.mass, r.safety(), s.mass, s.fuller, s.checked[0].safety, s.finer.as_ref().map(|f| f[0].safety), s.mesh.triangle_count(), s.hollows, s.crossings, s.off, t.elapsed().as_secs_f64());
+        for m in measure_part(p, l, &r.outcome, &s.mesh) {
+            println!("  {}", m.said);
+        }
+        if let Ok(d) = std::env::var("OUT") {
+            std::fs::write(format!("{d}/{name}.stl"), construct_mesh::write_stl_binary(&s.mesh, name)).unwrap();
+        }
+        assert!(analyse(&s.mesh, 45.0).watertight(), "{name} is not closed");
+        assert_eq!(s.crossings, 0, "{name}");
+        // nothing outside of the part, and what is all but on its skin is on it
+        let skin = Surface::new(&p.part).unwrap();
+        let far: Vec<f64> = s.mesh.positions.iter().filter_map(|q| skin.nearest(DVec3::from(q.map(f64::from)), p.cell)).map(|n| n.off).collect();
+        let (out, on, about) = (far.iter().copied().fold(f64::MIN, f64::max), far.iter().filter(|d| d.abs() < 1e-4).count(), far.iter().filter(|d| d.abs() >= 1e-4 && **d > -0.1 * p.cell).count());
+        println!("  furthest out {out:.6}, {on} corners on the skin, {about} just beneath it");
+        assert!(out < 1e-3 && about * 20 < on, "{name}");
+        (r, s)
+    }
+
+    /// The area of a mesh that lies in a plane square to an axis.
+    fn flat_area(m: &TriMesh, axis: usize, at: f64) -> f64 {
+        (0..m.triangle_count()).map(|t| m.tri(t)).filter(|t| t.iter().all(|p| (p[axis] - at).abs() < 1e-4)).map(|t| (t[1] - t[0]).cross(t[2] - t[0]).length() / 2.0).sum()
+    }
+
+    #[test]
+    fn a_thinned_arm_is_smooth_and_keeps_its_faces() {
+        let p = arm(v(60.0, 20.0, 30.0), 2.0, &[v(0.0, 0.0, -3000.0)]);
+        let (r, s) = made_smooth("arm", &p, &light(Making::default(), 5.0, 60));
+        assert!(r.holds && s.holds);
+        // the held face is still all there, with its corners
+        assert!((flat_area(&s.mesh, 0, 0.0) - 600.0).abs() < 0.01, "{}", flat_area(&s.mesh, 0, 0.0));
+        for c in [v(0.0, 0.0, 0.0), v(0.0, 20.0, 0.0), v(0.0, 0.0, 30.0), v(0.0, 20.0, 30.0)] {
+            assert!(s.mesh.positions.iter().any(|q| DVec3::from(q.map(f64::from)).distance(c) < 1e-3), "{c}");
+        }
+        assert!(s.mass < 1.35 * r.mass);
+    }
+
+    /// A tube with 64 sides.
+    fn tube(outer: f64, inner: f64, high: f64) -> TriMesh {
+        let n = 64u32;
+        let mut m = TriMesh::default();
+        for i in 0..n {
+            let (s, c) = (f64::from(i) * std::f64::consts::TAU / f64::from(n)).sin_cos();
+            for (r, z) in [(outer, 0.0), (outer, high), (inner, 0.0), (inner, high)] {
+                m.positions.push([(r * c) as f32, (r * s) as f32, z as f32]);
+            }
+        }
+        for i in 0..n {
+            let [a, b, c, d] = [0, 1, 2, 3].map(|k| i * 4 + k);
+            let [e, f, g, h] = [0, 1, 2, 3].map(|k| (i + 1) % n * 4 + k);
+            for q in [[a, e, f, b], [g, c, d, h], [b, f, h, d], [e, a, c, g]] {
+                m.indices.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn a_bore_stays_round_and_its_rims_sharp() {
+        let part = tube(24.0, 8.0, 12.0);
+        assert!(analyse(&part, 45.0).watertight() && analyse(&part, 45.0).volume > 0.0);
+        let side = |r: f64, some: &dyn Fn(DVec3) -> bool| -> Patch { (0..part.triangle_count()).map(|t| part.tri(t)).filter(|t| t.iter().all(|p| (p.truncate().length() - r).abs() < 1e-3) && some((t[0] + t[1] + t[2]) / 3.0)).collect() };
+        let (held, pushed) = (side(24.0, &|p| p.x < -16.0), side(8.0, &|p| p.x > 0.0));
+        let p = Problem { part, ..arm(v(1.0, 1.0, 1.0), 1.5, &[v(0.0, 0.0, 0.0)]) };
+        let mut p = p;
+        p.cases[0].fixed = vec![held];
+        p.cases[0].loads = vec![Load::Force { patch: pushed, force: v(4000.0, 0.0, 0.0) }];
+        let (r, s) = made_smooth("bore", &p, &light(Making::default(), 4.0, 60));
+        assert!(r.holds && s.holds);
+        // on the rim of the bore, where it is loaded: corners on the top, on the wall as well
+        let rim: Vec<f64> = s.mesh.positions.iter().map(|q| DVec3::from(q.map(f64::from))).filter(|q| (q.z - 12.0).abs() < 0.2 && q.truncate().length() < 8.3 && q.x > 1.0).map(|q| (q.z - 12.0).abs()).collect();
+        let sharp = rim.iter().filter(|d| **d < 1e-3).count();
+        println!("  {sharp} of {} corners by the rim are on it", rim.len());
+        assert!(sharp >= 12 && sharp * 10 >= rim.len() * 9);
+    }
+
+    /// A limit on the movement of a face counts for the smooth part as well.
+    #[test]
+    fn a_face_that_must_not_move_far_is_asked_again() {
+        let size = v(50.0, 20.0, 20.0);
+        let mut p = arm(size, 2.5, &[v(10_000.0, 0.0, 0.0)]);
+        p.solid = vec![block(DVec3::ZERO, v(5.0, 20.0, 20.0)), block(v(45.0, 0.0, 0.0), size)];
+        let end = flat(v(50.0, 0.0, 0.0), size);
+        let l = Light { still: vec![(end, 0.02)], ..light(Making::default(), 5.0, 60) };
+        let (r, s) = made_smooth("still", &p, &l);
+        println!("  moves {:?} as cells, {:?} smooth, {:?} finer", r.checked[0].still, s.checked[0].still, s.finer.as_ref().map(|f| f[0].still.clone()));
+        for c in [&s.checked[0], &s.finer.as_ref().unwrap()[0]] {
+            assert!(c.still.len() == 1 && (c.still[0] / r.checked[0].still[0] - 1.0).abs() < 0.25);
+        }
+        // the same shape, asked for more than it can
+        let hard = Light { still: vec![(l.still[0].0.clone(), 0.5 * s.checked[0].still[0])], ..l.clone() };
+        assert!(keeps(&l, &s.checked) && !keeps(&hard, &s.checked));
+    }
+
+    /// Every way to make it is kept to by the smooth part as well, and a region that is to be empty is.
+    #[test]
+    #[ignore = "a minute optimised"]
+    fn the_smooth_part_can_still_be_made() {
+        let mut p = arm(v(60.0, 20.0, 30.0), 1.5, &[v(0.0, 0.0, -1500.0)]);
+        p.empty = vec![block(v(24.0, -1.0, 11.0), v(36.0, 21.0, 19.0))];
+        for (name, making) in [
+            ("free", Making::default()),
+            ("print", Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() }),
+            ("print60", Making { print: Some(Build { axis: 2, down: false, overhang: 30.0 }), ..Default::default() }),
+            ("mill", Making { mill: Some(Milling { from: vec![[0, 1, 0], [0, -1, 0]], radius: 3.0 }), ..Default::default() }),
+            ("plate", Making { plate: Some(1), mill: Some(Milling { from: vec![[0, 1, 0]], radius: 3.0 }), ..Default::default() }),
+        ] {
+            let l = light(making, 4.0, 80);
+            let (r, s) = made_smooth(name, &p, &l);
+            assert!(!r.holds || s.holds, "{name}");
+            let skin = Surface::new(&p.empty[0]).unwrap();
+            assert!(s.mesh.positions.iter().all(|q| skin.nearest(DVec3::from(q.map(f64::from)), 3.0).is_none_or(|n| n.off > -1e-3)), "{name} reaches into the empty region");
+        }
+    }
+}

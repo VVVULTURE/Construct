@@ -66,7 +66,8 @@ USAGE:
                   across), cnc3:+z,-z=6 (from these sides), cnc4:x=6 (round x), cnc5=6 (from any side), print:+z=45 (up is +z, no
                   wall lower than 45 degrees from the bed), print:+z=45,60% (and 60 % as strong across its layers), sheet:z=0.2
                   (through z, a cut 0.2 mm wide), mould:z (two halves opening along z, no draft), unrestricted
-                  [--thickest MM] [--iterations N] [--solid ..] [--empty ..] [--threads N] [--shape out.stl]
+                  [--thickest MM] [--iterations N] [--solid ..] [--empty ..] [--threads N] [--shape out.stl [--cells]]
+                  (smooth, with the part's own faces and holes exact; --cells: as the cells it was found with)
                   --strongest G or P%  in its place finds the highest safety factor of a part that weighs no more than G grams, or
                   P per cent of its full room; all else as with --lightest. A temperature of a study counts in both;
                   [--yield-at MPA] is the yield stress at it, else that of room temperature is taken

@@ -340,7 +340,8 @@ solid* rounds its surface a little: for a print the undersides can get too low b
 Ask for the **Lightest that holds** with a safety factor, or for the **Strongest for its weight**: the highest safety
 factor that was found for so many grams, or for a share of the full room. It is a search: *Lightest* may now and then find a
 stronger one of that weight, or a weaker one. Below a safety of 1 it is said not to hold.
-The same choice is in Simulation under *Lightest*.
+The same choice is in Simulation under *Lightest*. What that gives is smooth where material was taken
+away, and has the faces, edges and holes of your part everywhere else.
 
 Tick **warmer than when it was joined** if it gets hot or cold in use. All of it gets as warm; places that are held stand
 still and do not grow, so the new part is pressed against them. More material does not help against that: when the

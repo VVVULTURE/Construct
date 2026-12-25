@@ -452,16 +452,8 @@ impl App {
                     let Some(s) = construct_io::generative::smooth_if(&j, &q, &light, r, stop)? else {
                         return Ok(Finished { measured: construct_generative::measure_cells(&r.outcome, &light), shape: q.new_part(&r.outcome), said: format!("{} Made smooth it would not keep the limits here.", super::light::STEPS), unsure: unsure(None) });
                     };
-                    let mut said = format!("The shape is smooth, and the figures are those of a stress study of it with the cells it was found with. Its surface is up to {:.2} mm from theirs.", s.off);
-                    if s.fuller > 0.0 {
-                        said += &format!(" It was made {:.2} mm fuller than they are{}", s.fuller, if s.holds { ", to keep the limits." } else { ", and still does not keep the limits." });
-                    }
-                    if let Some(f) = construct_io::generative::least_safety(&s) {
-                        said += &format!(" With cells half as large the safety is {f:.2}: those see higher peaks in corners, and at the steps cells have on a slope. Check the final part again.");
-                    }
-                    (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked);
                     let measured = construct_generative::measure(&j, &q, &light, &r.outcome, &s.mesh);
-                    Ok(Finished { shape: s.mesh, said, unsure: unsure(s.finer_holds), measured })
+                    Ok(super::light::finished(r, s, measured))
                 })))
             });
         }
@@ -595,7 +587,7 @@ fn point_ui(ui: &mut egui::Ui, at: &mut JoinPoint, pad: &mut Pad, corner: Option
 
 /// What to say of a part that holds in the study it was found with, when a finer one was not made or
 /// does not agree.
-fn unsure(finer: Option<bool>) -> Option<&'static str> {
+pub(super) fn unsure(finer: Option<bool>) -> Option<&'static str> {
     match Verdict::new(true, finer) {
         Verdict::Holds | Verdict::No => None,
         Verdict::CoarseOnly => Some("It holds with coarse cells only: not with cells half as large"),

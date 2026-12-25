@@ -335,8 +335,29 @@ pub fn smooth_if(j: &Join, q: &Joined, l: &Light, r: &Lightest, stop: &AtomicBoo
     match construct_generative::smooth(j, q, l, &r.outcome, stop) {
         Err(e) if e == construct_fea::STOPPED => Err(e),
         Err(_) => Ok(None),
-        Ok(s) => Ok((s.holds || !r.holds).then_some(s)),
+        Ok(s) => Ok(as_cells_say(s, r)),
     }
+}
+
+/// The same for a part that material was taken from.
+pub fn smooth_part_if(p: &construct_generative::Problem, l: &Light, r: &Lightest, stop: &AtomicBool) -> Result<Option<Smooth>, String> {
+    if r.checked.iter().any(|c| !c.stress.is_finite()) {
+        return Ok(None);
+    }
+    match construct_generative::smooth_part(p, l, &r.outcome, stop) {
+        Err(e) if e == construct_fea::STOPPED => Err(e),
+        Err(_) => Ok(None),
+        Ok(s) => Ok(as_cells_say(s, r)),
+    }
+}
+
+/// What only the cells were asked for the smooth part has from them: one piece, nothing too thick, and
+/// every pocket in reach.
+fn as_cells_say(mut s: Smooth, r: &Lightest) -> Option<Smooth> {
+    let fit = r.too_thick == 0 && r.unreached == 0 && !r.apart;
+    s.holds &= fit;
+    s.finer_holds = s.finer_holds.map(|h| h && fit);
+    (s.holds || !r.holds).then_some(s)
 }
 
 /// Whether a study says how the part is made, with all numbers that takes. An outcome of an older version can be looked at

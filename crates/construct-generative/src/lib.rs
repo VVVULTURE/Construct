@@ -24,12 +24,14 @@ mod organic;
 mod solid;
 mod solver;
 mod swing;
+mod whole;
 
 pub use making::{Build, Making, Milling};
 pub use measure::{Measured, measure, measure_cells};
 pub use milling::{all_round, round, unreached};
 pub use printing::unheld;
 pub use smooth::{Smooth, smooth, smooth_mesh, stress_of};
+pub use whole::{measure_part, smooth_part};
 pub use organic::{ACROSS, Organic, organic};
 pub use solid::{OTHERS, Solid, solid};
 pub use join::{Clear, Join, JoinCase, Joined, Place, Push, Room, Spot, extent_of, join};

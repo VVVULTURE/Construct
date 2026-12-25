@@ -367,6 +367,19 @@ pub(super) struct Finished {
     pub measured: Vec<Measured>,
 }
 
+/// A smooth part in the place of its cells, with its own figures.
+pub(super) fn finished(r: &mut Lightest, s: construct_generative::Smooth, measured: Vec<Measured>) -> Finished {
+    let mut said = format!("The shape is smooth, and the figures are those of a stress study of it with the cells it was found with. Its surface is up to {:.2} mm from theirs.", s.off);
+    if s.fuller > 0.0 {
+        said += &format!(" It was made {:.2} mm fuller than they are{}", s.fuller, if s.holds { ", to keep the limits." } else { ", and still does not keep the limits." });
+    }
+    if let Some(f) = construct_io::generative::least_safety(&s) {
+        said += &format!(" With cells half as large the safety is {f:.2}: those see higher peaks in corners, and at the steps cells have on a slope. Check the final part again.");
+    }
+    (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked);
+    Finished { shape: s.mesh, said, unsure: super::joinui::unsure(s.finer_holds), measured }
+}
+
 /// What was said of a shape that has the steps of its cells.
 pub(super) const STEPS: &str = "Checked by a stress study of this shape with the same cells. It still has their steps: smooth it, model over it, and check the final part again with a finer detail.";
 
@@ -800,7 +813,14 @@ impl App {
                     w.light.member = construct_io::generative::thinnest_for(p.cell);
                 }
                 let asked = w.light.clone();
-                Ok((p, w.light, Box::new(move |r: &mut Lightest, _: &AtomicBool| Ok(Finished { shape: r.outcome.shape(), said: STEPS.into(), unsure: None, measured: construct_generative::measure_cells(&r.outcome, &asked) }))))
+                let of = p.clone();
+                Ok((p, w.light, Box::new(move |r: &mut Lightest, stop: &AtomicBool| {
+                    let Some(s) = construct_io::generative::smooth_part_if(&of, &asked, r, stop)? else {
+                        return Ok(Finished { shape: r.outcome.shape(), said: format!("{STEPS} Made smooth it would not keep the limits here."), unsure: None, measured: construct_generative::measure_cells(&r.outcome, &asked) });
+                    };
+                    let measured = construct_generative::measure_part(&of, &asked, &r.outcome, &s.mesh);
+                    Ok(finished(r, s, measured))
+                })))
             });
         }
         if l.work.take() {

@@ -305,6 +305,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * The walls of a **Rest** can have a draft, so that it comes out of a mould.
 * Sweep, Pipe, Loft, Pattern on Path and planes and points along a path can run along the **edges of a body**: no sketch is needed for a path, guide, rail or centreline that is there already.
 * **Mesh to Form**, in the Mesh workspace, and `construct organic`: a rounded mesh, such as a scan or a sculpture, becomes a smooth solid whose cage can be edited.
+* **Lightest gives a smooth part** in the place of small cubes: the faces, edges and holes of your part stay exact, and only where material was taken away the surface is new. Its figures are worked out again on the smooth shape, also with cells half as large. `--cells` gives the cubes.
 * Generative design and Lightest always ask **how the part is made** and work nothing out before that: CNC 2D, 3, 4 or 5 axis with the diameter of the tool, 3D print with the lowest overhang angle from the bed, a sheet with the width of the cut, a two-part mould, or unrestricted.
 * The finished part is measured against the way it is made, and what misses is told with its size. Prints stand flat on the bed, and their strength across the layers can be given.
 * On the command line `--made` takes the place of `--mill`, `--print` and `--plate`.
