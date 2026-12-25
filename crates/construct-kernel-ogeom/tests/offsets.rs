@@ -525,3 +525,187 @@ fn pegs_and_blind_holes_are_used_up_with_their_ends() {
         }
     }
 }
+
+/// A bump a little larger than the shell is thick: what is left of it inside hangs on by a thin neck, which no face says.
+/// The hollow goes without it, the wall is thicker there, and a warning says so. One that is large enough has its hollow.
+#[test]
+fn a_bump_a_little_larger_than_the_shell_is_filled() {
+    let s = DVec3::new(39.0, 22.8, 11.7);
+    for kind in ["ball", "rod"] {
+        for (r, t, low) in [(1.5, 1.2, true), (1.0, 0.8, true), (3.0, 1.6, true), (3.0, 0.8, false)] {
+            for open in [false, true] {
+                for up in [0.0, 0.2] {
+                    let mut k = OgeomSession::new();
+                    let b = k.primitive(&Primitive::Box { dx: s.x, dy: s.y, dz: s.z }, &Frame3::WORLD).unwrap().body;
+                    let bump = match kind {
+                        "ball" => k.primitive(&Primitive::Sphere { r }, &Frame3 { origin: DVec3::new(15.0, 11.0, s.z + up), ..Frame3::WORLD }),
+                        _ => k.primitive(&Primitive::Cylinder { r, h: 10.0 }, &Frame3 { origin: DVec3::new(10.0, 11.0, s.z + up), x: DVec3::Y, y: DVec3::Z }),
+                    };
+                    let b = k.boolean(b, bump.unwrap().body, BoolOp::Union).unwrap().body;
+                    let down: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| open && k.face_info(*f).is_ok_and(|i| i.normal.z < -0.9 && i.point.z < 0.1)).collect();
+                    let right = k.mass(b).unwrap().volume - (s - 2.0 * t + DVec3::Z * if open { t } else { 0.0 }).element_product();
+                    let told = format!("{kind} {r} {t} {open} {up}");
+                    let o = k.shell(b, &down, t).unwrap_or_else(|e| panic!("{told}: {e}"));
+                    let now = k.mass(o.body).unwrap().volume;
+                    assert!(k.check(o.body).unwrap().is_empty(), "{told}");
+                    assert_eq!(o.warnings.iter().any(|w| w.contains("small bump")), low, "{told}: {:?}", o.warnings);
+                    // (its own hollow makes the wall lighter)
+                    assert!(if low { (now - right).abs() < 1e-4 } else { now < right - 1.0 }, "{told}: {now} for {right}");
+                }
+            }
+        }
+    }
+}
+
+/// A side in two halves that lean 4 degrees against each other, one of them open, walls outward. The wall of the other ends
+/// in the plane of the opening, 8.6 up at 0.6 thick: a lower opening is covered all over, and that is refused.
+#[test]
+fn an_opening_covered_by_a_wall_is_refused() {
+    for (high, covered) in [(5.0, true), (7.0, true), (14.0, false)] {
+        for square in [false, true] {
+            let mut k = OgeomSession::new();
+            let b = k.primitive(&Primitive::Box { dx: 38.0, dy: 24.0, dz: high }, &Frame3::WORLD).unwrap().body;
+            let sides: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).is_ok_and(|i| i.normal.z.abs() < 0.1)).collect();
+            let b = k.draft(b, &sides, &Frame3::WORLD, DVec3::Z, -2.0f64.to_radians()).unwrap().body;
+            let copy = k.transform(b, &DMat4::from_scale(DVec3::new(1.0, 1.0, -1.0))).unwrap().body;
+            let b = k.boolean(b, copy, BoolOp::Union).unwrap().body;
+            // the upper half of the side at x, or the top, which its walls meet nearly square
+            let open: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).is_ok_and(|i| i.point.z > 1.0 && if square { i.normal.z > 0.9 } else { i.normal.x > 0.9 })).collect();
+            assert_eq!(open.len(), 1);
+            match k.shell(b, &open, -0.6) {
+                Ok(o) => assert!((square || !covered) && k.check(o.body).unwrap().is_empty(), "{high} {square}"),
+                Err(e) => assert!(!square && covered && e.to_string().contains("covers an opening all over"), "{high} {square}: {e}"),
+            }
+        }
+    }
+}
+
+/// Walls of nearly half the thickness leave a slit, and a slit is open. Of exactly half, or as thick as what is under the
+/// opening, they leave nothing: that is refused, or there is no hollow there and the rest is right.
+#[test]
+fn walls_that_leave_a_slit_or_nothing() {
+    let mut refused = 0;
+    for (wide, gap) in [(0.8, 0.02), (0.8, 0.002), (0.8, 2e-5), (0.8, 0.0), (0.8, -2e-9), (0.8, -0.02), (3.0, 0.002), (3.0, 0.0)] {
+        let t = (wide - gap) / 2.0;
+        for open in [false, true] {
+            for kind in ["plate", "pipe", "hollow"] {
+                let mut k = OgeomSession::new();
+                let (b, was, right) = match kind {
+                    "plate" => (k.primitive(&Primitive::Box { dx: wide, dy: 15.0, dz: 20.0 }, &Frame3::WORLD).unwrap().body, wide * 300.0, gap * (15.0 - 2.0 * t) * (20.0 - if open { t } else { 2.0 * t })),
+                    "pipe" => {
+                        let b = k.primitive(&Primitive::Cylinder { r: 6.0, h: 20.0 }, &Frame3::WORLD).unwrap().body;
+                        let c = k.primitive(&Primitive::Cylinder { r: 6.0 - wide, h: 22.0 }, &Frame3 { origin: -DVec3::Z, ..Frame3::WORLD }).unwrap().body;
+                        let ring = |a: f64, b: f64| PI * (a * a - b * b);
+                        (k.boolean(b, c, BoolOp::Subtract).unwrap().body, ring(6.0, 6.0 - wide) * 20.0, ring(6.0 - t, 6.0 - wide + t) * (20.0 - if open { t } else { 2.0 * t }))
+                    }
+                    // hollowed out before; its bottom goes half as deep as it is thick, where there is no slit any more
+                    _ => {
+                        let b = k.primitive(&Primitive::Box { dx: 18.0, dy: 15.0, dz: 20.0 }, &Frame3::WORLD).unwrap().body;
+                        let inner = DVec3::new(18.0, 15.0, 20.0) - 2.0 * wide;
+                        (k.shell(b, &[], wide).unwrap().body, 5400.0 - inner.element_product(), f64::NAN)
+                    }
+                };
+                let face: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| open && k.face_info(*f).is_ok_and(|i| i.normal.z < -0.9 && i.point.z < 1e-6)).collect();
+                let told = format!("{kind} {wide} {gap} {open}");
+                assert!((k.mass(b).unwrap().volume - was).abs() < 1e-6, "{told}");
+                match k.shell(b, &face, t) {
+                    Ok(o) if kind == "hollow" => assert!(k.check(o.body).unwrap().is_empty() && (open || gap > 0.0), "{told}"),
+                    Ok(o) => {
+                        let (now, about) = { let m = k.mass(o.body).unwrap(); (m.volume, m.about) };
+                        // (a ring of 0.002 is weighed on its mesh, and says so)
+                        assert!(gap > 0.0 && ((now - was + right).abs() < 1e-5 || (about && gap < 0.003)) && k.check(o.body).unwrap().is_empty(), "{told}: {now} for {}", was - right);
+                    }
+                    Err(e) => {
+                        assert!(gap < 1e-4, "{told}: {e}");
+                        refused += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused >= 16, "{refused}");
+}
+
+/// Where a round face closes on itself there is no edge, and nothing to round.
+#[test]
+fn a_seam_is_not_rounded() {
+    let mut k = OgeomSession::new();
+    let b = k.primitive(&Primitive::Cylinder { r: 6.0, h: 20.0 }, &Frame3::WORLD).unwrap().body;
+    let (seams, rims): (Vec<EdgeH>, Vec<EdgeH>) = k.edges(b).unwrap().into_iter().partition(|e| k.edge_faces(b, *e).unwrap().len() == 1);
+    assert_eq!((seams.len(), rims.len()), (1, 2));
+    for made in [k.fillet(b, &seams, 1.0), k.chamfer(b, &[rims[0], seams[0]], 1.0)] {
+        assert!(made.is_err_and(|e| e.to_string().contains("there is no edge")));
+    }
+    assert!(k.fillet(b, &rims, 1.0).is_ok());
+}
+
+/// The faces that are not drawn as large as they are.
+fn drawn_wrong(k: &mut OgeomSession, b: BodyH) -> Vec<String> {
+    let m = k.tessellate(b, Quality { chord: 0.001, angle: 0.04 }).unwrap();
+    let at = |n: u32| DVec3::from(m.positions[n as usize].map(f64::from));
+    let mut drawn = vec![0.0; m.faces.len()];
+    for (t, f) in m.indices.chunks_exact(3).zip(&m.tri_face) {
+        drawn[*f as usize] += (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length() / 2.0;
+    }
+    let all = m.faces.iter().zip(drawn).map(|(f, d)| (k.face_info(*f).unwrap(), d));
+    all.filter(|(i, d)| (i.area - d).abs() > 0.004 * i.area + 1e-3).map(|(i, d)| format!("{:?} at {:.2}: {:.4}, drawn {d:.4}", i.kind, i.point, i.area)).collect()
+}
+
+/// Between a boss and a hole with slanted walls a short curved edge is left on the side of the plate. An offset that is
+/// longer than that edge turned it round, and the outline of the side ran back over itself.
+#[test]
+fn a_curved_edge_that_is_used_up_is_noticed() {
+    let (mut made, mut refused) = (0, 0);
+    for y in [14.6, 14.9, 15.2] {
+        for d in [0.05, 0.1, 0.2, 0.3, 0.4, 0.6] {
+            let mut k = OgeomSession::new();
+            let at = |y: f64, z: f64| Frame3 { origin: DVec3::new(24.4, y, z), ..Frame3::WORLD };
+            let b = k.primitive(&Primitive::Box { dx: 26.5, dy: 24.4, dz: 7.5 }, &Frame3::WORLD).unwrap().body;
+            let c = k.primitive(&Primitive::Cylinder { r: 2.7, h: 13.9 }, &at(18.2, 1.2)).unwrap().body;
+            let b = k.boolean(b, c, BoolOp::Union).unwrap().body;
+            let c = k.primitive(&Primitive::Cone { r1: 5.8, r2: 3.0, h: 9.7 }, &at(y, 3.8)).unwrap().body;
+            let b = k.boolean(b, c, BoolOp::Subtract).unwrap().body;
+            match k.offset_body(b, d, false) {
+                Ok(o) => {
+                    assert_eq!(drawn_wrong(&mut k, o.body), Vec::<String>::new(), "{y} {d}");
+                    made += 1;
+                }
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(made > 0 && refused > 0, "{made} {refused}");
+}
+
+/// A rod near a corner of a plate, offset rounded: where its wall, moved out, crosses the round of an edge, flat pieces of
+/// the top were left standing beyond the edge. Every place of the skin is as far from the body as asked, or it is refused.
+#[test]
+fn no_flat_pieces_are_left_beyond_a_rounded_edge() {
+    let (mut made, mut refused) = (0, 0);
+    let (size, r) = (DVec3::new(37.9, 25.3, 12.4), 1.9);
+    for far in [1.3, 5.0] {
+        for inset in [0.3, 1.0, 1.8, 2.2] {
+            for d in [0.5, 1.9] {
+                let mut k = OgeomSession::new();
+                let b = k.primitive(&Primitive::Box { dx: size.x, dy: size.y, dz: size.z }, &Frame3::WORLD).unwrap().body;
+                let foot = DVec3::new(inset + r, size.y - far - r, 1.1);
+                let c = k.primitive(&Primitive::Cylinder { r, h: 13.6 }, &Frame3 { origin: foot, ..Frame3::WORLD }).unwrap().body;
+                let b = k.boolean(b, c, BoolOp::Union).unwrap().body;
+                let Ok(o) = k.offset_body(b, d, true) else {
+                    refused += 1;
+                    continue;
+                };
+                let m = k.tessellate(o.body, Quality { chord: 0.01, angle: 0.15 }).unwrap();
+                for t in m.indices.chunks_exact(3) {
+                    let p = t.iter().map(|i| DVec3::from(m.positions[*i as usize].map(f64::from))).sum::<DVec3>() / 3.0;
+                    let v = p - foot;
+                    let rod = (v.truncate().length() - r).max(0.0).hypot((v.z - 13.6).max(-v.z).max(0.0));
+                    let off = p.distance(p.clamp(DVec3::ZERO, size)).min(rod);
+                    assert!((off - d).abs() < 0.03, "{far} {inset} {d}: {off} at {p:.3}");
+                }
+                made += 1;
+            }
+        }
+    }
+    assert!(made > 3 && refused > 0, "{made} {refused}");
+}

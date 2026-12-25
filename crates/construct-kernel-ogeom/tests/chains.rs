@@ -29,6 +29,8 @@ impl Dice {
     }
 }
 
+/// Seconds; anything longer is told.
+const SLOW: f64 = 5.0;
 /// How far a drawn skin may be from the true one, and a little.
 const SLACK: f64 = 0.03;
 /// By how much of itself a face may be drawn smaller than it is.
@@ -327,7 +329,16 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
     }
     let mut tried = HashSet::new();
     for _ in 0..7 {
-        let Step(told, o, mut no) = match step(&mut k, &mut d, b, &skin) {
+        // (what of it takes long, on bodies as small as these)
+        let since = std::time::Instant::now();
+        let slow = |what: &str, since: std::time::Instant, told: &str| {
+            if since.elapsed().as_secs_f64() > SLOW {
+                println!("CHAIN {seed} SLOW: {what} {:.0} s: {told}", since.elapsed().as_secs_f64());
+            }
+        };
+        let made = step(&mut k, &mut d, b, &skin);
+        slow("the step", since, match &made { Ok(s) => &s.0, Err(e) => e });
+        let Step(told, o, mut no) = match made {
             Ok(s) => s,
             Err(e) if e.starts_with("WRONG") => {
                 wrong.push((false, e));
@@ -340,8 +351,13 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
                 continue;
             }
         };
+        let since = std::time::Instant::now();
         let said = k.check(o).unwrap();
+        slow("the check after", since, &told);
+        let since = std::time::Instant::now();
         let mass = k.mass(o);
+        slow("the volume after", since, &told);
+        let since = std::time::Instant::now();
         let mut next = None;
         match (Skin::of(&mut k, o), &mass) {
             (Ok(s), Ok(m)) => {
@@ -360,6 +376,7 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
             (Err(e), _) => no.push(e),
             (_, Err(e)) => no.push(format!("no volume: {e}")),
         }
+        slow("the drawing after", since, &told);
         // (the app asks the check after these, and refuses)
         if !said.is_empty() && ["offset", "shell", "draft", "delete"].iter().any(|w| told.starts_with(w)) {
             if no.is_empty() {

@@ -485,8 +485,47 @@ fn shell_past_rounds(
     join: Join,
     tol: Tolerances,
 ) -> OgeomResult<Option<Built>> {
+    shell_past(model, solid, removed, thickness, join, &[], tol)
+}
+
+/// Construct: [`make_thick_solid`] with walls inward, as if the solid had no
+/// `bumps`, which stay on the outside: small ones the wall is not thick enough
+/// to use up, where what is left of the hollow in them would hang on by less
+/// than a face can say. The wall is thicker there.
+///
+/// # Errors
+///
+/// As [`make_thick_solid`], and if the bumps do not come away.
+pub fn make_thick_solid_past(
+    model: &mut Model,
+    solid: &Shape,
+    removed: &[Shape],
+    thickness: f64,
+    bumps: &[Shape],
+    tol: Tolerances,
+) -> OgeomResult<Built> {
+    match shell_past(model, solid, removed, thickness, Join::Intersection, bumps, tol)? {
+        Some(built) => Ok(built),
+        None => ogeom_bail!(Construction, "the bumps do not come away from the solid"),
+    }
+}
+
+fn shell_past(
+    model: &mut Model,
+    solid: &Shape,
+    removed: &[Shape],
+    thickness: f64,
+    join: Join,
+    bumps: &[Shape],
+    tol: Tolerances,
+) -> OgeomResult<Option<Built>> {
     let skip: Vec<TShapeId> = removed.iter().map(Shape::node).collect();
-    let rounds = consumed_rounds(model, solid, &skip, thickness.abs(), thickness < 0.0, tol)?;
+    let mut rounds = consumed_rounds(model, solid, &skip, thickness.abs(), thickness < 0.0, tol)?;
+    for bump in bumps {
+        if !rounds.iter().any(|r| r.is_same(bump)) {
+            rounds.push(bump.clone());
+        }
+    }
     if rounds.is_empty() {
         return Ok(None);
     }
@@ -590,7 +629,9 @@ pub fn offset_shape_with(
 /// Construct: refuses the rounds of a rounded offset that do not stand
 /// `reach` from `solid` all over. Beside a step lower than the offset the ball
 /// that rounds the moved step's edge also stands on the wall behind it, and
-/// the round cut into that wall, which the offset leaves flat.
+/// the round cut into that wall, which the offset leaves flat. And where a
+/// wall crosses a rounded edge, a flat piece beyond the edge can be left over:
+/// its corners stand right, its middle does not.
 fn keeps_its_distance(
     model: &Model,
     solid: &Shape,
@@ -606,10 +647,23 @@ fn keeps_its_distance(
     }
     let mut places: Vec<Point> = Vec::new();
     for face in explore_unique(model, &rounded.shape, ShapeType::Face)? {
-        if kept.contains(&face.node()) {
+        let flat = match model.node(&face).map(ogeom_topo::TShape::data) {
+            Some(NodeData::Face(data)) => {
+                matches!(model.geometry().surface(data.surface), Some(SurfaceGeometry::Plane(_)))
+            }
+            _ => false,
+        };
+        if kept.contains(&face.node()) && !flat {
             continue;
         }
         let mesh = ogeom_mesh::triangulate_face(model, &face, ogeom_mesh::Deflection::default(), tol)?;
+        if flat {
+            let every = mesh.triangles.len().div_ceil(PLACES).max(1);
+            places.extend(mesh.triangles.iter().step_by(every).map(|t| {
+                let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+                a + ((b - a) + (c - a)) / 3.0
+            }));
+        }
         let every = mesh.positions.len().div_ceil(PLACES).max(1);
         places.extend(mesh.positions.iter().step_by(every));
     }
@@ -2832,6 +2886,21 @@ fn rebuilt_in(
                                 (moved.reversed(), lo + hi - ta, lo + hi - tb)
                             }
                         };
+                        // Construct: an edge runs on the same side of its two
+                        // faces wherever they move. One that comes out the
+                        // other way round has been used up: its ends have
+                        // passed each other, and the outline of its faces
+                        // would run back over itself there.
+                        if runs_back(
+                            model,
+                            &prepared,
+                            (sides[0], sides[1]),
+                            (&curve, range),
+                            (&moved, (ta, tb)),
+                            tol,
+                        )? {
+                            ogeom_bail!(Construction, "the offset collapses an edge");
+                        }
                         let built =
                             make_edge_between(model, moved, (ta, tb), &v_from, &v_to, tol)?.shape;
                         let own = solved_miss.max(slop);
@@ -3743,6 +3812,53 @@ const NEAR_TANGENT_SHARE: f64 = 1e-3;
 /// How far `at` stands off a moved support. An analytic support's distance
 /// is its own; a projection is clamped to the surface's parameter window
 /// and measures the window's edge where the point lies past it.
+/// Construct: whether an edge between two moved faces runs the other way round
+/// than it did, told by the side of the faces it runs on: its heading against
+/// the cross product of their normals. Where the faces are near tangent that
+/// says nothing, and the answer is no.
+fn runs_back(
+    model: &Model,
+    prepared: &[Prepared],
+    sides: (usize, usize),
+    was: (&Curve, (f64, f64)),
+    now: (&Curve, (f64, f64)),
+    tol: Tolerances,
+) -> OgeomResult<bool> {
+    use ogeom_geom::Surface as _;
+    let heading = |(curve, range): (&Curve, (f64, f64)), old: bool| -> OgeomResult<Option<f64>> {
+        let t = f64::midpoint(range.0, range.1);
+        let (at, along) = (curve.point_at(t, tol)?, curve.d1_at(t, tol)?);
+        let mut n = [Vector::new(0.0, 0.0, 0.0); 2];
+        for (n, fi) in n.iter_mut().zip([sides.0, sides.1]) {
+            let prep = &prepared[fi];
+            let before = match model.node(&prep.shape).map(ogeom_topo::TShape::data) {
+                Some(NodeData::Face(data)) => model.geometry().surface(data.surface),
+                _ => None,
+            };
+            let Some(surface) = (if old { before } else { Some(&prep.surface) }) else {
+                return Ok(None);
+            };
+            let on = ogeom_algo::project_on_surface(surface, at, 32, tol)?;
+            if on.distance > 1e-3 {
+                return Ok(None);
+            }
+            let (du, dv) = surface.d1_at(on.parameters.0, on.parameters.1, tol)?;
+            let up = du.cross(dv);
+            if up.magnitude() <= tol.confusion() {
+                return Ok(None);
+            }
+            *n = up / up.magnitude();
+        }
+        let across = n[0].cross(n[1]);
+        let size = across.magnitude() * along.magnitude();
+        Ok((across.magnitude() > 0.05 && size > 0.0).then(|| along.dot(across) / size))
+    };
+    Ok(match (heading(was, true)?, heading(now, false)?) {
+        (Some(a), Some(b)) => a * b < -0.25,
+        _ => false,
+    })
+}
+
 fn support_distance(
     prepared: &[Prepared],
     fi: usize,

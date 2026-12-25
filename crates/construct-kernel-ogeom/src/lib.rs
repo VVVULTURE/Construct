@@ -1202,9 +1202,16 @@ impl OgeomSession {
     }
 
     /// The edges, and with an arc the rest of its circle between the same faces: a rim that is in
-    /// several arcs is one to whoever clicks it. None of those in `but`.
+    /// several arcs is one to whoever clicks it. None of those in `but`. Refused for a seam, which is
+    /// no edge of the body.
     fn whole_rims(&mut self, body: BodyH, edges: &[EdgeH], but: &[EdgeH]) -> KResult<Vec<EdgeH>> {
         const NEAR: f64 = 1e-7;
+        let seams = self.seams_of(self.shape(body)?)?;
+        for e in edges {
+            if seams.contains_key(&SameKey(self.shape(*e)?.clone())) {
+                return Err(KernelError::Invalid("a round face closes on itself along this line: there is no edge".into()));
+            }
+        }
         let arc = |k: &Self, e: EdgeH| k.edge_info(e).ok().and_then(|i| i.circle.map(|c| (i.start, i.end, c))).filter(|a| a.0.distance(a.1) > NEAR);
         let mut out = edges.to_vec();
         let picked: Vec<EdgeH> = edges.iter().copied().filter(|e| arc(self, *e).is_some()).collect();
@@ -1370,6 +1377,172 @@ impl OgeomSession {
             Err(_) if !both => Err(KernelError::Failed("a face beside the edges is used up exactly".into())),
             closed => closed,
         }
+    }
+
+    /// The balls and rods that stand out of a flat face of the body by more than walls inward are thick, but not by so much
+    /// that what is left of them inside still meets the moved face.
+    fn low_bumps(&mut self, body: BodyH, thick: f64) -> KResult<Vec<Shape>> {
+        let mut low = vec![];
+        if thick < 0.0 {
+            return Ok(low);
+        }
+        let infos: Vec<(FaceH, FaceInfo)> = self.faces(body)?.into_iter().map(|f| Ok((f, self.face_info(f)?))).collect::<KResult<_>>()?;
+        let edges = self.edge_face_map(body)?;
+        for (f, i) in &infos {
+            let (SurfaceKind::Sphere | SurfaceKind::Cylinder, Some((c, a, r))) = (i.kind, i.axis) else { continue };
+            let out = i.point - c;
+            let out = if i.kind == SurfaceKind::Sphere { out } else { out - a * out.dot(a) };
+            if out.dot(i.normal) < 0.0 || r <= thick {
+                continue;
+            }
+            let beside = edges.iter().filter(|(_, fs)| fs.contains(f)).flat_map(|(_, fs)| fs).filter(|g| *g != f);
+            let far = beside.filter_map(|g| infos.iter().find(|i| i.0 == *g)).any(|(_, g)| {
+                let along = i.kind == SurfaceKind::Sphere || g.normal.dot(a).abs() < 1e-9;
+                g.kind == SurfaceKind::Plane && along && ((c - g.point).dot(g.normal) + thick).abs() >= r - thick
+            });
+            if far {
+                low.push(self.shape(*f)?.clone());
+            }
+        }
+        Ok(low)
+    }
+
+    /// Whether a flat face that was to be open is covered by walls all over: a wall ends where its outside meets the
+    /// plane of the opening, and one that leans only a little against it does not get there. Whatever is left open, and
+    /// be it a slit, counts as open. Faces in one plane that touch, all to be open, are one opening.
+    fn covered(&mut self, body: BodyH, open: &[FaceH], shell: BodyH, thick: f64) -> KResult<bool> {
+        let i = self.face_info(open[0])?;
+        if i.kind != SurfaceKind::Plane {
+            return Ok(false);
+        }
+        let x = i.normal.any_orthonormal_vector();
+        let y = i.normal.cross(x);
+        // the triangles in the plane of the opening, all wound the same way
+        let flat = |m: &BodyMesh, of: Option<&[FaceH]>| -> Vec<[DVec2; 3]> {
+            let at = |n: u32| DVec3::from(m.positions[n as usize].map(f64::from)) - i.point;
+            let tris = m.indices.chunks_exact(3).zip(&m.tri_face).filter(|(_, f)| of.is_none_or(|o| o.contains(&m.faces[**f as usize])));
+            let tris = tris.map(|(t, _)| [at(t[0]), at(t[1]), at(t[2])]).filter(|t| t.iter().all(|q| q.dot(i.normal).abs() < 1e-4));
+            tris.map(|t| t.map(|q| DVec2::new(q.dot(x), q.dot(y))))
+                .filter_map(|[a, b, c]| match (b - a).perp_dot(c - a) { d if d > 0.0 => Some([a, b, c]), d if d < 0.0 => Some([a, c, b]), _ => None })
+                .collect()
+        };
+        let size = |p: &[DVec2]| (1..p.len().max(2) - 1).map(|n| (p[n] - p[0]).perp_dot(p[n + 1] - p[0]) / 2.0).sum::<f64>();
+        let hole = flat(&self.tessellate(body, Quality::default())?, Some(open));
+        let walls = flat(&self.tessellate(shell, Quality::default())?, None);
+        let (mut all, mut left) = (0.0, 0.0);
+        for t in &hole {
+            all += size(t);
+            left += size(t);
+            for w in &walls {
+                // what is left of the wall's triangle inside the other
+                let mut p = w.to_vec();
+                for n in 0..3 {
+                    let (a, along) = (t[n], t[(n + 1) % 3] - t[n]);
+                    let side = |q: DVec2| along.perp_dot(q - a);
+                    let mut cut = Vec::with_capacity(p.len() + 1);
+                    for k in 0..p.len() {
+                        let (q, r) = (p[k], p[(k + 1) % p.len()]);
+                        let (u, v) = (side(q), side(r));
+                        if u >= 0.0 {
+                            cut.push(q);
+                        }
+                        if (u > 0.0 && v < 0.0) || (u < 0.0 && v > 0.0) {
+                            cut.push(q + (r - q) * (u / (u - v)));
+                        }
+                    }
+                    p = cut;
+                }
+                left -= size(&p);
+            }
+        }
+        if all == 0.0 || left > 1e-5 * all {
+            return Ok(false);
+        }
+        // the drawing of an arc is a little beside it, and a slit may be narrower than that: walls inward end in the plane,
+        // and what they leave of it is known exactly
+        let there = |b: BodyH| -> KResult<f64> {
+            let all = self.faces(b)?.into_iter().map(|f| self.face_info(f)).collect::<KResult<Vec<_>>>()?;
+            Ok(all.iter().filter(|j| j.kind == SurfaceKind::Plane && j.normal.dot(i.normal) > 1.0 - 1e-9 && (j.point - i.point).dot(i.normal).abs() < 1e-6).map(|j| j.area).sum())
+        };
+        Ok(thick < 0.0 || there(body)? - there(shell)? < 1e-6)
+    }
+
+    /// The faces, those together that lie in one plane and touch.
+    fn openings(&self, body: BodyH, faces: &[FaceH]) -> KResult<Vec<Vec<FaceH>>> {
+        let beside = self.edge_face_map(body)?;
+        let mut left = faces.to_vec();
+        let mut out = vec![];
+        while let Some(first) = left.pop() {
+            let i = self.face_info(first)?;
+            let (mut run, mut at) = (vec![first], 0);
+            while at < run.len() {
+                let here = run[at];
+                for g in beside.iter().filter(|(_, f)| f.contains(&here)).flat_map(|(_, f)| f) {
+                    let Some(n) = left.iter().position(|f| f == g) else { continue };
+                    let j = self.face_info(*g)?;
+                    if i.kind == SurfaceKind::Plane && j.kind == i.kind && j.normal.dot(i.normal) > 1.0 - 1e-9 && (j.point - i.point).dot(i.normal).abs() < 1e-6 {
+                        run.push(left.swap_remove(n));
+                    }
+                }
+                at += 1;
+            }
+            out.push(run);
+        }
+        Ok(out)
+    }
+
+    /// Whether walls of this thickness meet exactly somewhere, back to back: what is between two faces is as thick as the
+    /// walls that grow from them.
+    fn walls_meet(&self, body: BodyH, open: &[FaceH], thick: f64) -> KResult<bool> {
+        const NEAR: f64 = 1e-6;
+        let all: Vec<(f64, FaceInfo)> = self.faces(body)?.into_iter().map(|f| Ok((if open.contains(&f) { 0.0 } else { thick }, self.face_info(f)?))).collect::<KResult<_>>()?;
+        // (outward, its radius; into the hole, that less than nothing)
+        let round = |i: &FaceInfo| i.axis.map(|(c, a, r)| {
+            let q = i.point - c;
+            let q = if i.kind == SurfaceKind::Sphere { q } else { q - a * q.dot(a) };
+            (c, a, if q.dot(i.normal) < 0.0 { -r } else { r })
+        });
+        for (n, (t, i)) in all.iter().enumerate() {
+            for (u, j) in &all[..n] {
+                let walls = t + u;
+                if walls == 0.0 || i.kind != j.kind {
+                    continue;
+                }
+                let between = match i.kind {
+                    SurfaceKind::Plane if i.normal.dot(j.normal) < -1.0 + 1e-12 => (i.point - j.point).dot(i.normal),
+                    SurfaceKind::Cylinder | SurfaceKind::Sphere => match (round(i), round(j)) {
+                        (Some((c, a, r)), Some((d, b, q))) if r * q < 0.0 => {
+                            let off = if i.kind == SurfaceKind::Sphere { (c - d).length() } else { (c - d).cross(a).length().max(a.cross(b).length()) };
+                            if off > NEAR { continue }
+                            r + q
+                        }
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                if (between - walls).abs() < NEAR {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a body has a face of no width, or a flat one that is not drawn as large as it is.
+    fn has_folded_faces(&mut self, body: BodyH) -> KResult<bool> {
+        let m = self.tessellate(body, Quality::default())?;
+        let mut drawn = vec![0.0; m.faces.len()];
+        let at = |n: u32| DVec3::from(m.positions[n as usize].map(f64::from));
+        for (t, f) in m.indices.chunks_exact(3).zip(&m.tri_face) {
+            drawn[*f as usize] += (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length() / 2.0;
+        }
+        for (f, d) in m.faces.iter().zip(drawn) {
+            let i = self.face_info(*f)?;
+            if i.area < 1e-5 || (i.kind == SurfaceKind::Plane && (i.area - d).abs() > 0.05 * i.area) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// What moves the faces of a solid, and where that is refused, the same on the solid with the pieces of each flat or
@@ -2378,8 +2551,27 @@ impl KernelSession for OgeomSession {
         }
         let (s, fs, es) = self.body_faces_edges(body)?;
         let removed: Vec<Shape> = open.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-        let built = self.or_in_one_piece(&s, &removed, |m, s, removed| ogeom::offset::make_thick_solid(m, s, removed, thickness, T))?;
-        self.finish(built, &fs, &es)
+        let (built, low) = match self.or_in_one_piece(&s, &removed, |m, s, removed| ogeom::offset::make_thick_solid(m, s, removed, thickness, T)) {
+            Ok(built) => (built, false),
+            Err(e) => {
+                let bumps = self.low_bumps(body, thickness)?;
+                let past = if bumps.is_empty() { None } else { ogeom_offset::make_thick_solid_past(&mut self.model, &s, &removed, thickness, &bumps, T).ok() };
+                (past.ok_or(e)?, true)
+            }
+        };
+        let mut out = self.finish(built, &fs, &es)?;
+        if low {
+            out.warnings.push("the hollow does not reach into a small bump; the wall is thicker there".into());
+        }
+        for f in self.openings(body, open)? {
+            if self.covered(body, &f, out.body, thickness)? {
+                return Err(KernelError::Failed("a wall covers an opening all over".into()));
+            }
+        }
+        if self.walls_meet(body, open, thickness)? && self.has_folded_faces(out.body)? {
+            return Err(KernelError::Failed("walls that meet exactly run through each other".into()));
+        }
+        Ok(out)
     }
 
     fn transform(&mut self, body: BodyH, m: &DMat4) -> KResult<OpOut> {

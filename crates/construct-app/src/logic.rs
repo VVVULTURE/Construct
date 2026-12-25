@@ -1733,3 +1733,65 @@ fn preferences_do_what_they_say() {
     assert_eq!(r.a.doc.units, construct_params::LengthUnit::Millimetre);
     assert_eq!(r.a.ui_cfg.new_design().units, construct_params::LengthUnit::Inch);
 }
+
+/// A profile laid nearly half round a post has walls with no exact sum. Selected by a double-click, the body says "about"
+/// at its figures in the window, and why; before that step it does not.
+#[test]
+fn figures_that_are_not_exact_say_about() {
+    // all that can be read on the window, each with its place
+    fn read(r: &mut Run) -> Vec<(String, egui::Rect)> {
+        r.ctx.enable_accesskit();
+        r.frame(vec![]);
+        let of = |n: &egui::accesskit::Node| Some((n.label().or(n.value())?.to_string(), n.bounds().map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)))?));
+        r.nodes.iter().filter_map(of).collect()
+    }
+    fn body_at(r: &mut Run, p: DVec3) -> Vec<(String, egui::Rect)> {
+        r.shown();
+        r.click_on(p);
+        let q = r.a.viewport_rect.min + { let q = r.a.cam.project(p, r.a.viewport_size).unwrap(); egui::vec2(q.x as f32, q.y as f32) };
+        // the second right after it
+        for pressed in [true, false] {
+            r.frame(vec![egui::Event::PointerButton { pos: q, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        assert!(matches!(&r.a.sel[..], [Sel::Body(_)]), "{:?}", r.a.sel);
+        read(r)
+    }
+    let line = |all: &[(String, egui::Rect)], start: &str| all.iter().find(|t| t.0.starts_with(start)).unwrap_or_else(|| panic!("no {start} in {all:?}")).clone();
+    let mut r = Run::new();
+    let kind = PrimitiveKind::Cylinder { radius: "2.5".into(), height: "14".into() };
+    let post = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0".into(), "0".into(), "0".into()], op: BodyOp::NewBody, targets: vec![] }, index: None }).unwrap().feature.unwrap();
+    let body = BodyId(post, 0);
+    r.shown();
+    r.a.fit();
+    let top = DVec3::new(0.0, 0.0, 14.0);
+    let plain = body_at(&mut r, top);
+    assert_eq!(line(&plain, "Volume").0, "Volume 274.8894 mm³");
+    for what in ["Volume about", "Area about", "Centroid about"] {
+        assert!(!plain.iter().any(|t| t.0.starts_with(what)), "{what}");
+    }
+    let s = r.a.scene.clone().unwrap();
+    let b = s.body(body).unwrap();
+    let side = b.mesh.indices.chunks(3).position(|t| { let z = t.iter().map(|i| b.mesh.positions[*i as usize][2]); z.clone().fold(f32::MIN, f32::max) - z.fold(f32::MAX, f32::min) > 1.0 }).unwrap();
+    let face = FaceRef { body, name: b.face_names[b.mesh.tri_face[side] as usize].clone(), hint: None };
+    let mut sketch = construct_model::sketch::Sketch2d::default();
+    let [p, q, t] = [[-3.75, 5.0], [3.75, 5.0], [0.0, 7.0]].map(|p| sketch.add_point(p[0], p[1]));
+    for (a, b) in [(p, q), (q, t), (t, p)] {
+        sketch.add_line(a, b);
+    }
+    let sketch = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XZ), sketch, projected: vec![] }, index: None }).unwrap().feature.unwrap();
+    r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Emboss { sketch, profiles: vec![], faces: vec![face], depth: "0.7".into(), flip: false, shift: Default::default(), turn: String::new(), wrap: true }, index: None }).unwrap();
+    r.shown();
+    r.key(egui::Key::Escape, egui::Modifiers::NONE);
+    let now = body_at(&mut r, top);
+    // 274.889357 and 7.5 times (3.2 squared less 2.5 squared) over 5
+    let volume = line(&now, "Volume");
+    assert_eq!(volume.0, "Volume about 280.8744 mm³");
+    line(&now, "Area about");
+    line(&now, "Centroid about");
+    // why, for who asks
+    r.frame(vec![egui::Event::PointerMoved(volume.1.center())]);
+    for _ in 0..20 {
+        r.frame(vec![]);
+    }
+    assert!(read(&mut r).iter().any(|t| t.0.contains("no exact sum")), "{:?}", read(&mut r));
+}

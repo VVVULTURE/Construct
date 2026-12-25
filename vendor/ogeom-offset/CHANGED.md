@@ -103,3 +103,13 @@ A cylinder that a move uses up goes with its flat ends (`without_rounds` in `src
 without it alone: a peg, a blind hole, a rod that lies in a face. They were refused. The tests are
 `pegs_and_blind_holes_are_used_up_with_their_ends` and `a_bump_smaller_than_the_shell_is_thick_stays` in
 `construct-kernel-ogeom/tests/offsets.rs`.
+
+`make_thick_solid_past`: a shell inward as if small bumps were not there, for bumps the wall nearly fills (Construct's kernel
+says which, and warns). The test is `a_bump_a_little_larger_than_the_shell_is_filled`.
+
+A curved edge that comes out of a move the other way round is refused (`runs_back`), as a straight one is that has no
+length left: the outline of its faces ran back over itself. The test is `a_curved_edge_that_is_used_up_is_noticed`.
+
+`keeps_its_distance` looks at the middles of flat faces too: pieces left over beyond a rounded edge have their corners at
+the right distance. The test is `no_flat_pieces_are_left_beyond_a_rounded_edge`. All in
+`construct-kernel-ogeom/tests/offsets.rs`.
