@@ -227,3 +227,31 @@ fn rounds_that_meet_in_a_ball_come_off() {
         }
     }
 }
+
+/// A disc rounded on one rim and then on the other by half its height: no wall is left between them,
+/// and what there is can be drawn.
+#[test]
+fn a_disc_rounded_all_round_in_two_steps_can_be_seen() {
+    use std::f64::consts::PI;
+    for (r, h) in [(5.0, 4.0), (10.0, 6.0), (5.0, 2.0)] {
+        for first in [0.0, h] {
+            let mut k = OgeomSession::new();
+            let q = h / 2.0;
+            let mut b = k.primitive(&Primitive::Cylinder { r, h }, &Frame3::WORLD).unwrap().body;
+            for z in [first, h - first] {
+                let rim: Vec<EdgeH> = k.edges(b).unwrap().into_iter().filter(|e| k.edge_info(*e).is_ok_and(|i| i.circle.is_some() && (i.mid.z - z).abs() < 1e-9)).collect();
+                b = k.fillet(b, &rim, q).unwrap().body;
+            }
+            // what a round leaves out of a square corner, and how far the middle of that is from it
+            let (out, mid) = ((1.0 - PI / 4.0) * q * q, q * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI));
+            let right = PI * r * r * h - 4.0 * PI * (r - mid) * out;
+            let is = k.mass(b).unwrap().volume;
+            assert!((is - right).abs() < 1e-6 && k.check(b).unwrap().is_empty(), "{is} for {right}");
+            assert_eq!(k.faces(b).unwrap().len(), 3);
+            let m = k.tessellate(b, Quality { chord: 0.01, angle: 0.1 }).unwrap();
+            let at = |i: u32| glam::DVec3::from(m.positions[i as usize].map(f64::from));
+            let drawn: f64 = m.indices.chunks_exact(3).map(|t| at(t[0]).dot(at(t[1]).cross(at(t[2]))) / 6.0).sum();
+            assert!((drawn - right).abs() < 0.01 * right, "{drawn} for {right}");
+        }
+    }
+}

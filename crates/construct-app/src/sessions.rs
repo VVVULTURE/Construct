@@ -174,6 +174,8 @@ const THIRD: u64 = 2_000_000;
 
 /// From here on: skins between bodies, and rims rounded in one go.
 const SKINS: u64 = 4_000_000;
+/// From here on: rounds of every kind by the panel, and walls made of what was rounded.
+const ROUNDS: u64 = 5_000_000;
 
 struct Dice(u64);
 
@@ -391,6 +393,64 @@ fn skin_round(d: &mut Dice) -> Vec<Step> {
     v
 }
 
+/// Rounds as the panel offers them: kinds, further sets, full rounds and corners, on edges and faces
+/// clicked at random; then walls thinner and thicker than they are, and the round changed after that.
+fn rounds_round(d: &mut Dice) -> Vec<Step> {
+    const SIZES: [&str; 8] = ["0.5", "1", "1.5", "2 mm", "3", "0.8", "width / 5", "6"];
+    let mut v = vec![Step::Bodies(d.next())];
+    let some = |d: &mut Dice, v: &mut Vec<Step>, n: usize| {
+        for _ in 0..n {
+            let at = if d.below(4) == 0 { Aim::Face(d.next() as u32) } else { Aim::Edge(d.next() as u32) };
+            v.push(Step::Click(at, false));
+        }
+    };
+    let turn = |d: &mut Dice, v: &mut Vec<Step>| {
+        for _ in 0..d.below(4) {
+            v.push(match d.below(9) {
+                0..4 => Step::Mark(["round0-kind", "round1-kind", "round2-kind"][d.below(3)], d.next() as u32, How::Once),
+                4 => Step::Mark(["round0-flip", "round1-flip"][d.below(2)], 0, How::Once),
+                5 => Step::Mark(["round-rolling", "round-setback"][d.below(2)], 0, How::Once),
+                6 => Step::Mark(["round-gone", "round-set"][d.below(2)], d.next() as u32, How::Once),
+                7 => Step::Dialog(d.part(), d.part()),
+                _ => Step::Type(SIZES[d.below(8)]),
+            });
+        }
+    };
+    for _ in 0..1 + d.below(2) {
+        v.push(Step::Tool("fillet"));
+        if d.below(4) == 0 {
+            v.extend([Step::Mark("round-full", 0, How::Once), Step::Click(Aim::Face(d.next() as u32), false)]);
+            if d.below(2) == 0 {
+                v.push(Step::Mark("round-other", 0, How::Once));
+            }
+        } else {
+            let n = 1 + d.below(3);
+            some(d, &mut v, n);
+            v.push(Step::Type(SIZES[d.below(8)]));
+            turn(d, &mut v);
+            for _ in 0..d.below(3) {
+                v.push(Step::Mark("round-more", 0, How::Once));
+                let n = 1 + d.below(2);
+                some(d, &mut v, n);
+                turn(d, &mut v);
+            }
+        }
+        v.push(Step::Ok);
+        if d.below(3) == 0 {
+            v.extend([Step::Undo, Step::Redo]);
+        }
+    }
+    if d.below(2) == 0 {
+        v.extend([Step::Click(Aim::Face(d.next() as u32), false), Step::Tool(["shell", "offsetbody", "mirror", "chamfer"][d.below(4)]), Step::Click(Aim::Face(d.next() as u32), false), Step::Type(["0.4", "1", "2", "3", "-1"][d.below(5)]), Step::Ok]);
+    }
+    if d.below(3) == 0 {
+        v.push(Step::Menu(d.next() as u32, "edit"));
+        turn(d, &mut v);
+        v.push(Step::Ok);
+    }
+    v
+}
+
 /// The bodies for it: some way from each other, round and square, with and without rounded
 /// edges, and surfaces.
 fn bodies(d: &mut Dice, first: u32) -> Vec<FeatureKind> {
@@ -475,6 +535,41 @@ fn skins_hold(doc: &Document) -> Result<usize, String> {
             }
         }
         good += 1;
+    }
+    Ok(good)
+}
+
+/// Each round, and each wall made after one, that says it is one left a sound body with the volume its
+/// mesh has.
+fn rounds_hold(doc: &Document) -> Result<usize, String> {
+    let mut e = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    construct_io::wire_engine(&mut e);
+    let mut good = 0;
+    let mut were = std::collections::BTreeSet::new();
+    for (i, f) in doc.features.iter().enumerate() {
+        let s = e.recompute(&Document { rollback: (i + 1 < doc.features.len()).then_some(i + 1), ..doc.clone() });
+        let made = matches!(f.kind, FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::Shell { .. } | FeatureKind::OffsetBody { .. });
+        let ok = !f.suppressed && s.status.get(&f.id).is_some_and(|s| s.ok());
+        let mut unsound = std::collections::BTreeSet::new();
+        for b in &s.bodies {
+            let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind else { continue };
+            if !b.problems.is_empty() {
+                unsound.insert(b.id);
+            }
+            if !made || !ok || were.contains(&b.id) {
+                continue;
+            }
+            if let Some(p) = b.problems.first() {
+                return Err(format!("{} left {} not sound: {p}", f.name, b.name));
+            }
+            let at = |i: u32| DVec3::from(b.mesh.positions[i as usize].map(f64::from));
+            let by_mesh: f64 = b.mesh.indices.chunks_exact(3).map(|t| at(t[0]).dot(at(t[1]).cross(at(t[2]))) / 6.0).sum();
+            if (by_mesh - m.volume).abs() > 0.02 * m.volume + 0.1 * m.area {
+                return Err(format!("{} left {} with a volume of {:.3}, and {by_mesh:.3} by its mesh", f.name, b.name, m.volume));
+            }
+        }
+        were = unsound;
+        good += usize::from(made && ok);
     }
     Ok(good)
 }
@@ -585,6 +680,9 @@ fn source(dir: &Path, name: &str, size: u32) {
 /// sessions are the ones they always were.
 fn plan(seed: u64) -> Vec<Step> {
     let mut d = Dice(seed);
+    if seed >= ROUNDS {
+        return rounds_round(&mut d);
+    }
     if seed >= SKINS {
         return skin_round(&mut d);
     }
@@ -1454,6 +1552,14 @@ fn session(seed: u64, steps: &[Step], seen: &mut Seen) -> Result<(), String> {
         0 => {}
         n => *seen.made.entry("Skins that hold".into()).or_default() += n,
     }
+    if seed >= ROUNDS {
+        let good = rounds_hold(&last).inspect_err(|_| {
+            if std::env::var_os("CONSTRUCT_TELL").is_some() {
+                println!("{}", json(&last));
+            }
+        })?;
+        *seen.made.entry("Rounds that hold".into()).or_default() += good;
+    }
     baking_holds(&last, seed, seen)?;
     if (MILLING..SKINS).contains(&seed) {
         // every setup, from the file, with an engine that knows nothing yet
@@ -1547,7 +1653,7 @@ fn shorten(seed: u64, mut steps: Vec<Step>, fault: String) -> (Vec<Step>, String
 /// A few in every run of the tests.
 #[test]
 fn a_few_random_sessions() {
-    for seed in (0..14).chain(SECOND..SECOND + 14).chain(THIRD..THIRD + 8).chain(MILLING..MILLING + 6).chain(SKINS..SKINS + 10).chain([10767]) {
+    for seed in (0..14).chain(SECOND..SECOND + 14).chain(THIRD..THIRD + 8).chain(MILLING..MILLING + 6).chain(SKINS..SKINS + 10).chain(ROUNDS..ROUNDS + 10).chain([10767]) {
         if let Err(e) = tried(seed, &plan(seed), &mut Seen::default()) {
             let (steps, e) = shorten(seed, plan(seed), e);
             panic!("session {seed}: {e}\n{steps:#?}");

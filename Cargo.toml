@@ -43,6 +43,7 @@ zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 # see vendor/ogeom-hlr/CHANGED.md
 [patch.crates-io]
 ogeom-hlr = { path = "vendor/ogeom-hlr" }
+ogeom-geom = { path = "vendor/ogeom-geom" }
 ogeom-algo = { path = "vendor/ogeom-algo" }
 ogeom-offset = { path = "vendor/ogeom-offset" }
 ogeom-bool = { path = "vendor/ogeom-bool" }

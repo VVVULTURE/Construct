@@ -2679,8 +2679,6 @@ dependencies = [
 [[package]]
 name = "ogeom-geom"
 version = "0.24.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c0929b84cc1e2792de7ec558d7c88d52afa3849e4cdeedc4d6e9c0931df013f"
 dependencies = [
  "nalgebra",
  "ogeom-core",

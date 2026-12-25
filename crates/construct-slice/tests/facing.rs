@@ -26,7 +26,7 @@ fn mesh(cubes: &Cubes) -> TriMesh {
     m
 }
 
-/// The area cut out, in mm², whichever way the faces look.
+/// The area cut out half way up, in mm², whichever way the faces look.
 #[test]
 fn faces_that_look_the_wrong_way_change_no_layer() {
     let z = [0.0; 3];
@@ -42,7 +42,7 @@ fn faces_that_look_the_wrong_way_change_no_layer() {
     ];
     for (what, right, cubes) in &cases {
         let kerf = 0.02;
-        let loops = profile_cut(&mesh(cubes), &CutSettings { kerf, ..Default::default() }).unwrap().0;
+        let loops = profile_cut(&mesh(cubes), &CutSettings { kerf, z: Some(5.0), ..Default::default() }).unwrap().0;
         // what lies in another is a hole in it
         let round = |l: &[glam::DVec2]| (0..l.len()).map(|k| l[k].perp_dot(l[(k + 1) % l.len()])).sum::<f64>().abs() / 2.0;
         let has = |l: &[glam::DVec2], p: glam::DVec2| (0..l.len()).filter(|k| { let (a, b) = (l[*k], l[(k + 1) % l.len()]); (a.y <= p.y) != (b.y <= p.y) && a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) < p.x }).count() % 2 == 1;

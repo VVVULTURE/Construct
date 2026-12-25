@@ -1098,7 +1098,7 @@ impl OgeomSession {
     }
 
     /// Rounds or bevels on both rims of a wall that just meet leave a ring of no width between
-    /// them, which is taken out.
+    /// them, which is taken out. The other rim may have been rounded by a step before.
     fn without_rings(&mut self, body: BodyH, edges: &[EdgeH], out: OpOut) -> KResult<OpOut> {
         let mut beside: HashMap<FaceH, usize> = HashMap::new();
         for e in edges {
@@ -1107,16 +1107,23 @@ impl OgeomSession {
             }
         }
         let mut gone = vec![];
+        let mut both = false;
         for (f, from) in &out.lineage.faces {
-            if !from.iter().any(|p| matches!(p, Parent::Face(f) if beside.get(f).is_some_and(|n| *n > 1))) {
-                continue;
-            }
-            let round = self.face_edges(*f)?.iter().map(|e| self.edge_info(*e).map(|i| i.length)).sum::<KResult<f64>>()?;
+            let Some(rims) = from.iter().filter_map(|p| if let Parent::Face(f) = p { beside.get(f) } else { None }).max() else { continue };
+            // (the seam of such a ring has no length, and nothing to say)
+            let round: f64 = self.face_edges(*f)?.iter().filter_map(|e| self.edge_info(*e).ok()).map(|i| i.length).sum();
             if self.face_info(*f)?.area < 1e-6 * round {
                 gone.push(*f);
+                both |= *rims > 1;
             }
         }
-        if gone.is_empty() { Ok(out) } else { self.closed_over(&out, &gone) }
+        if gone.is_empty() {
+            return Ok(out);
+        }
+        match self.closed_over(&out, &gone) {
+            Err(_) if !both => Ok(out),
+            closed => closed,
+        }
     }
 
     /// A solid without some faces of no width, sewn together where they were.

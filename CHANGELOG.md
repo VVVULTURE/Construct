@@ -310,6 +310,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `mill`, `cut`, `nest`, `turn` and `finish` refuse options they do not know.
 * Nested parts inside a hole are cut before that hole.
 * **Milling, turning and cutting, important:** make programs from earlier versions again.
+* Fixed: a disc whose two rims were rounded in two steps could not be seen.
 * Fixed: a mirrored part with a rounded boss, and some other rounded parts, came out with a wrong volume (up to 1.4 %). They are worked out anew and are right now.
 * Offset Body refuses distances at which faces run into each other, where it gave a wrong body before.
 * Fillets on plates with many holes are much faster (200 holes: 7 s instead of 176 s).
