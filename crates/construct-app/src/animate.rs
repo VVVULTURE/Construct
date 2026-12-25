@@ -1174,7 +1174,7 @@ mod tests {
     /// made for it.
     #[test]
     fn bodies_at_their_places_look_as_if_made_there() {
-        let _alone = super::super::frames::alone();
+        let Some(_alone) = super::super::frames::alone() else { return };
         let mut cards = 0;
         for rs in super::super::frames::cards() {
             cards += 1;
@@ -1226,7 +1226,7 @@ mod tests {
     /// movement; and the grain of wood goes with its body.
     #[test]
     fn a_moved_body_is_picked_where_it_is_and_keeps_its_grain() {
-        let _alone = super::super::frames::alone();
+        let Some(_alone) = super::super::frames::alone() else { return };
         let (mut r, ids) = stage();
         r.a.stage_to(1.0);
         frames(&mut r, 2);
@@ -1277,7 +1277,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement: CONSTRUCT_LARGE=1000000 cargo test -p construct-app moving_bodies -- --ignored --nocapture"]
     fn how_long_moving_bodies_take() {
-        let _alone = super::super::frames::alone();
+        let Some(_alone) = super::super::frames::alone() else { return };
         let Some(rs) = super::super::frames::card() else { return eprintln!("no graphics card") };
         let screen = super::super::frames::Screen::new(rs);
         let size = std::env::var("CONSTRUCT_LARGE").unwrap_or("1000000".into());

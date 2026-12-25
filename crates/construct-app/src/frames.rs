@@ -15,11 +15,26 @@ fn at_once<T>(f: impl Future<Output = T>) -> T {
     }
 }
 
-/// Held by each test with a graphics card, as its first: one at a time. A driver was seen to stop
-/// for good where one thread asked for a device while another used its own.
-pub(super) fn alone() -> std::sync::MutexGuard<'static, ()> {
+/// Asked for by each test with a graphics card, as its first: one at a time, and each in a program of its own. It gives
+/// nothing where the test was run that way already, and is to end then.
+///
+/// A driver was seen to stop for good where one thread asked for a device while another used its own. And NVIDIA's (621.47)
+/// broke the program down with all tests in it, on a thread of its own, in half of the runs while others computed beside
+/// it; with nothing but these tests in the program it did not in ten.
+pub(super) fn alone() -> Option<std::sync::MutexGuard<'static, ()>> {
+    const HERE: &str = "CONSTRUCT_TEST_ALONE";
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
+    let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // the test's name is its thread's, but where only one thread is allowed: then nothing else goes on either
+    let thread = std::thread::current();
+    let name = thread.name().filter(|n| n.contains("::"));
+    let (Some(name), None) = (name, std::env::var_os(HERE)) else { return Some(one) };
+    let out = std::process::Command::new(std::env::current_exe().unwrap()).args([name, "--exact", "--include-ignored", "--nocapture"]).env(HERE, "1").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    print!("{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{name} in a program of its own: {}", out.status);
+    assert!(said.contains("1 passed"), "{name} was not found");
+    None
 }
 
 /// A graphics card as the window has it, or none.
@@ -191,7 +206,7 @@ impl Screen {
 /// taken away.
 #[test]
 fn the_view_shows_pictures_where_they_are() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     use construct_model::decal::{BodyPicture, Decal};
     let Some(rs) = card().filter(|rs| construct_render::gpu::can_trace(&rs.adapter)) else { return eprintln!("no graphics card: not tested") };
     let png = |w: u32, h: u32, px: &[[u8; 4]]| {
@@ -250,7 +265,7 @@ fn the_view_shows_pictures_where_they_are() {
 /// in its sampling leaves no specks.
 #[test]
 fn a_black_picture_has_no_specks() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     use construct_model::decal::BodyPicture;
     let Some(rs) = card().filter(|rs| construct_render::gpu::can_trace(&rs.adapter)) else { return eprintln!("no graphics card: not tested") };
     let mut png = vec![];
@@ -279,7 +294,7 @@ fn a_black_picture_has_no_specks() {
 /// own backend. The depth texture is used as egui makes the window's.
 #[test]
 fn the_whole_window_is_drawn_on_opengl() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     let limits = wgpu::Limits { max_texture_dimension_2d: 8192, ..wgpu::Limits::downlevel_webgl2_defaults() };
     let seen = [wgpu::Backends::PRIMARY, wgpu::Backends::GL].map(|backends| {
         let rs = card_with(limits.clone(), backends).filter(|rs| construct_render::gpu::can_trace(&rs.adapter))?;
@@ -304,7 +319,7 @@ fn the_whole_window_is_drawn_on_opengl() {
 /// starts, and a body with a picture is drawn, plain.
 #[test]
 fn a_device_without_storage_buffers_shows_bodies_plain() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     let limits = wgpu::Limits { max_texture_dimension_2d: 8192, ..wgpu::Limits::downlevel_webgl2_defaults() };
     assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
     // such a device of the card's own backend, and OpenGL itself where there is one
@@ -372,7 +387,7 @@ fn median(mut v: Vec<f64>) -> [f64; 3] {
 #[test]
 #[ignore = "a measurement: cargo test -p construct-app how_long -- --ignored --nocapture"]
 fn how_long_a_frame_takes() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     // CONSTRUCT_PICTURE: with that picture all over it; CONSTRUCT_LIGHT: in the light of the render,
     // with its shadows if it is "shadows"
     let Some(rs) = card() else { return eprintln!("no graphics card") };
@@ -465,7 +480,7 @@ pub(super) fn large(size: &str) -> Run {
 #[test]
 #[ignore = "a measurement: CONSTRUCT_LARGE=1000000 cargo test -p construct-app large_design -- --ignored --nocapture"]
 fn how_a_large_design_does() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     let Some(rs) = card() else { return eprintln!("no graphics card") };
     let size = std::env::var("CONSTRUCT_LARGE").unwrap_or("1000000".into());
     let at = Instant::now();
@@ -583,7 +598,7 @@ fn boxes_leave_nothing_out() {
 /// kinds of graphics.
 #[test]
 fn what_is_marked_has_that_colour_and_nothing_else_changes() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     // OpenGL does not give the last of 255 steps the same each time, for the same drawing too
     let apart = |a: &[[u8; 3]], b: &[[u8; 3]]| a.iter().zip(b).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 1)).count();
     let mut cards = 0;
@@ -644,7 +659,7 @@ fn what_is_marked_has_that_colour_and_nothing_else_changes() {
 /// show.
 #[test]
 fn clear_materials_are_seen_through() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     use construct_model::look::Surface;
     let mut cards = 0;
     for rs in [card(), card_with(wgpu::Limits::downlevel_webgl2_defaults(), wgpu::Backends::GL)].into_iter().flatten() {
@@ -718,7 +733,7 @@ fn clear_materials_are_seen_through() {
 /// The axes are seen all along, not a line of the grid in their place, wherever one looks.
 #[test]
 fn the_axes_are_not_lost_in_the_grid() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     let Some(rs) = card() else { return eprintln!("no graphics card: not tested") };
     let screen = Screen::new(rs);
     let mut r = Run::new();
@@ -742,7 +757,7 @@ fn the_axes_are_not_lost_in_the_grid() {
 /// neither shades nor mirrors itself.
 #[test]
 fn the_view_can_have_the_light_of_the_render() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     use construct_model::look::Surface;
     let block = 10usize;
     let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
@@ -856,7 +871,7 @@ fn shading_part(r: &mut Run) -> BodyId {
 /// CONSTRUCT_DESIGN: another design, of one body.
 #[test]
 fn a_part_shades_itself_in_the_light_of_the_render() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     use construct_model::look::Surface;
     let block = 4usize;
     let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
@@ -948,7 +963,7 @@ fn a_part_shades_itself_in_the_light_of_the_render() {
 #[test]
 #[ignore = "pictures to look at"]
 fn pictures_of_the_shaded_view() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     let Some(rs) = card() else { return eprintln!("no graphics card") };
     let mut r = Run::new();
     if let Some(p) = std::env::var_os("CONSTRUCT_DESIGN") {
@@ -980,7 +995,7 @@ fn pictures_of_the_shaded_view() {
 /// A shadow goes with the body that casts it, is gone with it, and what is clear casts none.
 #[test]
 fn shadows_go_with_their_bodies() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     use construct_model::look::Surface;
     for rs in lighting() {
         let mut r = Run::new();
@@ -1034,7 +1049,7 @@ fn shadows_go_with_their_bodies() {
 /// CONSTRUCT_PICTURES: a folder to put them side by side in; CONSTRUCT_DESIGN: another design.
 #[test]
 fn the_ground_has_the_shadow_of_the_traced_picture() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     let block = 4usize;
     let (w, h) = (SIZE[0] as usize / block, SIZE[1] as usize / block);
     let mut all: Vec<Screen> = lighting().map(Screen::new).collect();
@@ -1128,7 +1143,7 @@ fn the_ground_has_the_shadow_of_the_traced_picture() {
 /// CONSTRUCT_SOFTWARE=1 the first card is one that is worked out by the processor.
 #[test]
 fn the_card_times_the_view_itself() {
-    let _alone = alone();
+    let Some(_alone) = alone() else { return };
     for rs in cards() {
         let name = format!("{} ({:?})", rs.adapter.get_info().name, rs.adapter.get_info().backend);
         if crate::clock::features(rs.device.features()).is_empty() {
