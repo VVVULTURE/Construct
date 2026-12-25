@@ -145,7 +145,7 @@ pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &
             if to { (w.safety, w.fills) = (String::new(), "30".into()) } else { w.safety = "2".into() }
         }
         if to {
-            let grams = !w.weighs.is_empty() || ui.data(|d| d.get_temp::<bool>(egui::Id::new("light-grams"))).unwrap_or(false) && w.fills.is_empty();
+            let grams = !w.weighs.is_empty() || ui.data(|d| d.get_temp::<bool>(egui::Id::unique("light-grams"))).unwrap_or(false) && w.fills.is_empty();
             let mut in_grams = grams;
             ui.horizontal_wrapped(|ui| {
                 ui.label("It may weigh no more than");
@@ -156,7 +156,7 @@ pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &
                 ui.selectable_value(&mut in_grams, false, "% of its full room");
             });
             if in_grams != grams {
-                ui.data_mut(|d| d.insert_temp(egui::Id::new("light-grams"), in_grams));
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique("light-grams"), in_grams));
                 (w.weighs, w.fills) = (String::new(), String::new());
             }
             ui.label(RichText::new("With all that has to stay. It gets the highest safety factor that was found for that weight, over all load cases; read below whether that is enough.").weak().small());

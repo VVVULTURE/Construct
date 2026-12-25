@@ -174,6 +174,13 @@ Zebra Analysis (reflection stripes that kink where faces are not tangent).
 
 ## Parts moulded in plastic
 
+## Scans and sculptures
+
+In the Mesh workspace, **Mesh to Form** makes a smooth solid of a rounded mesh: a scan, or something sculpted. Choose how
+many faces go along its longest side, *Work it out*, read how far the form is off the mesh, and *Add to the design*.
+Double-click the new step to pull on its cage. Holes in the mesh are closed first. Sharp edges come out rounded; for parts
+with flat faces and sharp edges use Mesh to B-Rep.
+
 DESIGN > INSPECT > **Compare Scan** holds a scanned or printed part against its model. Choose the model and the scan,
 a mesh in the design or a file (STL, OBJ, 3MF, in millimetres), say what is good enough and press *Compare*. The scan is
 laid onto the model however it is turned; choose *From where it is* when the part looks alike from several sides. Green is
