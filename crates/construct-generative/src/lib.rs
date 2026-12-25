@@ -22,7 +22,6 @@ mod printing;
 mod smooth;
 mod organic;
 mod solid;
-mod solver;
 mod swing;
 mod whole;
 
@@ -42,7 +41,7 @@ use construct_mesh::TriMesh;
 use filter::{EVEN, Filter, THIN, step};
 use glam::DVec3;
 use rayon::prelude::*;
-use solver::{Shape, Solver};
+use construct_fea::solver::{Shape, Solver};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 

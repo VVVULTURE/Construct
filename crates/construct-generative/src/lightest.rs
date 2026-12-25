@@ -786,9 +786,8 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
         let (piece, count) = pieces(&solid, m.dims);
         let mut stays = vec![false; count];
         (0..solid.len()).filter(|e| solid[*e] && m.cells[*e] == Cell::Kept).for_each(|e| stays[piece[e] as usize] = true);
-        // a crumb no tool reaches cannot be taken away either
-        let milled = l.making.mill.is_some();
-        let mut falls: Vec<usize> = (0..solid.len()).filter(|e| solid[*e] && !stays[piece[*e] as usize] && !milled).collect();
+        // (one that a tool cut all round falls off, whether or not a tool would reach into it)
+        let mut falls: Vec<usize> = (0..solid.len()).filter(|e| solid[*e] && !stays[piece[*e] as usize]).collect();
         if let Some(b) = l.making.print {
             // nor is there what a printer could not hold; without it more can have nothing beneath
             falls.extend(unheld(&solid, m.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang));

@@ -63,6 +63,13 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [x] buckling was slow (21 s for a 1,900-cell column, over a minute for a chunky 3,000-cell block): solved in parallel now
 - [x] **Studies hidden** outside the Simulation workspace
 
+## Requested 2026-12-25
+
+- [x] No floating pieces in what Lightest leaves (still to be seen on the user's own part with all 150 steps)
+- [ ] Topology faster without losing detail, strength or honesty
+  - [x] the check of the finished shape (one core, minutes)
+  - [ ] the search itself: measure, then the CPU side, then whether the GPU is worth it
+
 ## Requested 2026-12-24
 
 - [x] **Temperature in Lightest and in Join**, optional, beside forces, pressure and weight

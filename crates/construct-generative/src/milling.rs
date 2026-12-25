@@ -243,11 +243,11 @@ impl Mill {
     pub fn leave(&self, solid: &[bool]) -> Vec<bool> {
         let mut out = vec![true; solid.len()];
         for w in &self.ways {
+            let clear = |l: &Line| if l.rim.iter().flatten().any(|q| solid[*q]) { 0 } else { self.line(w, l).take_while(|e| !self.covers(w, *e).any(|q| solid[q])).count() };
+            let deep: Vec<usize> = w.lines.par_iter().map(clear).collect();
             let mut stands = vec![false; solid.len()];
-            for l in w.lines.iter().filter(|l| !l.rim.iter().flatten().any(|q| solid[*q])) {
-                for e in self.line(w, l).take_while(|e| !self.covers(w, *e).any(|q| solid[q])) {
-                    stands[e] = true;
-                }
+            for (l, deep) in w.lines.iter().zip(deep) {
+                self.line(w, l).take(deep).for_each(|e| stands[e] = true);
             }
             out.par_iter_mut().enumerate().filter(|(_, o)| **o).for_each(|(e, o)| *o = !self.over(w, e).any(|p| stands[p]));
         }
@@ -267,6 +267,7 @@ fn disc(step: [i64; 3], radius: f64) -> Vec<[i64; 3]> {
 fn lines(n: [usize; 3], step: [i64; 3], disc: &[[i64; 3]]) -> Vec<Line> {
     let inside = |q: [i64; 3]| (0..3).all(|a| q[a] >= 0 && q[a] < n[a] as i64);
     (0..n[0] * n[1] * n[2])
+        .into_par_iter()
         .filter_map(|e| {
             let at = [(e % n[0]) as i64, (e / n[0] % n[1]) as i64, (e / n[0] / n[1]) as i64];
             let off = |k: i64| [0, 1, 2].map(|a| at[a] - k * step[a]);
@@ -290,9 +291,21 @@ fn lines(n: [usize; 3], step: [i64; 3], disc: &[[i64; 3]]) -> Vec<Line> {
         .collect()
 }
 
-/// Empty cells of `part` that no straight tool of `radius` cells reaches from any of the directions, by trying every place of
-/// the tool one by one on the finished shape: whether all is clear in the endless cylinder out from there.
+/// Empty cells of `part` that no straight tool of `radius` cells reaches from any of the directions.
 pub fn unreached(solid: &[bool], part: &[bool], n: [usize; 3], from: &[[i64; 3]], radius: f64) -> Vec<usize> {
+    let mut left: Vec<bool> = solid.iter().zip(part).map(|(s, p)| *p && !s).collect();
+    // one direction at a time: what each needs is large
+    for step in from {
+        if let Ok(m) = Mill::new(n, &[*step], radius) {
+            left.iter_mut().zip(m.leave(solid)).for_each(|(l, s)| *l &= s);
+        }
+    }
+    (0..left.len()).filter(|e| left[*e]).collect()
+}
+
+/// The same by trying every place of the tool one by one: whether all is clear in the endless cylinder out from there.
+#[cfg(test)]
+pub fn unreached_by_trying(solid: &[bool], part: &[bool], n: [usize; 3], from: &[[i64; 3]], radius: f64) -> Vec<usize> {
     let mut left: Vec<usize> = (0..solid.len()).filter(|e| part[*e] && !solid[*e]).collect();
     for step in from {
         let straight = step.iter().filter(|v| **v != 0).count() == 1;
@@ -395,7 +408,7 @@ mod tests {
         let mut s = vec![false; 480];
         for j in 0..5 { for k in 0..8 { s[id(0, j, k)] = true; } for i in 0..6 { s[id(i, j, 7)] = true; } }
         let part = vec![true; 480];
-        let from = |d: &[[i64; 3]], r: f64| { let l = Mill::new(n, d, r).unwrap().leave(&s); let u = unreached(&s, &part, n, d, r); assert_eq!((0..480).filter(|e| l[*e] && !s[*e]).collect::<Vec<_>>(), u, "{d:?} {r}"); u };
+        let from = |d: &[[i64; 3]], r: f64| { let l = Mill::new(n, d, r).unwrap().leave(&s); let u = unreached_by_trying(&s, &part, n, d, r); assert_eq!(unreached(&s, &part, n, d, r), u); assert_eq!((0..480).filter(|e| l[*e] && !s[*e]).collect::<Vec<_>>(), u, "{d:?} {r}"); u };
         // straight down: all that is under the roof, 5 wide, 5 deep, 7 high
         assert_eq!(from(&[UP], 0.0).len(), 5 * 5 * 7);
         // coming in at 45 degrees from the open side it passes the roof's edge from (6, 6) down to (1, 1), and touches (1, 2)
@@ -421,8 +434,10 @@ mod tests {
                 for d in all_round().iter().chain(&round(0)) {
                     let l = Mill::new(n, &[*d], r).unwrap().leave(&s);
                     let left: Vec<usize> = (0..504).filter(|e| l[*e] && !s[*e]).collect();
+                    assert_eq!(left, unreached_by_trying(&s, &[true; 504], n, &[*d], r), "{d:?} {r} {seed}");
                     assert_eq!(left, unreached(&s, &[true; 504], n, &[*d], r), "{d:?} {r} {seed}");
                 }
+                assert_eq!(unreached(&s, &[true; 504], n, &all_round(), r), unreached_by_trying(&s, &[true; 504], n, &all_round(), r), "all {r} {seed}");
             }
         }
     }

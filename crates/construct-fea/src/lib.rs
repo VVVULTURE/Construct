@@ -28,6 +28,7 @@ mod calculix;
 mod large;
 mod dynamic;
 mod vibration;
+pub mod solver;
 pub use answer::{Answer, Kind, Moves, Path, Times};
 pub use calculix::calculix;
 pub use vibration::Swings;
@@ -603,6 +604,9 @@ struct System {
     diag: Vec<f64>,
     /// Stiffness factor of each element (1 for solid; topology optimisation varies it).
     scale: Vec<f64>,
+    /// The solver for its box of cells, made when it is first needed and new whenever `scale` changes.
+    /// With it the nodes of pieces that nothing holds.
+    boxed: std::sync::Mutex<Option<(solver::Solver, Vec<bool>)>>,
 }
 
 /// The voxel mesh of a part: grid, elements and the nodes they use.
@@ -720,6 +724,12 @@ fn corners_of([i, j, k]: [usize; 3]) -> [[usize; 3]; 8] {
     std::array::from_fn(|q| [i + (q & 1), j + (q >> 1 & 1), k + (q >> 2)])
 }
 
+/// Studies of so many cells and more are solved on their box of cells, in at most so many steps.
+const BOX_FROM: usize = 2000;
+const BOX_STEPS: usize = 1000;
+/// Where each corner of a cell, x first, then y, then z, is in an element, whose corners go round each face.
+pub(crate) const ROUND: [usize; 8] = [0, 1, 3, 2, 4, 5, 7, 6];
+
 impl System {
     fn build(mesh: &TriMesh, m: &Material, cell: f64, fixed_patches: &[Patch], sliding: &[SlidingSupport]) -> Result<System, String> {
         if !(m.youngs > 0.0 && m.poisson > -1.0 && m.poisson < 0.5) {
@@ -790,7 +800,7 @@ impl System {
             }
         }
         let scale = vec![1.0; conn.len()];
-        Ok(System { g, nodes, elements, conn, hold, fixed_nodes, node_id, nn, bf, d, ke, b0, diag, scale })
+        Ok(System { g, nodes, elements, conn, hold, fixed_nodes, node_id, nn, bf, d, ke, b0, diag, scale, boxed: Default::default() })
     }
 
     fn ndof(&self) -> usize {
@@ -813,6 +823,87 @@ impl System {
             }
         }
         self.scale = scale;
+        *self.boxed.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The stiffness of a full cell by rows, its corners x first, then y, then z.
+    fn stiffness(&self) -> Box<[[f64; 24]; 24]> {
+        // the element's corners go round each face
+        let mut k = Box::new([[0.0; 24]; 24]);
+        for (r, row) in k.iter_mut().enumerate() {
+            for (c, v) in row.iter_mut().enumerate() {
+                *v = self.ke[(3 * ROUND[r / 3] + r % 3, 3 * ROUND[c / 3] + c % 3)];
+            }
+        }
+        k
+    }
+
+    /// Solves K u = f on the whole box of cells, with coarser and coarser grids: the same equations to the same
+    /// tolerance as [`System::jacobi`], in some ten steps instead of thousands, on all cores. None where it does not get
+    /// there, or where a load is on a piece that nothing holds. Such a piece without a load stays where it is.
+    fn on_boxes(&self, f: &[f64], u: &mut [f64], tol: f64) -> Option<usize> {
+        let shape = solver::Shape { cells: self.g.n };
+        let mut kept = self.boxed.lock().unwrap_or_else(|e| e.into_inner());
+        let (s, loose) = kept.get_or_insert_with(|| {
+            let loose = self.loose();
+            let mut free = vec![0.0; shape.len()];
+            for (n, at) in self.nodes.iter().enumerate().filter(|n| !loose[n.0]) {
+                (0..3).filter(|a| self.free(3 * n + a)).for_each(|a| free[shape.at(a, *at)] = 1.0);
+            }
+            let mut scale = vec![0.0; shape.count()];
+            self.elements.iter().zip(&self.conn).zip(&self.scale).filter(|e| !loose[e.0.1[0] as usize]).for_each(|((e, _), s)| scale[self.g.idx(e[0], e[1], e[2])] = *s);
+            let mut s = solver::Solver::new(shape, &self.stiffness(), free);
+            s.set(&scale);
+            (s, loose)
+        });
+        if (0..f.len()).any(|i| loose[i / 3] && f[i] != 0.0) {
+            return None;
+        }
+        let (mut b, mut x) = (vec![0.0; shape.len()], vec![0.0; shape.len()]);
+        for (n, at) in self.nodes.iter().enumerate() {
+            (0..3).for_each(|a| (b[shape.at(a, *at)], x[shape.at(a, *at)]) = (f[3 * n + a], u[3 * n + a]));
+        }
+        let stop = STOP.with(|s| s.borrow().clone()).unwrap_or_default();
+        let (steps, there) = s.solve(&b, &mut x, tol, BOX_STEPS, &stop);
+        if !there {
+            return None;
+        }
+        for (n, at) in self.nodes.iter().enumerate().filter(|n| !loose[n.0]) {
+            (0..3).for_each(|a| u[3 * n + a] = x[shape.at(a, *at)]);
+        }
+        Some(steps)
+    }
+
+    /// Of each node, whether it is of a piece that is held nowhere. What shares a corner is one piece.
+    fn loose(&self) -> Vec<bool> {
+        let mut to: Vec<u32> = (0..self.nodes.len() as u32).collect();
+        fn root(to: &mut [u32], mut a: u32) -> u32 {
+            while to[a as usize] != a {
+                to[a as usize] = to[to[a as usize] as usize];
+                a = to[a as usize];
+            }
+            a
+        }
+        for c in &self.conn {
+            for b in &c[1..] {
+                let (x, y) = (root(&mut to, c[0]), root(&mut to, *b));
+                to[x.max(y) as usize] = x.min(y);
+            }
+        }
+        let mut held = vec![false; to.len()];
+        for n in (0..to.len()).filter(|n| self.hold[*n] != 0) {
+            held[root(&mut to, n as u32) as usize] = true;
+        }
+        (0..to.len() as u32).map(|n| !held[root(&mut to, n) as usize]).collect()
+    }
+
+    /// Solves K u = f from `u` as the first guess: large ones on the box of cells, small ones, and those that does not
+    /// get to the end of, the plain way.
+    fn pcg(&self, f: &[f64], u: &mut [f64], tol: f64, max_it: usize) -> (usize, bool) {
+        if self.elements.len() >= BOX_FROM && f.iter().all(|v| v.is_finite()) && let Some(steps) = self.on_boxes(f, u, tol) {
+            return (steps, true);
+        }
+        self.jacobi(f, u, tol, max_it)
     }
 
     /// The load vector for these loads, and how many mesh faces carry them.
@@ -972,7 +1063,7 @@ impl System {
     }
 
     /// Solves K u = f by Jacobi-preconditioned CG from `u` as the first guess.
-    fn pcg(&self, f: &[f64], u: &mut [f64], tol: f64, max_it: usize) -> (usize, bool) {
+    fn jacobi(&self, f: &[f64], u: &mut [f64], tol: f64, max_it: usize) -> (usize, bool) {
         let n = self.ndof();
         let fnorm = f.iter().enumerate().filter(|(i, _)| self.free(*i)).map(|(_, v)| v * v).sum::<f64>().sqrt();
         if fnorm == 0.0 {
@@ -2594,6 +2685,43 @@ mod tests {
         s.loads = vec![Load::Force { patch: end(60.0, 10.0, 10.0), force: DVec3::new(0.0, 0.0, -10.0) }];
         s.temperature = Some(TemperatureField::Uniform(40.0));
         assert!(topology(&bar(60.0, 10.0, 10.0), &s, &Topology::default()).unwrap_err().contains("temperature"));
+    }
+
+    /// The box of cells gives what the plain way gives, for a thin bracket, with weight and a support that slides, with
+    /// a piece beside it that nothing holds or pulls, and for cells of very different stiffness.
+    #[test]
+    fn both_ways_of_solving_agree() {
+        let all = |b: &[[f32; 6]]| {
+            let mut m = TriMesh::default();
+            for [x, y, z, l, w, t] in b {
+                let (from, one) = (m.positions.len() as u32, bar(*l, *w, *t));
+                m.positions.extend(one.positions.iter().map(|p| [p[0] + x, p[1] + y, p[2] + z]));
+                m.indices.extend(one.indices.iter().map(|i| i + from));
+            }
+            m
+        };
+        let steel = Material::STEEL;
+        let m = all(&[[0.0, 0.0, 0.0, 60.0, 12.0, 3.0], [57.0, 0.0, 3.0, 3.0, 12.0, 30.0], [20.0, 3.0, 12.0, 6.0, 6.0, 6.0]]);
+        let flat = |axis: usize, at: f64| -> Patch { (0..m.triangle_count()).map(|t| m.tri(t)).filter(|t| t.iter().all(|p| (p[axis] - at).abs() < 1e-4)).collect() };
+        let (clamp, top) = (flat(0, 0.0), flat(2, 33.0));
+        let slide = SlidingSupport::new(top.clone(), false, true, false);
+        let mut sys = System::build(&m, &steel, 1.0, &[clamp], &[slide]).unwrap();
+        assert!(sys.elements.len() > BOX_FROM);
+        // (the loose piece has no weight here: it would fall for ever)
+        let (f, _) = sys.load_vector(&[Load::Force { patch: top, force: DVec3::new(30.0, 0.0, -100.0) }], steel.density).unwrap();
+        for varied in [false, true] {
+            if varied {
+                sys.set_scale((0..sys.elements.len()).map(|e| [1.0, 0.2, 1e-3][e % 3]).collect());
+            }
+            let (mut a, mut b) = (vec![0.0; sys.ndof()], vec![0.0; sys.ndof()]);
+            let steps = sys.on_boxes(&f, &mut a, 1e-10).expect("it gets there");
+            let (plain, ok) = sys.jacobi(&f, &mut b, 1e-10, 100_000);
+            assert!(ok);
+            let most = b.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let off = a.iter().zip(&b).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+            println!("{steps} steps for {plain}, moves {most:.5} mm, {:.1e} apart", off / most);
+            assert!(most > 1e-3 && off < 1e-6 * most && steps * 4 < plain);
+        }
     }
 
     /// Sideways supports take part in the natural frequencies: clamped and pinned, the first is

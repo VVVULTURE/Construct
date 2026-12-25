@@ -50,14 +50,7 @@ pub fn grid_case(mesh: &TriMesh, material: &Material, cell: f64, fixed: &[Patch]
         hold[i] = sys.hold[n];
         force[i] = DVec3::new(f[3 * n], f[3 * n + 1], f[3 * n + 2]);
     }
-    // the element's corners go round each face
-    const ROUND: [usize; 8] = [0, 1, 3, 2, 4, 5, 7, 6];
-    let mut stiffness = Box::new([[0.0; 24]; 24]);
-    for (r, row) in stiffness.iter_mut().enumerate() {
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = sys.ke[(3 * ROUND[r / 3] + r % 3, 3 * ROUND[c / 3] + c % 3)];
-        }
-    }
+    let stiffness = sys.stiffness();
     let by = sys.d * sys.b0;
     let mut stress = Box::new([[0.0; 24]; 6]);
     for (r, row) in stress.iter_mut().enumerate() {

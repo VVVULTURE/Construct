@@ -335,6 +335,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Draft on bodies with round or free-form faces is many times as fast: single steps on small bodies could take over a minute.
 * Fixed: in Simulation and Generative a text box lost the cursor after the first digit.
 * Construct looks for a newer version on GitHub when it starts, and downloads it into your Downloads folder **if you say so**. Its checksum has to match. It can be switched off under Edit > Preferences, and asked for under Help.
+* Fixed: Lightest left pieces floating beside the part, above all for a CNC tool. Whatever no support, load or region that has to stay is on is left out.
+* "Checking the finished shape" took minutes on one core. Strength studies of cells are now solved with coarser and coarser grids on all cores, to the same accuracy, and where a tool reaches is worked out faster, with the same result.
 * A cut or join whose tool only touches a flat face no longer leaves its outline there; it parted the face, and Draft, Shell and others refused it or took a part for the whole. Designs made before stay exactly as they are; make the step anew to be rid of the outline.
 * Designs with new cuts and joins cannot be opened by versions before this one; those say that a newer Construct made them.
 * Fixed, important: Shell on bodies with rounded edges could leave out parts of the wall (0.1.0.241, 0.1.0.243 and 0.1.0.244), with the warning "the hollow does not reach into a small bump". Look again at shells made with these versions that have this warning. It names the bump now, and comes only where there is one.

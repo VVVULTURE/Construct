@@ -36,6 +36,7 @@ impl Skins {
 /// All that is needed to make the shape as full as is asked.
 struct Shaper<'a> {
     l: &'a Light,
+    o: &'a Outcome,
     g: Grid,
     skins: Skins,
     free: Vec<f32>,
@@ -44,7 +45,7 @@ struct Shaper<'a> {
 }
 
 impl<'a> Shaper<'a> {
-    fn new(p: &Problem, l: &'a Light, o: &Outcome) -> Result<Shaper<'a>, String> {
+    fn new(p: &Problem, l: &'a Light, o: &'a Outcome) -> Result<Shaper<'a>, String> {
         if o.field.len() != o.solid.len() {
             return Err("the design was kept without what a smooth shape is made from".into());
         }
@@ -102,7 +103,7 @@ impl<'a> Shaper<'a> {
             let mid = (lo + hi) / 2.0;
             if much(mid) < wanted as f64 { lo = mid } else { hi = mid }
         }
-        Ok(Shaper { l, skins: Skins::new(p)?, g, free, hold, own: (lo + hi) / 2.0 })
+        Ok(Shaper { l, o, skins: Skins::new(p)?, g, free, hold, own: (lo + hi) / 2.0 })
     }
 
     fn shape(&self, fuller: f64) -> Result<TriMesh, String> {
@@ -139,7 +140,7 @@ impl<'a> Shaper<'a> {
                 break;
             }
         }
-        Ok(without_crumbs(&mesh, (0.5 / FINE as f64 * self.l.member).powi(3)))
+        Ok(without_crumbs(&mesh, (0.5 / FINE as f64 * self.l.member).powi(3), self.o))
     }
 
     /// A point of the net on the edge or corner it is at, and on the nearest surface alone.
@@ -201,10 +202,37 @@ fn triangles(at: &[DVec3], faces: &[Vec<u32>]) -> TriMesh {
     TriMesh { positions: at.iter().map(|p| p.as_vec3().to_array()).collect(), indices }
 }
 
-/// The mesh without loose pieces and hollows smaller than `least` (mm³).
-fn without_crumbs(m: &TriMesh, least: f64) -> TriMesh {
+/// The mesh without hollows smaller than `least` (mm³) and without loose pieces: those that no support, load or region
+/// that has to stay is on. They carry nothing, and fall off when the part is made.
+fn without_crumbs(m: &TriMesh, least: f64, o: &Outcome) -> TriMesh {
     let (of, volume) = pieces(m);
-    let keep: Vec<bool> = of.iter().map(|p| volume[p].abs() > least).collect();
+    let kept = |p: DVec3| {
+        // a corner on the skin is beside its cell
+        let c = (p - o.origin) / o.cell;
+        let r = |a: usize| ((c[a] - 0.1).floor().max(0.0) as usize)..((c[a] + 0.1).floor() as i64 + 1).clamp(0, o.dims[a] as i64) as usize;
+        r(2).any(|k| r(1).any(|j| r(0).any(|i| o.kept_cells[(k * o.dims[1] + j) * o.dims[0] + i])))
+    };
+    let at: Vec<DVec3> = m.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+    let mut stays: std::collections::BTreeSet<u32> = (0..at.len()).filter(|i| volume[&of[*i]] > 0.0 && kept(at[*i])).map(|i| of[i]).collect();
+    // what has to stay can lie all within: then it is the largest
+    if let (true, Some(most)) = (stays.is_empty(), volume.iter().max_by(|a, b| a.1.total_cmp(b.1))) {
+        stays.insert(*most.0);
+    }
+    // a hollow goes with the piece it is in
+    for (hollow, _) in volume.iter().filter(|v| *v.1 < -least) {
+        let p = at[*hollow as usize];
+        let mut round = std::collections::BTreeMap::<u32, f64>::new();
+        for t in m.indices.chunks_exact(3).filter(|t| volume[&of[t[0] as usize]] > 0.0) {
+            // the share of all directions the triangle takes up, seen from there (Van Oosterom and Strackee 1983)
+            let [a, b, c] = [0, 1, 2].map(|i| at[t[i] as usize] - p);
+            let (x, y, z) = (a.length(), b.length(), c.length());
+            *round.entry(of[t[0] as usize]).or_default() += 2.0 * a.dot(b.cross(c)).atan2(x * y * z + a.dot(b) * z + b.dot(c) * x + c.dot(a) * y);
+        }
+        if round.iter().any(|(piece, v)| *v > std::f64::consts::TAU && stays.contains(piece)) {
+            stays.insert(*hollow);
+        }
+    }
+    let keep: Vec<bool> = of.iter().map(|p| stays.contains(p)).collect();
     let mut to = vec![u32::MAX; keep.len()];
     let mut positions = Vec::new();
     for i in (0..keep.len()).filter(|i| keep[*i]) {
@@ -320,6 +348,34 @@ mod tests {
         println!("  furthest out {out:.6}, {on} corners on the skin, {about} just beneath it");
         assert!(out < 1e-3 && about * 20 < on, "{name}");
         (r, s)
+    }
+
+    /// A held block with a hollow in it, a lump beside it that has a hollow too, and a small hollow: the block and its
+    /// large hollow stay.
+    #[test]
+    fn what_floats_beside_the_part_is_left_out() {
+        let cube = |lo: DVec3, size: f64, out: bool| {
+            let mut m = block(lo, lo + size);
+            if !out {
+                m.indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+            }
+            m
+        };
+        let mut m = TriMesh::default();
+        for one in [cube(DVec3::ZERO, 10.0, true), cube(DVec3::splat(3.0), 4.0, false), cube(DVec3::splat(0.5), 0.1, false), cube(v(14.0, 2.0, 2.0), 5.0, true), cube(v(15.0, 3.0, 3.0), 3.0, false)] {
+            let from = m.positions.len() as u32;
+            m.positions.extend(one.positions);
+            m.indices.extend(one.indices.iter().map(|i| i + from));
+        }
+        let mut o = Outcome::of_cells(DVec3::ZERO, 1.0, [20, 10, 10], vec![true; 2000], vec![]);
+        o.kept_cells = (0..2000).map(|e| e % 20 == 0).collect();
+        let left = without_crumbs(&m, 0.01, &o);
+        assert_eq!(pieces(&left).1.len(), 2);
+        let volume = analyse(&left, 45.0).volume;
+        assert!((volume - (1000.0 - 64.0)).abs() < 1e-3, "{volume}");
+        // and with nothing named that has to stay, the largest does
+        o.kept_cells = vec![false; 2000];
+        assert_eq!(without_crumbs(&m, 0.01, &o).indices, left.indices);
     }
 
     /// The area of a mesh that lies in a plane square to an axis.
