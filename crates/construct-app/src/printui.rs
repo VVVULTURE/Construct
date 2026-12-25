@@ -1,6 +1,7 @@
 //! The 3D print tab: what the parts are like, slicing with its settings, and handing them on.
 use super::*;
 use construct_mesh::Analysis;
+use construct_slice::Pattern;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -145,6 +146,21 @@ impl App {
         if ui.add(egui::Slider::new(&mut infill, 0.0..=100.0).text("infill %")).changed() {
             ps.infill_density = infill / 100.0;
         }
+        ui.horizontal(|ui| {
+            ui.label("inside");
+            for (p, key, text, tip) in [
+                (Pattern::Lines, "lines", "Lines", "along x and y in turns: quick"),
+                (Pattern::Grid, "grid", "Grid", "both ways in every layer: stiffer upright"),
+                (Pattern::Gyroid, "gyroid", "Gyroid", "waves, as strong in every direction; takes longer"),
+            ] {
+                let r = ui.selectable_label(ps.pattern == p, text).on_hover_text(tip);
+                marks.push((format!("infill-{key}"), r.rect));
+                if r.clicked() {
+                    ps.pattern = p;
+                }
+            }
+        });
+        ui.add(egui::Slider::new(&mut ps.brim, 0.0..=15.0).step_by(0.5).text("brim mm")).on_hover_text("lines round the part on the first layer that keep its corners on the bed; cut off afterwards. 0: none");
         let r = ui.checkbox(&mut ps.supports, "supports").on_hover_text("Under what leans out too far, to be broken off afterwards");
         marks.push(("print-supports".to_string(), r.rect));
         if ps.supports {
@@ -173,6 +189,7 @@ impl App {
             ui.add(egui::Slider::new(&mut ps.perimeters, 1..=6).text("perimeters"));
             ui.add(egui::Slider::new(&mut ps.top_layers, 0..=10).text("top layers"));
             ui.add(egui::Slider::new(&mut ps.bottom_layers, 0..=10).text("bottom layers"));
+            ui.add(egui::Slider::new(&mut ps.skirt, 0..=5).text("skirt lines")).on_hover_text("lines beside the part that get the filament going");
             ui.add(egui::Slider::new(&mut ps.nozzle_temp, 150.0..=300.0).text("nozzle °C"));
             ui.add(egui::Slider::new(&mut ps.bed_temp, 0.0..=120.0).text("bed °C"));
             ui.horizontal(|ui| {

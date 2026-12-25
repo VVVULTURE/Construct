@@ -38,6 +38,7 @@ USAGE:
       sends a sliced program to a printer on your network; its API key, if it wants one, comes from the
       environment variable CONSTRUCT_PRINTER_KEY; --start prints it right away
   construct slice <file.construct> <out.gcode> [--layer MM] [--width MM] [--perimeters N] [--infill PCT]
+                  [--pattern lines|grid|gyroid] [--brim MM] [--skirt LINES]
                   [--supports [--support-trees] [--support-spacing MM] [--support-interface LAYERS] [--support-interface-spacing MM]
                   [--support-gap LAYERS]] [--no-support-in X,Y,Z,X,Y,Z]... [--support-in X,Y,Z,X,Y,Z]...
                   [--nozzle C] [--bed-temp C] [--bed WxH] [--orient auto]
@@ -1801,6 +1802,14 @@ fn main() -> ExitCode {
             if let Some(v) = num("--width")? { s.line_width = v; }
             if let Some(v) = num("--perimeters")? { s.perimeters = v as usize; }
             if let Some(v) = num("--infill")? { s.infill_density = v / 100.0; }
+            if let Some(v) = num("--brim")? { s.brim = v; }
+            if let Some(v) = opt(&args, "--skirt") { s.skirt = v.parse().map_err(|_| format!("--skirt: not a whole number: {v}"))?; }
+            s.pattern = match opt(&args, "--pattern").as_deref() {
+                None | Some("lines") => construct_slice::Pattern::Lines,
+                Some("grid") => construct_slice::Pattern::Grid,
+                Some("gyroid") => construct_slice::Pattern::Gyroid,
+                Some(v) => return Err(format!("--pattern is lines, grid or gyroid, not {v}")),
+            };
             if let Some(v) = num("--nozzle")? { s.nozzle_temp = v; }
             if let Some(v) = num("--bed-temp")? { s.bed_temp = v; }
             if let Some(b) = opt(&args, "--bed") {

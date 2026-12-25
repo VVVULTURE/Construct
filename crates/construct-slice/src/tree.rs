@@ -364,6 +364,20 @@ pub(crate) fn grow(o: &Ground, s: &Settings) -> Vec<Vec<Branch>> {
     layers
 }
 
+/// Marks the cells the branches stand on.
+pub(crate) fn cover(g: &Grid, branches: &[Branch], on: &mut Bits) {
+    for b in branches {
+        let (lo, hi) = ((b.at - g.o - DVec2::splat(b.r)) / g.cell, (b.at - g.o + DVec2::splat(b.r)) / g.cell);
+        for j in lo.y.max(0.0) as usize..(hi.y.max(0.0) as usize + 1).min(g.ny) {
+            for i in lo.x.max(0.0) as usize..(hi.x.max(0.0) as usize + 1).min(g.nx) {
+                if g.centre(i, j).distance(b.at) <= b.r {
+                    set(on, g.idx(i, j));
+                }
+            }
+        }
+    }
+}
+
 /// The lines of a layer's branches: a ring each, joined where they touch.
 pub(crate) fn draw(g: &Grid, li: usize, branches: &[Branch], part: &[Bits], kept_out: &Bits, s: &Settings) -> Vec<Path> {
     let mut out = vec![];

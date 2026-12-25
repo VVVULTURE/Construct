@@ -13,12 +13,13 @@ const HIDDEN: f64 = 0.15;
 /// The height of the rows by which an outline is looked up (mm).
 const ROW: f64 = 0.1;
 
-const KINDS: [(PathKind, &str, [f32; 3]); 5] = [
+const KINDS: [(PathKind, &str, [f32; 3]); 6] = [
     (PathKind::ExternalPerimeter, "Outer walls", [0.36, 0.58, 0.88]),
     (PathKind::Perimeter, "Inner walls", [0.36, 0.74, 0.56]),
     (PathKind::SolidInfill, "Skin", [0.88, 0.74, 0.34]),
     (PathKind::Infill, "Infill", [0.80, 0.44, 0.36]),
     (PathKind::Support, "Supports", [0.62, 0.62, 0.68]),
+    (PathKind::Skirt, "Brim and skirt", [0.80, 0.56, 0.80]),
 ];
 
 fn colour(k: PathKind) -> [f32; 3] {

@@ -19,6 +19,7 @@ pub mod sheet;
 pub mod cam3d;
 pub mod even;
 pub mod mill;
+mod bed;
 mod steep;
 mod thin;
 mod tree;
@@ -44,6 +45,14 @@ pub struct Settings {
     pub bottom_layers: usize,
     /// 0..=1
     pub infill_density: f64,
+    #[serde(default)]
+    pub pattern: Pattern,
+    /// Lines round the part on the first layer that hold it on the bed: how far they reach (mm).
+    #[serde(default)]
+    pub brim: f64,
+    /// Lines a little away from the part, to get the filament going.
+    #[serde(default)]
+    pub skirt: usize,
     pub supports: bool,
     /// Supports as trees, which stand on fewer places and take less material, in place of lines
     /// straight down.
@@ -84,6 +93,18 @@ pub struct Settings {
     pub max_height: f64,
     /// Raster cell size (mm).
     pub cell: f64,
+}
+
+/// How the inside is filled, always with the same material for a density.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Pattern {
+    /// Along x and along y in turns.
+    #[default]
+    Lines,
+    /// Both ways in every layer.
+    Grid,
+    /// Waves that go over into each other, as strong in every direction.
+    Gyroid,
 }
 
 fn interface_spacing() -> f64 {
@@ -134,6 +155,9 @@ impl Default for Settings {
             top_layers: 4,
             bottom_layers: 3,
             infill_density: 0.2,
+            pattern: Pattern::Lines,
+            brim: 0.0,
+            skirt: 0,
             supports: false,
             support_trees: false,
             support_angle: 50.0,
@@ -166,6 +190,8 @@ pub enum PathKind {
     SolidInfill,
     Infill,
     Support,
+    /// Skirt and brim.
+    Skirt,
 }
 
 impl PathKind {
@@ -178,6 +204,7 @@ impl PathKind {
             PathKind::SolidInfill => "SKIN",
             PathKind::Infill => "FILL",
             PathKind::Support => "SUPPORT",
+            PathKind::Skirt => "SKIRT",
         }
     }
 }
@@ -750,6 +777,9 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
     if !speeds.iter().all(|v| *v > 0.0 && v.is_finite()) {
         return Err("the filament diameter and all speeds must be positive".into());
     }
+    if !(0.0..=50.0).contains(&s.brim) || s.skirt > 20 {
+        return Err("a brim is up to 50 mm wide, and a skirt has up to 20 lines".into());
+    }
     if !(0.0..=1.0).contains(&s.infill_density) {
         return Err("infill density is between 0 and 100 %".into());
     }
@@ -779,7 +809,7 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
         z += hgt;
     }
     // grid over the footprint, with margin; coarsen to keep cells bounded
-    let margin = 2.0 + s.line_width;
+    let margin = 2.0 + s.line_width + bed::reach(s);
     let size = (max - min).truncate() + DVec2::splat(2.0 * margin);
     let cell = s.cell.max((size.x * size.y / 4.0e6).sqrt());
     let g = Grid { o: min.truncate() - DVec2::splat(margin), cell, nx: (size.x / cell).ceil() as usize + 1, ny: (size.y / cell).ceil() as usize + 1 };
@@ -999,7 +1029,12 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
             paths.push(p);
         }
         if s.infill_density > 0.0 {
-            paths.extend(hatch(&g, &sparse, w / s.infill_density, along_x, 0.0));
+            let apart = w / s.infill_density;
+            match s.pattern {
+                Pattern::Lines => paths.extend(hatch(&g, &sparse, apart, along_x, 0.0)),
+                Pattern::Grid => [true, false].iter().for_each(|x| paths.extend(hatch(&g, &sparse, 2.0 * apart, *x, 0.0))),
+                Pattern::Gyroid => paths.extend(bed::gyroid(&g, &sparse, z, apart)),
+            }
         }
         if s.supports {
             // the layers that carry the part go down densely, so the surface above them is
@@ -1025,6 +1060,17 @@ pub fn slice(mesh: &TriMesh, s: &Settings) -> Result<Sliced, String> {
                     paths.push(p);
                 }
             }
+        }
+        if li == 0 && (s.brim > 0.0 || s.skirt > 0) {
+            // round the feet of the supports as well
+            let mut all: Bits = m.iter().zip(&support[0]).map(|(a, b)| a | b).collect();
+            if s.support_trees {
+                all.clone_from(m);
+                tree::cover(&g, &trees[0], &mut all);
+            }
+            let mut first = bed::around(&g, &all, s);
+            first.append(&mut paths);
+            paths = first;
         }
         (Layer { z, height: h, paths }, left_out)
     };
