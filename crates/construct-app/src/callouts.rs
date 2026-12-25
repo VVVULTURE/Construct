@@ -320,11 +320,13 @@ impl App {
         let mut gone = false;
         let placed = self.scene.as_ref().and_then(|s| s.callouts.get(i).cloned());
         ui.heading("Annotation");
-        match &placed {
+        // (in a place of its own that is always there: this line comes once the model is worked out, and the boxes below it
+        // are counted from the top, so the cursor would go from one to the next)
+        ui.scope(|ui| match &placed {
             Some(Err(e)) => drop(ui.colored_label(Color32::from_rgb(255, 150, 100), format!("Not shown: {e}."))),
             Some(Ok(_)) if matches!(all[i].says, Says::Size { .. }) => drop(ui.label(title(&all[i], placed.as_ref(), self.doc.units))),
             _ => {}
-        }
+        });
         let focus = std::mem::take(&mut self.callouts.focus);
         match &mut all[i].says {
             Says::Symbol(k) => drawsheet::symbol_ui(ui, k, &mut marks, focus),

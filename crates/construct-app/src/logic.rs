@@ -1826,6 +1826,7 @@ fn typing_goes_on_in_every_box() {
         had.extend(tools.iter().copied());
         for tool in tools {
             for picked in 0..4 {
+                // (what a tool set going in the background can be done before the first letter or after it)
                 let open = || {
                     let mut r = Run::new();
                     r.size = egui::vec2(1800.0, 2400.0);
@@ -1843,17 +1844,27 @@ fn typing_goes_on_in_every_box() {
                         _ => vec![],
                     };
                     (0..3).for_each(|_| r.frame(vec![]));
+                    let before = (r.a.scene.clone(), r.a.scene_rev);
                     if !tool.is_empty() {
                         r.a.run_tool(tool);
                     }
+                    r.shown();
                     (0..12).for_each(|_| r.frame(vec![]));
-                    r
+                    (r, before)
                 };
-                let mut r = open();
+                let (mut r, mut before) = open();
                 let n = boxes(&mut r).len();
-                for i in 0..n {
+                let twice = r.a.scene_rev != before.1;
+                for i in 0..n * (1 + usize::from(twice)) {
                     if i > 0 {
-                        r = open();
+                        (r, before) = open();
+                    }
+                    let late = i >= n;
+                    let i = i % n;
+                    let mut done = None;
+                    if late {
+                        done = std::mem::replace(&mut r.a.scene, before.0.take());
+                        (0..3).for_each(|_| r.frame(vec![]));
                     }
                     let Some((was, at)) = boxes(&mut r).get(i).cloned() else { continue };
                     r.click_at(at.center());
@@ -1869,6 +1880,10 @@ fn typing_goes_on_in_every_box() {
                             r.frame(vec![]);
                             std::thread::sleep(std::time::Duration::from_millis(4));
                         }
+                        if let Some(s) = done.take() {
+                            r.a.scene = Some(s);
+                            (0..3).for_each(|_| r.frame(vec![]));
+                        }
                     }
                     let now = boxes(&mut r);
                     // (the box that is typed in may have moved meanwhile)
@@ -1876,7 +1891,7 @@ fn typing_goes_on_in_every_box() {
                     let near = here.and_then(|h| now.iter().find(|b| b.1.expand(4.0).contains(h)));
                     let whole = near.is_some_and(|n| n.0.contains("12") && n.0.chars().count() == was.chars().count() + 2);
                     if !whole || r.ctx.memory(|m| m.focused()).is_none() {
-                        lost.push(format!("{space:?} {tool} picked {picked}, box {i} '{was}': then '{}', focus {}", near.map_or("gone", |n| &n.0), r.ctx.memory(|m| m.focused()).is_some()));
+                        lost.push(format!("{space:?} {tool} picked {picked}{}, box {i} '{was}': then '{}', focus {}", if late { " late" } else { "" }, near.map_or("gone", |n| &n.0), r.ctx.memory(|m| m.focused()).is_some()));
                     }
                 }
             }
