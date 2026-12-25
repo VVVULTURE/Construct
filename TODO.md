@@ -77,6 +77,12 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] **How it is made has to be chosen in every generative study**: CNC 2D, 3 axis or 4/5 axis (with the tool's
       diameter), 3D print (with the lowest overhang angle, so that it needs no supports), other machines, or
       unrestricted. The finished part is checked against it.
+- [ ] **Update check at the start** (asked for on 2026-12-25): look on GitHub for the newest release, say so, and download
+      it only after the user agrees. Never blocks the start, quiet when offline, can be switched off, the download checked
+      against its checksum. Watch out: Windows Defender flagged another program of ours for saving a downloaded .exe
+- [ ] **Files of older versions** (rule from 2026-12-25 on): every new version opens AND edits files made by any version
+      from **0.1.0.245** on, with the same shapes. Designs saved by 0.1.0.245 go into the tests; files from before it
+      are not promised
 - [ ] A generated print that needs **no supports as an editable solid** either: the smooth part keeps the angle, the solid
       has patches up to 3 mm wide that are too low (told in the window)
 - [ ] What is put beneath hanging faces is as thick as was asked for: legs came out 0.1 to 1.2 mm thick
