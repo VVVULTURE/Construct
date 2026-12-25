@@ -33,7 +33,7 @@ fn tie() -> (Document, History, BodyId, BodyId) {
         cases: vec![JoinLoads { name: "pull".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("10000", "0", "0")), ..Default::default() }], gravity: None, ..Default::default() }],
         room: JoinRoom::Round("5".into()),
         cell: "gap / 16".into(),
-        wishes: Wishes { member: "5 mm".into(), steps: 40, ..Default::default() },
+        wishes: Wishes { made: Made::Unrestricted, member: "5 mm".into(), steps: 40, ..Default::default() },
         ..Default::default()
     };
     h.apply(&mut doc, &Command::SetJoins { joins: vec![study] }).unwrap();
@@ -97,17 +97,17 @@ fn a_study_is_changed_by_commands_that_can_be_undone() {
         ("no place number 8", no(&|j| j[0].cases[0].acts[0].place = 7)),
         ("unknown material", no(&|j| j[0].material = "Cheese".into())),
         ("'2 +'", no(&|j| j[0].wishes.safety = "2 +".into())),
-        ("x, y or z", no(&|j| j[0].wishes.made = Made::Plate { axis: 3 })),
+        ("x, y or z", no(&|j| j[0].wishes.made = Made::Sheet { axis: 3, cut: "0.2".into() })),
     ] {
         assert!(e.contains(said), "{said}: {e}");
     }
     // the wishes for the lightest shape of a part likewise
-    let study = LightestStudy { solid: vec![a], wishes: Wishes { member: "4 mm".into(), ..Default::default() }, ..Default::default() };
+    let study = LightestStudy { solid: vec![a], wishes: Wishes { made: Made::Unrestricted, member: "4 mm".into(), ..Default::default() }, ..Default::default() };
     h.apply(&mut doc, &Command::SetLightest { study: Some(study.clone()) }).unwrap();
     assert_eq!(doc.lightest, Some(study));
     h.undo(&mut doc).unwrap();
     assert_eq!(doc.lightest, None);
-    let bad = LightestStudy { wishes: Wishes { member: "4 mm)".into(), ..Default::default() }, ..Default::default() };
+    let bad = LightestStudy { wishes: Wishes { made: Made::Unrestricted, member: "4 mm)".into(), ..Default::default() }, ..Default::default() };
     assert!(h.apply(&mut doc, &Command::SetLightest { study: Some(bad) }).is_err());
 }
 
@@ -179,11 +179,11 @@ fn every_combination_is_tried_once() {
     let (doc, _, _, _) = tie();
     let mut s = doc.joins[0].clone();
     assert_eq!(s.variants(), [s.clone()]);
-    s.tries = Tries { materials: vec!["Steel".into(), "Aluminium 6061".into(), "Steel".into()], made: vec![Made::Any, Made::Plate { axis: 1 }], members: vec!["5 mm".into(), "6 mm".into()] };
+    s.tries = Tries { materials: vec!["Steel".into(), "Aluminium 6061".into(), "Steel".into()], made: vec![Made::Unrestricted, Made::Sheet { axis: 1, cut: "0.2".into() }], members: vec!["5 mm".into(), "6 mm".into()] };
     let v = s.variants();
     assert_eq!(v.len(), 2 * 2 * 2);
     assert!(v.iter().all(|v| v.tries.is_empty() && v.places == s.places) && (0..8).all(|i| !v[..i].contains(&v[i])));
-    assert_eq!((v[7].material.as_str(), v[7].wishes.member.as_str(), &v[7].wishes.made), ("Aluminium 6061", "6 mm", &Made::Plate { axis: 1 }));
+    assert_eq!((v[7].material.as_str(), v[7].wishes.member.as_str(), &v[7].wishes.made), ("Aluminium 6061", "6 mm", &Made::Sheet { axis: 1, cut: "0.2".into() }));
 }
 
 /// A pull needs an area of F/σ. Aluminium 7075 is stronger than steel and lighter, so it wins in
@@ -239,7 +239,7 @@ fn outcomes_are_compared_and_kept() {
     let csv = construct_io::generative::outcomes_csv(&o, &|o| Some(o.stamp.clone()));
     let lines: Vec<&str> = csv.split("\r\n").collect();
     assert_eq!((lines.len(), lines[5]), (6, ""));
-    assert!(lines[1].starts_with("Tie,Steel,any way,5 mm,holds,") && lines[2].contains("too coarse"), "{csv}");
+    assert!(lines[1].starts_with("Tie,Steel,unrestricted,5 mm,holds,") && lines[2].contains("too coarse"), "{csv}");
 }
 
 /// How full the cells were is kept near the surface to a four-thousandth, and damage to it is seen.
@@ -350,7 +350,7 @@ fn a_joining_part_becomes_one_solid_with_its_places() {
 fn the_places_of_a_solid_can_be_kept() {
     let (mut doc, mut h, a, b) = tie();
     doc.joins[0].cell = "5".into();
-    doc.joins[0].wishes = Wishes { member: "8 mm".into(), steps: 15, ..Default::default() };
+    doc.joins[0].wishes = Wishes { made: Made::Unrestricted, member: "8 mm".into(), steps: 15, ..Default::default() };
     let sc = scene(&doc);
     let was = construct_io::generative::stamp(&sc, &doc, &doc.joins[0]).unwrap();
     let (p, sc) = made_solid(&mut doc, &mut h, true);
@@ -374,7 +374,7 @@ fn pads_are_exact(axis: u8, steps: u32) {
         cases: vec![JoinLoads { name: "a".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("300", "0", "-300")), ..Default::default() }], gravity: None, ..Default::default() }],
         room: JoinRoom::Round("5".into()),
         cell: "3".into(),
-        wishes: Wishes { member: "6 mm".into(), steps, ..Default::default() },
+        wishes: Wishes { made: Made::Unrestricted, member: "6 mm".into(), steps, ..Default::default() },
         ..Default::default()
     };
     h.apply(&mut doc, &Command::SetJoins { joins: vec![study] }).unwrap();
@@ -416,7 +416,7 @@ fn pads_of_a_solid_along_z() {
 fn a_solid_is_tried_before_it_is_used() {
     let (mut doc, _, _, _) = tie();
     doc.joins[0].cell = "5".into();
-    doc.joins[0].wishes = Wishes { member: "8 mm".into(), steps: 15, ..Default::default() };
+    doc.joins[0].wishes = Wishes { made: Made::Unrestricted, member: "8 mm".into(), steps: 15, ..Default::default() };
     let (study, sc) = (doc.joins[0].clone(), scene(&doc));
     let (j, q, l) = construct_io::generative::join_study(&sc, &doc, &study).unwrap();
     let r = construct_generative::lightest(&q.problem, &l, &Default::default(), &mut |_| true).unwrap();
@@ -458,7 +458,7 @@ fn many_parts_become_solids() {
         let last = places.len() - 1;
         let mut acts: Vec<JoinAct> = (0..last).map(|place| JoinAct { place, hold: [true; 3], ..Default::default() }).collect();
         acts.push(JoinAct { place: last, force: Some(three("150", "0", "-300")), ..Default::default() });
-        let study = JoinStudy { name: "Many".into(), places, cases: vec![JoinLoads { name: "a".into(), acts, gravity: None, ..Default::default() }], room: JoinRoom::Round("4".into()), cell: "2.5".into(), wishes: Wishes { member: "5 mm".into(), steps: 40, ..Default::default() }, ..Default::default() };
+        let study = JoinStudy { name: "Many".into(), places, cases: vec![JoinLoads { name: "a".into(), acts, gravity: None, ..Default::default() }], room: JoinRoom::Round("4".into()), cell: "2.5".into(), wishes: Wishes { made: Made::Unrestricted, member: "5 mm".into(), steps: 40, ..Default::default() }, ..Default::default() };
         h.apply(&mut doc, &Command::SetJoins { joins: vec![study.clone()] }).unwrap();
         let sc = scene(&doc);
         let (j, q, l) = construct_io::generative::join_study(&sc, &doc, &study).unwrap();
@@ -483,6 +483,11 @@ fn the_stamp_of_an_older_design_stays() {
     let (doc, _, _, _) = tie();
     let of = |f: &dyn Fn(&mut JoinStudy)| { let mut d = doc.clone(); f(&mut d.joins[0]); construct_io::generative::stamp(&scene(&d), &d, &d.joins[0]).unwrap() };
     assert_eq!(of(&|_| ()), "47db435cf395e684");
+    // as version 0.1.0 wrote these ways of making, and the stamps it made of them
+    for (old, was) in OLD {
+        let made: Made = serde_json::from_str(old).unwrap();
+        assert_eq!(of(&|s| s.wishes.made = made.clone()), was, "{old} {made:?}");
+    }
     // no warmer is no temperature
     assert_eq!(of(&|s| s.cases[0].rise = "0".into()), "47db435cf395e684");
     let all = [of(&|_| ()), of(&|s| s.cases[0].rise = "60".into()), of(&|s| (s.cases[0].rise, s.cases[0].yields) = ("60".into(), "200".into())), of(&|s| s.wishes.weighs = "60".into()), of(&|s| s.wishes.fills = "60".into())];
@@ -493,7 +498,7 @@ fn the_stamp_of_an_older_design_stays() {
 #[test]
 fn a_join_is_asked_to_be_warm_or_strong() {
     let (mut doc, _, a, _) = tie();
-    let base = JoinStudy { cell: "5".into(), wishes: Wishes { member: "8 mm".into(), steps: 25, ..Default::default() }, ..doc.joins[0].clone() };
+    let base = JoinStudy { cell: "5".into(), wishes: Wishes { made: Made::Unrestricted, member: "8 mm".into(), steps: 25, ..Default::default() }, ..doc.joins[0].clone() };
     let mut run = |f: &dyn Fn(&mut JoinStudy)| {
         let mut s = base.clone();
         f(&mut s);
@@ -524,4 +529,69 @@ fn a_join_is_asked_to_be_warm_or_strong() {
     let (o, _) = run(&|s| (s.wishes.weighs, s.wishes.fills) = ("90".into(), "25".into()));
     assert!(o.failed.contains("given twice"));
     assert!(doc.joins[0].places.iter().any(|p| p.spot == JoinSpot::Body(a)));
+}
+
+/// Ways of making as version 0.1.0 wrote them, with the stamps it made of `tie` with each.
+const OLD: [(&str, &str); 5] = [
+    ("\"Any\"", "47db435cf395e684"),
+    (r#"{"Printed":{"up":{"axis":2,"up":true},"overhang":"45 deg"}}"#, "56adf99062a92fa2"),
+    (r#"{"Printed":{"up":{"axis":0,"up":false},"overhang":"60 deg"}}"#, "701ff0b12bd0e968"),
+    (r#"{"Milled":{"from":[{"axis":2,"up":true},{"axis":2,"up":false}],"radius":"2 mm"}}"#, "e5e5bd124cdb5c1e"),
+    (r#"{"Plate":{"axis":1}}"#, "fc09daf51153396a"),
+];
+
+/// An older design opens with what it said, in diameters and angles from the bed; and what it left open has to be given
+/// before anything new is worked out.
+#[test]
+fn older_ways_of_making_are_read() {
+    let read = |t: &str| serde_json::from_str::<Made>(t).unwrap();
+    let z = |up| Way { axis: 2, up };
+    assert_eq!(read(OLD[0].0), Made::Unrestricted);
+    assert_eq!(read(OLD[1].0), Made::Printed { up: z(true), lowest: "45 deg".into(), across: String::new() });
+    assert_eq!(read(OLD[3].0), Made::Milled { from: vec![z(true), z(false)], tool: "4 mm".into() });
+    assert_eq!(read(OLD[4].0), Made::Sheet { axis: 1, cut: String::new() });
+    let radius = |r: &str| read(&format!(r#"{{"Milled":{{"from":[{{"axis":2,"up":true}}],"radius":"{r}"}}}}"#));
+    let tool = |t: &str| Made::Milled { from: vec![z(true)], tool: t.into() };
+    assert_eq!([radius(""), radius("1.5"), radius("r + 1 mm")], [tool(""), tool("3"), tool("2 * (r + 1 mm)")]);
+    let lean = |a: &str| match read(&format!(r#"{{"Printed":{{"up":{{"axis":2,"up":true}},"overhang":"{a}"}}}}"#)) { Made::Printed { lowest, .. } => lowest, _ => String::new() };
+    assert_eq!([lean("60 deg"), lean("lean")], ["30 deg", "90 deg - (lean)"]);
+    // what is written today is read as it is
+    for m in [Made::Unset, Made::Unrestricted, tool("6 mm"), Made::Flat { from: z(true), tool: "6 mm".into() }, Made::Turned { axis: 0, tool: "6".into() }, Made::AnySide { tool: "6".into() }, Made::Printed { up: z(false), lowest: "30 deg".into(), across: "60".into() }, Made::Sheet { axis: 0, cut: "0.2".into() }, Made::Mould { axis: 1 }] {
+        assert_eq!(serde_json::from_str::<Made>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
+    }
+    assert_eq!([Made::Unset, tool(""), read(OLD[4].0), Made::Printed { up: z(true), lowest: String::new(), across: String::new() }, Made::Milled { from: vec![], tool: "6".into() }].map(|m| m.missing().is_some()), [true; 5]);
+    assert!([Made::Unrestricted, tool("6"), Made::Mould { axis: 1 }].iter().all(|m| m.missing().is_none()));
+}
+
+/// Nothing is worked out before it is said how the part is made; with each way it is, and the outcome says how, and what
+/// the finished part measures.
+#[test]
+fn every_way_of_making_is_asked_for_and_told() {
+    let (mut doc, _, _, _) = tie();
+    let run = |doc: &mut Document, made: Made, member: &str| {
+        let s = JoinStudy { cell: "5".into(), wishes: Wishes { made, member: member.into(), steps: 12, ..Default::default() }, ..doc.joins[0].clone() };
+        doc.joins = vec![s.clone()];
+        construct_io::generative::work_out(&scene(doc), doc, &s, 0, &Default::default(), &mut |_| true).unwrap()
+    };
+    let z = Way { axis: 2, up: true };
+    let printed = |lowest: &str, across: &str| Made::Printed { up: z, lowest: lowest.into(), across: across.into() };
+    for (made, said) in [(Made::Unset, "choose how it will be made"), (Made::AnySide { tool: String::new() }, "diameter of the tool"), (Made::AnySide { tool: "0".into() }, "more than 0"), (printed("", ""), "lowest angle"), (printed("5 deg", ""), "Unrestricted"), (printed("91 deg", ""), "between 0"), (printed("45 deg", "120"), "share of the material"), (Made::Sheet { axis: 1, cut: String::new() }, "width of the cut")] {
+        let o = run(&mut doc, made.clone(), "8 mm");
+        assert!(o.failed.contains(said) && o.shape.is_none(), "{made:?}: {}", o.failed);
+    }
+    for (text, words, measured) in [
+        ("cnc2d:+y=6", "CNC 2D from +y, tool 6 across", "straight along y"), ("cnc3:+z,-z=6", "CNC 3 axis from +z -z, tool 6 across", "a tool 6 mm across"), ("cnc4:x=6 mm", "CNC 4 axis round x, tool 6 mm across", "16 directions"),
+        ("cnc5=6", "CNC 5 axis, tool 6 across", "26 directions"), ("print:+z=45,60%", "3D print, +z up, lowest angle 45 deg, 60 % strong across its layers", "45° from the bed"), ("sheet:y=0.2", "cut from a sheet through y, cut 0.2 wide", "straight along y"), ("mould:z", "two-part mould opening along z", "no draft"),
+    ] {
+        let made = construct_io::generative::made_of(text).unwrap();
+        assert_eq!(construct_io::generative::made_words(&made), words);
+        let o = run(&mut doc, made, "8 mm");
+        println!("{text}: {:.1} g {:?} {:?}", o.mass, o.process, o.failed);
+        assert!(o.failed.is_empty() && o.process.iter().any(|p| p.contains(measured)), "{text}: {} {:?}", o.failed, o.process);
+        // kept with the design
+        assert_eq!(serde_json::from_str::<construct_model::generative::JoinOutcome>(&serde_json::to_string(&o).unwrap()).unwrap(), o);
+    }
+    // without a machine nothing has to be said, not even a thickness: it is what the cells can tell
+    let o = run(&mut doc, Made::Unrestricted, "");
+    assert!(o.failed.is_empty() && o.process.is_empty(), "{}", o.failed);
 }

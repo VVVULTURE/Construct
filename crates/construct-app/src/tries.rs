@@ -5,7 +5,7 @@ use super::outcomes::{Order, chart, compared, ordered, picture};
 use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, step};
 use super::*;
 use construct_io::generative::{made_words, SolidPart, outcome_cells, outcome_mesh, outcome_solid, outcome_stress, outcomes_csv, stamp_now, time_a_step, work_out};
-use construct_model::generative::{JoinOutcome, JoinStudy, Made, Verdict, Way};
+use construct_model::generative::{JoinOutcome, JoinStudy, Made, Verdict};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::Arc;
@@ -173,25 +173,6 @@ fn tick<T: PartialEq + Clone>(ui: &mut egui::Ui, key: &str, all: &mut Vec<T>, on
     }
 }
 
-/// The ways of making to choose among: those of the study first, then a plain one of each kind.
-fn ways(s: &JoinStudy) -> Vec<Made> {
-    let z = Way { axis: 2, up: true };
-    let plain = [Made::Any, Made::Printed { up: z, overhang: "45 deg".into() }, Made::Milled { from: vec![z], radius: "2 mm".into() }, Made::Plate { axis: 2 }];
-    let mut out: Vec<Made> = Vec::new();
-    for m in std::iter::once(&s.wishes.made).chain(&s.tries.made) {
-        if !out.contains(m) {
-            out.push(m.clone());
-        }
-    }
-    for p in plain {
-        // the study's own kind stands for the plain one
-        if !out.iter().any(|m| std::mem::discriminant(m) == std::mem::discriminant(&p)) {
-            out.push(p);
-        }
-    }
-    out
-}
-
 /// "3 min" and the like.
 pub(super) fn while_words(seconds: f64) -> String {
     if seconds < 90.0 { format!("{} s", seconds.ceil()) } else if seconds < 5400.0 { format!("{} min", (seconds / 60.0).ceil()) } else { format!("{:.1} h", seconds / 3600.0) }
@@ -200,18 +181,36 @@ pub(super) fn while_words(seconds: f64) -> String {
 impl App {
     /// The step that says what to try.
     pub(super) fn tries_step(&self, ui: &mut egui::Ui, s: &mut JoinStudy, cell: Option<f64>, num: Num) {
-        let bad = s.variants().iter().any(|v| wishes_missing(&v.wishes, 0, cell, num).iter().any(|m| m.0 == 1));
-        step(ui, 9, "Compare several", if bad && !s.tries.is_empty() { Step::Need("one of the thicknesses cannot be: see step 6") } else { Step::Optional }, |ui| {
-            ui.label(RichText::new("Every ticked material with every way of making and every thickness. With none ticked, what is set above counts.").weak().small());
+        let needs: Vec<(u8, &str)> = s.variants().iter().flat_map(|v| wishes_missing(&v.wishes, 0, cell, num)).collect();
+        let bad = if needs.iter().any(|m| m.0 == 1) { Some("one of the thicknesses cannot be: see step 6") } else { needs.iter().find(|m| m.0 == 2).map(|m| m.1) };
+        step(ui, 9, "Compare several", match bad { Some(why) if !s.tries.is_empty() => Step::Need(why), _ => Step::Optional }, |ui| {
+            ui.label(RichText::new("Every ticked material with every way of making and every thickness here. Where there is none, what is set above counts.").weak().small());
             egui::CollapsingHeader::new(format!("Materials ({})", s.tries.materials.len())).id_salt("tries-mat").show(ui, |ui| {
                 for m in self.doc.materials.iter().chain(construct_model::material::LIBRARY) {
                     tick(ui, &format!("try-{}", m.name), &mut s.tries.materials, &m.name.to_string(), &m.name);
                 }
             });
-            let ways = ways(s);
-            for (i, m) in ways.iter().enumerate() {
-                tick(ui, &format!("try-way-{i}"), &mut s.tries.made, m, &made_words(m));
+            let mut gone = None;
+            for (i, m) in s.tries.made.iter_mut().enumerate() {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(format!("Way {}", i + 1));
+                    if ui.small_button("Remove").clicked() {
+                        gone = Some(i);
+                    }
+                });
+                super::light::made_ui(ui, m, &format!("try-{i}"));
             }
+            if let Some(i) = gone {
+                s.tries.made.remove(i);
+            }
+            let r = ui.small_button("+ Way of making").on_hover_text("each with its own numbers; what is chosen above is only tried as well if you add it here");
+            mark(ui, "try-way", &r);
+            if r.clicked() {
+                // the first is the one chosen above, to be compared with others
+                s.tries.made.push(if s.tries.made.is_empty() { s.wishes.made.clone() } else { Made::Unset });
+            }
+            ui.separator();
             let mut gone = None;
             for (i, m) in s.tries.members.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
@@ -478,6 +477,9 @@ impl App {
                 ui.label(words).on_hover_text(o.asked());
                 let (col, said) = if o.holds { (if o.verdict() == Verdict::Holds { DONE } else { NEED }, o.verdict().words().to_string()) } else if o.pieces > 1 { (BAD, format!("does not hold: it is in {} pieces", o.pieces)) } else { (BAD, "the limits are not met".into()) };
                 ui.colored_label(col, said);
+                for m in &o.process {
+                    ui.colored_label(if o.process_off { NEED } else { DONE }, m);
+                }
                 if !fresh.get(i).copied().unwrap_or(false) {
                     ui.colored_label(NEED, "Out of date: the study or the design changed.");
                 }
@@ -511,7 +513,7 @@ impl App {
                     if r.clicked() {
                         add = Some((i, What::Mesh));
                     }
-                    if o.smooth.is_some() && !matches!(o.wishes.made, Made::Plate { .. }) {
+                    if o.smooth.is_some() && !matches!(o.wishes.made, Made::Sheet { .. } | Made::Flat { .. }) {
                         let r = ui.add_enabled(making.is_none(), egui::Button::new(if making == Some((i, What::Solid)) { "Making the solid…" } else { "Add as a solid" }).small()).on_hover_text("as a form whose cage can be worked on, joined with the places it lies between into one solid; takes some seconds");
                         mark(ui, &format!("try-solid-{i}"), &r);
                         if r.clicked() {
@@ -618,7 +620,8 @@ fn solid_words(p: &SolidPart) -> String {
     let finer = f.finer.as_ref().map_or(String::new(), |c| format!(", {:.2} with cells half as large", safety(c)));
     let sure = Verdict::new(f.holds, f.finer_holds).words();
     let how = if let Some(why) = &p.apart { format!("Added as a form beside its places, not joined ({why})") } else { "Added as a form joined with its places".into() };
-    format!("{how}: {:.2} g, safety {:.2}{finer}: {sure}. Up to {:.2} mm from the smooth part. Edit the step \"Joining part\" to work on it.", f.mass, safety(&f.checked), f.off)
+    let made: String = p.measured.iter().map(|m| format!(" {}", m.said)).collect();
+    format!("{how}: {:.2} g, safety {:.2}{finer}: {sure}. Up to {:.2} mm from the smooth part.{made} Edit the step \"Joining part\" to work on it.", f.mass, safety(&f.checked), f.off)
 }
 
 fn short(material: &str, made: &Made, member: &str) -> String {
@@ -628,20 +631,6 @@ fn short(material: &str, made: &Made, member: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_studys_own_way_stands_for_its_kind() {
-        let mut s = JoinStudy::default();
-        assert_eq!(ways(&s).len(), 4);
-        let x = Made::Printed { up: Way { axis: 0, up: true }, overhang: "50 deg".into() };
-        s.wishes.made = x.clone();
-        let w = ways(&s);
-        assert_eq!((w.len(), &w[0]), (4, &x));
-        // a ticked one stays to be unticked when the study's own changes
-        s.tries.made = vec![x.clone()];
-        s.wishes.made = Made::Any;
-        assert!(ways(&s).contains(&x) && ways(&s).len() == 4);
-    }
 
     #[test]
     fn times_are_said_in_fitting_units() {

@@ -61,10 +61,12 @@ USAGE:
                   a solid skin half a member deep, which costs some stiffness but makes the design the same at any cell size)
                   --lightest S --member MM  finds the least material that keeps the safety factor S in every study, and checks the
                   finished shape; [--still FACE[,FACE]=MM] (moves no more than that) [--above HZ] (its lowest natural
-                  frequency) [--mirror yz] (both sides alike) [--plate z]
-                  (one outline through the plate) [--print +z=45] (nothing
-                  leans more than 45 degrees from the way up without something beneath) [--mill +z,-z=3] (straight tools of 3 mm
-                  radius from these sides reach every pocket) [--thickest MM] [--iterations N] [--solid ..] [--empty ..] [--threads N] [--shape out.stl]
+                  frequency) [--mirror yz] (both sides alike)
+                  --made HOW  says how it will be made, and is always asked for: cnc2d:+z=6 (one outline from one side, a tool 6 mm
+                  across), cnc3:+z,-z=6 (from these sides), cnc4:x=6 (round x), cnc5=6 (from any side), print:+z=45 (up is +z, no
+                  wall lower than 45 degrees from the bed), print:+z=45,60% (and 60 % as strong across its layers), sheet:z=0.2
+                  (through z, a cut 0.2 mm wide), mould:z (two halves opening along z, no draft), unrestricted
+                  [--thickest MM] [--iterations N] [--solid ..] [--empty ..] [--threads N] [--shape out.stl]
                   --strongest G or P%  in its place finds the highest safety factor of a part that weighs no more than G grams, or
                   P per cent of its full room; all else as with --lightest. A temperature of a study counts in both;
                   [--yield-at MPA] is the yield stress at it, else that of room temperature is taken
@@ -1232,7 +1234,7 @@ fn main() -> ExitCode {
                 lightest::run(&args, &scene, &doc, &studies)?;
                 return Ok(ExitCode::SUCCESS);
             }
-            if let Some(f) = ["--yield-at", "--above", "--mill", "--thickest", "--still", "--mirror", "--plate", "--print"].iter().find(|f| args.iter().any(|a| a == *f)) {
+            if let Some(f) = ["--yield-at", "--above", "--mill", "--made", "--thickest", "--still", "--mirror", "--plate", "--print"].iter().find(|f| args.iter().any(|a| a == *f)) {
                 return Err(format!("{f} goes with --lightest or --strongest"));
             }
             if let Some(v) = opt(&args, "--optimize") {

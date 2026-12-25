@@ -73,6 +73,42 @@ impl Model {
         Ok(Limit { value, most, slope })
     }
 
+    /// How hard case `n` pulls the part apart across its layers, which lie across `axis`: the stress along that where it
+    /// pulls, as parts of `allowed`, gathered like the others. After [`Model::carry`] with the same densities.
+    pub fn across(&mut self, n: usize, axis: usize, density: &[f64], scale_slope: &[f64], allowed: f64, tolerance: f64, stop: &AtomicBool) -> Result<Limit, String> {
+        let c = &self.cases[n];
+        let row = self.stress[axis];
+        let cells: Vec<f64> = (0..density.len())
+            .into_par_iter()
+            .map(|e| {
+                if density[e] <= 0.0 {
+                    return 0.0;
+                }
+                let rows = self.corner_rows(e);
+                // what is warm and cannot grow is pressed
+                let s = (0..24).map(|q| row[q] * c.moved[rows[q / 3][q % 3]]).sum::<f64>() - c.warm.as_ref().map_or(0.0, |w| w[e] * self.press);
+                s.max(0.0) / allowed
+            })
+            .collect();
+        let part = |e: usize| counts(density[e]).0 * cells[e];
+        let most = (0..cells.len()).map(part).fold(0.0, f64::max);
+        if most == 0.0 {
+            return Ok(Limit { value: 0.0, most, slope: vec![0.0; density.len()] });
+        }
+        let value = most * (0..cells.len()).map(|e| (part(e) / most).powi(POWER)).sum::<f64>().powf(1.0 / f64::from(POWER));
+        let share = |e: usize| (part(e) / value).powi(POWER - 1);
+        let mut pull = vec![0.0; self.shape.len()];
+        for e in (0..cells.len()).filter(|e| cells[*e] > 0.0) {
+            let w = share(e) * counts(density[e]).0 / allowed;
+            for (q, r) in self.corner_rows(e).iter().enumerate() {
+                (0..3).for_each(|a| pull[r[a]] += w * row[3 * q + a]);
+            }
+        }
+        let mut slope = self.answer(n, &pull, &mut vec![], density, scale_slope, tolerance, stop)?;
+        slope.iter_mut().enumerate().for_each(|(e, s)| *s += share(e) * counts(density[e]).1 * cells[e]);
+        Ok(Limit { value, most, slope })
+    }
+
     /// How far the `nodes` move in case `n`, as parts of `allowed` (mm), gathered like the
     /// stresses.
     pub fn movements(&mut self, n: usize, nodes: &[[usize; 3]], density: &[f64], scale_slope: &[f64], allowed: f64, tolerance: f64, stop: &AtomicBool) -> Result<Limit, String> {
@@ -175,11 +211,11 @@ mod tests {
             let (mut m, _) = Model::new(&p, &Settings { member: 1.5, keep: 0.6, ..Default::default() }).unwrap();
             let x: Vec<f64> = (0..m.cells.len()).map(|e| if m.design[e] { 0.05 + 0.9 * ((e * 37 % 101) as f64 / 101.0) } else { 1.0 }).collect();
             let far: Vec<[usize; 3]> = (0..7).map(|j| [12, j, 3]).collect();
-            for what in [true, false] {
+            for what in 0..5 {
             let of = |m: &mut Model, x: &[f64]| {
                 let (scale, slope): (Vec<f64>, Vec<f64>) = x.iter().map(|v| stiffness(*v)).unzip();
                 m.carry(&scale, x, 1e-12, &stop).unwrap();
-                if what { m.stresses(0, x, &slope, 125.0, 1e-12, &stop).unwrap() } else { m.movements(0, &far, x, &slope, 0.01, 1e-12, &stop).unwrap() }
+                match what { 0 => m.stresses(0, x, &slope, 125.0, 1e-12, &stop), 1 => m.movements(0, &far, x, &slope, 0.01, 1e-12, &stop), a => m.across(0, a - 2, x, &slope, 40.0, 1e-12, &stop) }.unwrap()
             };
             let l = of(&mut m, &x);
             assert!(l.value >= l.most);

@@ -37,7 +37,7 @@ pub struct Wishes {
 
 impl Default for Wishes {
     fn default() -> Self {
-        Wishes { safety: "2".into(), weighs: String::new(), fills: String::new(), member: String::new(), thickest: String::new(), moves: String::new(), above: String::new(), mirror: [false; 3], made: Made::Any, steps: 150 }
+        Wishes { safety: "2".into(), weighs: String::new(), fills: String::new(), member: String::new(), thickest: String::new(), moves: String::new(), above: String::new(), mirror: [false; 3], made: Made::Unset, steps: 150 }
     }
 }
 
@@ -50,16 +50,98 @@ pub struct Way {
     pub up: bool,
 }
 
+/// How a part will be made. It is always asked for: nothing is worked out before one is chosen and its numbers are given.
+/// Those are diameters, and angles from the bed.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(from = "MadeFile")]
 pub enum Made {
+    /// Not chosen yet.
     #[default]
-    Any,
-    /// Printed in a direction, with overhangs up to an angle from it.
-    Printed { up: Way, overhang: String },
-    /// Milled by straight tools of this smallest radius from these sides.
-    Milled { from: Vec<Way>, radius: String },
-    /// Cut from a plate along an axis.
-    Plate { axis: u8 },
+    Unset,
+    /// No limit of any machine.
+    Unrestricted,
+    /// Milled from one side with one outline all the way through, by a tool of this diameter.
+    Flat { from: Way, tool: String },
+    /// Milled on three axes: from these sides.
+    Milled { from: Vec<Way>, tool: String },
+    /// Milled on four axes: from any side round one of them.
+    Turned { axis: u8, tool: String },
+    /// Milled on five axes: from any side.
+    AnySide { tool: String },
+    /// Printed standing this way up. No wall lower than this angle from the bed (0 lies flat on it, 90 stands upright), and
+    /// how strong it is across its layers, in % of the material's strength; empty where that is not known.
+    Printed { up: Way, lowest: String, across: String },
+    /// Cut from a sheet through this axis by a laser, a jet or a plasma that takes this wide a cut.
+    Sheet { axis: u8, cut: String },
+    /// Cast or moulded in two halves that open along this axis.
+    Mould { axis: u8 },
+}
+
+/// The same as it stands in files, also those of version 0.1.0 with their radii and their angles from the way up.
+#[derive(Deserialize)]
+enum MadeFile {
+    Unset,
+    #[serde(alias = "Any")]
+    Unrestricted,
+    Flat { from: Way, #[serde(default)] tool: String },
+    Milled { from: Vec<Way>, #[serde(default)] tool: String, #[serde(default)] radius: String },
+    Turned { axis: u8, #[serde(default)] tool: String },
+    AnySide { #[serde(default)] tool: String },
+    Printed { up: Way, #[serde(default)] lowest: String, #[serde(default)] overhang: String, #[serde(default)] across: String },
+    #[serde(alias = "Plate")]
+    Sheet { axis: u8, #[serde(default)] cut: String },
+    Mould { axis: u8 },
+}
+
+/// An expression turned into another: worked out where it is a number with or without a unit, and else written round it.
+fn turned(t: &str, by: impl Fn(f64) -> f64, or: impl Fn(&str) -> String) -> String {
+    let t = t.trim();
+    let end = t.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(t.len());
+    match t[..end].parse::<f64>() {
+        _ if t.is_empty() => String::new(),
+        Ok(v) if t[end..].trim().chars().all(char::is_alphabetic) => format!("{}{}", by(v), &t[end..]),
+        _ => or(t),
+    }
+}
+
+impl From<MadeFile> for Made {
+    fn from(m: MadeFile) -> Made {
+        match m {
+            MadeFile::Unset => Made::Unset,
+            MadeFile::Unrestricted => Made::Unrestricted,
+            MadeFile::Flat { from, tool } => Made::Flat { from, tool },
+            MadeFile::Milled { from, tool, radius } => Made::Milled { from, tool: if tool.is_empty() { turned(&radius, |r| 2.0 * r, |r| format!("2 * ({r})")) } else { tool } },
+            MadeFile::Turned { axis, tool } => Made::Turned { axis, tool },
+            MadeFile::AnySide { tool } => Made::AnySide { tool },
+            MadeFile::Printed { up, lowest, overhang, across } => Made::Printed { up, lowest: if lowest.is_empty() { turned(&overhang, |a| 90.0 - a, |a| format!("90 deg - ({a})")) } else { lowest }, across },
+            MadeFile::Sheet { axis, cut } => Made::Sheet { axis, cut },
+            MadeFile::Mould { axis } => Made::Mould { axis },
+        }
+    }
+}
+
+impl Made {
+    pub fn expressions(&mut self) -> Vec<&mut String> {
+        match self {
+            Made::Printed { lowest, across, .. } => vec![lowest, across],
+            Made::Flat { tool, .. } | Made::Milled { tool, .. } | Made::Turned { tool, .. } | Made::AnySide { tool } => vec![tool],
+            Made::Sheet { cut, .. } => vec![cut],
+            Made::Unset | Made::Unrestricted | Made::Mould { .. } => vec![],
+        }
+    }
+
+    /// What has to be said of it yet before anything can be worked out.
+    pub fn missing(&self) -> Option<&'static str> {
+        let none = |t: &str| t.trim().is_empty();
+        match self {
+            Made::Unset => Some("choose how it will be made"),
+            Made::Milled { from, .. } if from.is_empty() => Some("choose a side the tool comes from"),
+            Made::Flat { tool, .. } | Made::Milled { tool, .. } | Made::Turned { tool, .. } | Made::AnySide { tool } if none(tool) => Some("enter the diameter of the tool"),
+            Made::Printed { lowest, .. } if none(lowest) => Some("enter the lowest angle from the bed that prints without supports"),
+            Made::Sheet { cut, .. } if none(cut) => Some("enter the width of the cut"),
+            _ => None,
+        }
+    }
 }
 
 /// The wishes for the lightest shape of the first stress study's part.
@@ -201,11 +283,7 @@ impl Wishes {
 
     pub fn expressions(&mut self) -> Vec<&mut String> {
         let mut t = vec![&mut self.safety, &mut self.weighs, &mut self.fills, &mut self.member, &mut self.thickest, &mut self.moves, &mut self.above];
-        match &mut self.made {
-            Made::Printed { overhang, .. } => t.push(overhang),
-            Made::Milled { radius, .. } => t.push(radius),
-            Made::Any | Made::Plate { .. } => {}
-        }
+        t.extend(self.made.expressions());
         t
     }
 }
@@ -239,13 +317,7 @@ impl JoinStudy {
             t.push(m);
         }
         t.extend(&mut self.tries.members);
-        for m in &mut self.tries.made {
-            match m {
-                Made::Printed { overhang, .. } => t.push(overhang),
-                Made::Milled { radius, .. } => t.push(radius),
-                Made::Any | Made::Plate { .. } => {}
-            }
-        }
+        t.extend(self.tries.made.iter_mut().flat_map(Made::expressions));
         t
     }
 
@@ -275,10 +347,10 @@ impl JoinStudy {
 impl Wishes {
     pub fn check(&self) -> Result<(), String> {
         let ok = match &self.made {
-            Made::Any => true,
-            Made::Printed { up, .. } => up.axis < 3,
+            Made::Unset | Made::Unrestricted | Made::AnySide { .. } => true,
+            Made::Printed { up, .. } | Made::Flat { from: up, .. } => up.axis < 3,
             Made::Milled { from, .. } => from.iter().all(|w| w.axis < 3),
-            Made::Plate { axis } => *axis < 3,
+            Made::Turned { axis, .. } | Made::Sheet { axis, .. } | Made::Mould { axis } => *axis < 3,
         };
         if ok { Ok(()) } else { Err("an axis is x, y or z".into()) }
     }
@@ -495,6 +567,11 @@ pub struct JoinOutcome {
     /// Cells that hang free when it is printed upwards along z at 45°.
     pub hanging: usize,
     pub cases: Vec<CaseFigures>,
+    /// The finished part measured against the way it is made, in words, and whether some of it misses that.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub process: Vec<String>,
+    #[serde(skip_serializing_if = "no")]
+    pub process_off: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shape: Option<CellShape>,
     /// When there is one, mass, volume, `holds` and the cases are those of the smooth part, and else

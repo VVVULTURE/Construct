@@ -38,22 +38,113 @@ pub struct Wished {
     pub moves: Option<f64>,
 }
 
+/// The thinnest that cells of this size can tell (mm), which is the only limit where no machine sets one.
+pub fn thinnest_for(cell: f64) -> f64 {
+    1.5 * cell
+}
+
 /// The yield stress at a temperature (MPa), if one is given.
 pub fn yields(scene: &Scene, t: &str) -> Result<Option<f64>, String> {
     Numbers(scene).maybe("the yield stress when it is warm", t, Dim::NONE)
 }
 
+/// The ways of making as they are written on a command line.
+pub const MADE: &str = "cnc2d:+z=6 (one outline from one side, tool 6 mm across), cnc3:+z,-z=6 (from these sides), cnc4:x=6 (round x), cnc5=6 (from any side), print:+z=45 (up is +z, no wall lower than 45 degrees from the bed) or print:+z=45,60% (60 % as strong across its layers), sheet:z=0.2 (through z, a cut 0.2 mm wide), mould:z (two halves that open along z), unrestricted";
+
+/// Reads such a way of making.
+pub fn made_of(t: &str) -> Result<Made, String> {
+    let wrong = || format!("{t}: how it is made is one of {MADE}");
+    let (kind, rest) = t.split_at(t.find([':', '=']).unwrap_or(t.len()));
+    let (of, size) = rest.split_once('=').map_or((rest, ""), |(a, b)| (a, b.trim()));
+    let of = of.trim_start_matches(':');
+    let axis = |t: &str| match t.trim() { "x" => Some(0u8), "y" => Some(1), "z" => Some(2), _ => None };
+    let way = |t: &str| { let t = t.trim(); Some(Way { axis: axis(t.trim_start_matches(['+', '-']))?, up: !t.starts_with('-') }) };
+    let some = |t: &str| if t.is_empty() { Err(wrong()) } else { Ok(t.to_string()) };
+    Ok(match kind.trim() {
+        "unrestricted" if rest.is_empty() => Made::Unrestricted,
+        "mould" if size.is_empty() => Made::Mould { axis: axis(of).ok_or_else(wrong)? },
+        "cnc2d" => Made::Flat { from: way(of).ok_or_else(wrong)?, tool: some(size)? },
+        "cnc3" => Made::Milled { from: of.split(',').map(way).collect::<Option<Vec<_>>>().ok_or_else(wrong)?, tool: some(size)? },
+        "cnc4" => Made::Turned { axis: axis(of).ok_or_else(wrong)?, tool: some(size)? },
+        "cnc5" if of.is_empty() => Made::AnySide { tool: some(size)? },
+        "sheet" => Made::Sheet { axis: axis(of).ok_or_else(wrong)?, cut: some(size)? },
+        "print" => {
+            let (lowest, across) = size.split_once(',').unwrap_or((size, ""));
+            let across = across.trim();
+            if !across.is_empty() && !across.ends_with('%') {
+                return Err(wrong());
+            }
+            // a bare number is in degrees
+            let lowest = some(lowest.trim())?;
+            let lowest = if lowest.parse::<f64>().is_ok() { format!("{lowest} deg") } else { lowest };
+            Made::Printed { up: way(of).ok_or_else(wrong)?, lowest, across: across.trim_end_matches('%').trim().into() }
+        }
+        _ => return Err(wrong()),
+    })
+}
+
+/// What a way of making asks of the shape, in numbers.
+pub fn making(scene: &Scene, w: &Wishes) -> Result<Making, String> {
+    process(&Numbers(scene), w)
+}
+
+/// What a way of making asks of the shape. An old design's milling without a tool and its plate without a cut are taken as
+/// they were; whether all that is asked for today is there says [`Made::missing`].
+fn process(n: &Numbers, w: &Wishes) -> Result<Making, String> {
+    let mut making = Making { mirror: w.mirror, ..Making::default() };
+    let side = |w: &Way| (w.axis as usize, w.up);
+    let half = |what: &str, t: &str| -> Result<f64, String> {
+        match n.maybe(what, t, Dim::LENGTH)? {
+            Some(d) if d <= 0.0 => Err(format!("{what} has to be more than 0")),
+            d => Ok(d.unwrap_or(0.0) / 2.0),
+        }
+    };
+    match &w.made {
+        Made::Unset => return Err(w.made.missing().unwrap_or_default().into()),
+        Made::Unrestricted => {}
+        Made::Printed { up, lowest, across } => {
+            let lowest = n.of("the lowest angle from the bed", lowest, Dim::ANGLE)?.to_degrees();
+            making.print = Some(Build { axis: up.axis as usize, down: !up.up, overhang: ((90.0 - lowest) * 1e9).round() / 1e9 });
+            making.across = n.maybe("the strength across the layers", across, Dim::NONE)?.map(|s| s / 100.0);
+        }
+        Made::Flat { from, tool } => {
+            making.plate = Some(from.axis as usize);
+            making.mill = Some(Milling::sides(&[side(from)], half("the diameter of the tool", tool)?));
+        }
+        Made::Milled { from, tool } => making.mill = Some(Milling::sides(&from.iter().map(side).collect::<Vec<_>>(), half("the diameter of the tool", tool)?)),
+        Made::Turned { axis, tool } => making.mill = Some(Milling { from: construct_generative::round(*axis as usize), radius: half("the diameter of the tool", tool)? }),
+        Made::AnySide { tool } => making.mill = Some(Milling { from: construct_generative::all_round(), radius: half("the diameter of the tool", tool)? }),
+        Made::Sheet { axis, cut } => {
+            making.plate = Some(*axis as usize);
+            if !cut.trim().is_empty() {
+                making.mill = Some(Milling::sides(&[(*axis as usize, true)], half("the width of the cut", cut)?));
+            }
+        }
+        Made::Mould { axis } => making.mill = Some(Milling::sides(&[(*axis as usize, true), (*axis as usize, false)], 0.0)),
+    }
+    Ok(making)
+}
+
+/// The same as version 0.1.0 wrote it for its stamps, where nothing is in it that came later.
+fn old_words(m: &Making) -> Option<String> {
+    let mill = match &m.mill {
+        None => "None".to_string(),
+        Some(t) => {
+            let sides: Option<Vec<(usize, bool)>> = t.from.iter().map(|d| { let a = (0..3).find(|a| d[*a] != 0)?; (d.iter().map(|v| v.abs()).sum::<i64>() == 1).then_some((a, d[a] > 0)) }).collect();
+            format!("Some(Milling {{ sides: {:?}, radius: {:?} }})", sides?, t.radius)
+        }
+    };
+    // (its angles had been to radians and back)
+    let print = m.print.map(|b| Build { overhang: b.overhang.to_radians().to_degrees(), ..b });
+    (m.across.is_none() && !(m.plate.is_some() && m.mill.is_some())).then(|| format!("Making {{ mirror: {:?}, plate: {:?}, print: {:?}, mill: {mill} }}", m.mirror, m.plate, print))
+}
+
 /// Works out the numbers of some wishes.
 pub fn wishes(scene: &Scene, w: &Wishes) -> Result<Wished, String> {
     let n = Numbers(scene);
-    let side = |w: &Way| (w.axis as usize, w.up);
-    let mut making = Making { mirror: w.mirror, ..Making::default() };
-    match &w.made {
-        Made::Any => {}
-        Made::Printed { up, overhang } => making.print = Some(Build { axis: up.axis as usize, down: !up.up, overhang: n.of("the overhang", overhang, Dim::ANGLE)?.to_degrees() }),
-        Made::Milled { from, radius } => making.mill = Some(Milling { sides: from.iter().map(side).collect(), radius: n.maybe("the tool radius", radius, Dim::LENGTH)?.unwrap_or(0.0) }),
-        Made::Plate { axis } => making.plate = Some(*axis as usize),
-    }
+    let making = process(&n, w)?;
+    // without any machine the part is as thin as the cells can tell: 0 stands for that until they are known
+    let member = if w.made == Made::Unrestricted { n.maybe("the smallest thickness", &w.member, Dim::LENGTH)?.unwrap_or(0.0) } else { n.of("the smallest thickness", &w.member, Dim::LENGTH)? };
     let weighs = match (n.maybe("the most it may weigh", &w.weighs, Dim::NONE)?, n.maybe("the share of the room", &w.fills, Dim::NONE)?) {
         (Some(_), Some(_)) => return Err("the most it may weigh is given twice: in grams and as a share of the room".into()),
         (Some(g), None) => Some(Most::Grams(g)),
@@ -67,7 +158,7 @@ pub fn wishes(scene: &Scene, w: &Wishes) -> Result<Wished, String> {
         still_in: vec![],
         above: n.maybe("the lowest natural frequency", &w.above, Dim::NONE)?,
         making,
-        member: n.of("the smallest thickness", &w.member, Dim::LENGTH)?,
+        member,
         thickest: n.maybe("the largest thickness", &w.thickest, Dim::LENGTH)?,
         steps: w.steps.max(1) as usize,
         threads: 0,
@@ -115,7 +206,7 @@ pub fn join_study(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join,
 /// The same before anything is made of it: what it says, in numbers and meshes.
 fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), String> {
     let n = Numbers(scene);
-    let wished = wishes(scene, &s.wishes)?;
+    let mut wished = wishes(scene, &s.wishes)?;
     let mut places = Vec::new();
     for p in &s.places {
         let what = if p.name.trim().is_empty() { "a place" } else { p.name.as_str() };
@@ -175,7 +266,7 @@ fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), 
             clear.push(Clear { name: b.name.clone(), body: mesh(b), distance: 0.0 });
         }
     }
-    let member = wished.light.member;
+    let mut member = wished.light.member;
     let (lo, hi) = places.iter().flat_map(|p| construct_generative::extent_of(&p.spot)).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), q| (a.min(q), b.max(q)));
     let long = (hi - lo).max_element();
     let room = match &s.room {
@@ -189,8 +280,13 @@ fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), 
     // cells for a room of some ten thousand, as far as the thickness allows them so large
     let cell = match n.maybe("the cell size", &s.cell, Dim::LENGTH)? {
         Some(c) => c,
+        None if member <= 0.0 => (size.x * size.y * size.z / 40_000.0).cbrt(),
         None => (size.x * size.y * size.z / 40_000.0).cbrt().clamp(member / 4.0, member / 1.5),
     };
+    if member <= 0.0 {
+        member = thinnest_for(cell);
+        wished.light.member = member;
+    }
     let own = places.iter().enumerate().find_map(|(i, _)| if let JoinSpot::Body(b) = &s.places[i].spot { Some(*b) } else { None });
     let material = crate::fea_material(doc, own.unwrap_or(BodyId(construct_model::FeatureId(0), 0)), if s.material.is_empty() && own.is_none() { "Steel" } else { &s.material })?;
     Ok((Join { places, cases, clear, room, material, cell, member }, wished))
@@ -204,6 +300,8 @@ pub fn stamp(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<String, Str
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     // what came later is left out where it is not used: the stamps in older files stay what they are
     let all = format!("{j:?}{:?}{:?}", w.light, w.moves).replace(", heat: None", "").replace(", weighs: None", "");
+    let made = format!("{:?}", w.light.making);
+    let all = old_words(&w.light.making).map_or(all.clone(), |old| all.replace(&made, &old));
     for b in all.bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
@@ -241,12 +339,18 @@ pub fn smooth_if(j: &Join, q: &Joined, l: &Light, r: &Lightest, stop: &AtomicBoo
     }
 }
 
+/// Whether a study says how the part is made, with all numbers that takes. An outcome of an older version can be looked at
+/// without them, but nothing new is worked out.
+pub fn ready(s: &JoinStudy) -> Result<(), String> {
+    s.wishes.made.missing().map_or(Ok(()), |m| Err(format!("{}: {m}", s.name)))
+}
+
 /// Works out one variant of a study, see [`JoinStudy::variants`]. What goes wrong is told in the
 /// outcome; only a stop gives none.
 pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Option<JoinOutcome> {
     let from = Instant::now();
     let mut o = JoinOutcome { study: s.name.clone(), material: s.material.clone(), wishes: s.wishes.clone(), ..Default::default() };
-    let r = stamp(scene, doc, s).and_then(|t| {
+    let r = ready(s).and_then(|()| stamp(scene, doc, s)).and_then(|t| {
         o.stamp = t;
         let (j, q, light) = join_study(scene, doc, s)?;
         let light = Light { threads, ..light };
@@ -261,13 +365,19 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
             }
             None => None,
         };
-        Ok((j, r, shape, smooth))
+        let measured = match &smooth {
+            Some(m) => construct_generative::measure(&j, &q, &light, &r.outcome, &m.mesh),
+            None => construct_generative::measure_cells(&r.outcome, &light),
+        };
+        Ok((j, r, shape, smooth, measured))
     });
     o.seconds = from.elapsed().as_secs_f64();
     match r {
         Err(e) if e == construct_fea::STOPPED => return None,
         Err(e) => o.failed = e,
-        Ok((j, r, shape, smooth)) => {
+        Ok((j, r, shape, smooth, measured)) => {
+            o.process_off = measured.iter().any(|m| !m.keeps);
+            o.process = measured.into_iter().map(|m| m.said).collect();
             let a = &r.outcome;
             (o.holds, o.settled, o.steps, o.pieces) = (r.holds, a.why == Why::Settled, a.steps, a.pieces);
             o.volume = a.solid.iter().filter(|s| **s).count() as f64 * a.cell.powi(3);
@@ -288,6 +398,7 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
 /// Seconds a run takes for each step, by doing three of them. The steps get slower as the part gets
 /// thin, so all of them take longer than this says.
 pub fn time_a_step(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, stop: &AtomicBool) -> Result<f64, String> {
+    ready(s)?;
     let (_, q, light) = join_study(scene, doc, s)?;
     let mut at = Vec::new();
     // it ends as stopped, or with a shape if there were no more steps to do
@@ -327,6 +438,8 @@ pub fn outcome_solid(scene: &Scene, doc: &Document, o: &JoinOutcome, keep: bool,
 pub struct SolidPart {
     pub steps: Vec<Command>,
     pub form: Solid,
+    /// The form measured against the way it is made.
+    pub measured: Vec<construct_generative::Measured>,
     /// Why it is not joined with its places: the new part, the pads and the places are bodies of their own then.
     pub apart: Option<String>,
 }
@@ -361,7 +474,7 @@ pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Joi
         };
         let steps = solid_steps(scene, doc, s, j, form.cage.clone(), if keep { Places::Kept } else { Places::Joined });
         match faults(&steps) {
-            Ok(()) => return Ok(SolidPart { steps, form, apart: None }),
+            Ok(()) => return Ok(SolidPart { steps, measured: construct_generative::measure(j, q, l, found, &form.mesh), form, apart: None }),
             Err(e) => why = e,
         }
         if apart.is_none() {
@@ -372,7 +485,7 @@ pub fn into_solid(scene: &Scene, doc: &Document, (s, j, q, l): (&JoinStudy, &Joi
         }
     }
     match apart {
-        Some((steps, form)) => Ok(SolidPart { steps, form, apart: Some(why) }),
+        Some((steps, form)) => Ok(SolidPart { steps, measured: construct_generative::measure(j, q, l, found, &form.mesh), form, apart: Some(why) }),
         None => Err(why),
     }
 }
@@ -494,11 +607,18 @@ pub fn outcome_cells(o: &JoinOutcome) -> Option<TriMesh> {
 /// How a part is made, in a few words.
 pub fn made_words(m: &Made) -> String {
     let side = |w: &Way| format!("{}{}", if w.up { "+" } else { "-" }, ["x", "y", "z"][w.axis as usize % 3]);
+    let axis = |a: &u8| ["x", "y", "z"][*a as usize % 3];
+    let tool = |t: &str| if t.trim().is_empty() { String::new() } else { format!(", tool {} across", t.trim()) };
     match m {
-        Made::Any => "any way".into(),
-        Made::Printed { up, overhang } => format!("printed {} to {overhang}", side(up)),
-        Made::Milled { from, radius } => format!("milled from {}{}", from.iter().map(side).collect::<Vec<_>>().join(" "), if radius.trim().is_empty() { String::new() } else { format!(", tool {radius}") }),
-        Made::Plate { axis } => format!("plate across {}", ["x", "y", "z"][*axis as usize % 3]),
+        Made::Unset => "way of making not chosen".into(),
+        Made::Unrestricted => "unrestricted".into(),
+        Made::Flat { from, tool: t } => format!("CNC 2D from {}{}", side(from), tool(t)),
+        Made::Milled { from, tool: t } => format!("CNC 3 axis from {}{}", from.iter().map(side).collect::<Vec<_>>().join(" "), tool(t)),
+        Made::Turned { axis: a, tool: t } => format!("CNC 4 axis round {}{}", axis(a), tool(t)),
+        Made::AnySide { tool: t } => format!("CNC 5 axis{}", tool(t)),
+        Made::Printed { up, lowest, across } => format!("3D print, {} up, lowest angle {}{}", side(up), lowest.trim(), if across.trim().is_empty() { String::new() } else { format!(", {} % strong across its layers", across.trim()) }),
+        Made::Sheet { axis: a, cut } => format!("cut from a sheet through {}{}", axis(a), if cut.trim().is_empty() { String::new() } else { format!(", cut {} wide", cut.trim()) }),
+        Made::Mould { axis: a } => format!("two-part mould opening along {}", axis(a)),
     }
 }
 

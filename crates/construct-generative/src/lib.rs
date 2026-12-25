@@ -15,6 +15,7 @@ mod join;
 mod making;
 mod lightest;
 mod limits;
+mod measure;
 mod milling;
 mod mma;
 mod printing;
@@ -25,7 +26,8 @@ mod solver;
 mod swing;
 
 pub use making::{Build, Making, Milling};
-pub use milling::unreached;
+pub use measure::{Measured, measure, measure_cells};
+pub use milling::{all_round, round, unreached};
 pub use printing::unheld;
 pub use smooth::{Smooth, smooth, smooth_mesh, stress_of};
 pub use organic::{ACROSS, Organic, organic};
@@ -381,6 +383,8 @@ struct Model {
     keep: f64,
     /// The stress in a full cell from its corners' movements.
     stress: Box<[[f64; 24]; 6]>,
+    /// The even pressure in a full cell that is 1 K warmer and cannot grow at all (MPa/K).
+    press: f64,
     /// What a full cell pushes its corners with when it is 1 K warmer and cannot grow (N/K).
     grow: [f64; 24],
     /// The temperatures are left out for now: the design has to carry its loads without them as well.
@@ -567,7 +571,7 @@ impl Model {
             };
             cases.push(Loaded { weight: c.weight, solver, force, own: g.gravity * own, warm, moved: vec![0.0; shape.len()], thinned: vec![], back: vec![] });
         }
-        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), grow: std::array::from_fn(|q| p.material.expansion * p.cell.powi(3) * (0..3).map(|r| g.stress[r][q]).sum::<f64>()), cold: false, groups: None, maker: None }, origin))
+        Ok((Model { dims, part: g.solid.clone(), shape, cells, design, room, filter, solvers, cases, aim: s.aim, keep: s.keep, stress: g.stress.clone(), grow: std::array::from_fn(|q| p.material.expansion * p.cell.powi(3) * (0..3).map(|r| g.stress[r][q]).sum::<f64>()), press: p.material.youngs * p.material.expansion / (1.0 - 2.0 * p.material.poisson), cold: false, groups: None, maker: None }, origin))
     }
 
     fn corner_rows(&self, e: usize) -> [[usize; 3]; 8] {

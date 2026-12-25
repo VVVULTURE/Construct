@@ -4,7 +4,7 @@ use super::light::{Effort, Finished, Num, Work, maybe, thickness_for, warm_ui, w
 use super::sim::{NEED, Step, amount_field, mark, material_combo, step, three_fields};
 use super::*;
 use construct_generative::Lightest;
-use construct_model::generative::{JoinAct, JoinClear, JoinLoads, JoinPlace, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Pad, Verdict};
+use construct_model::generative::{JoinAct, JoinClear, JoinLoads, JoinPlace, JoinPoint, JoinRoom, JoinSpot, JoinStudy, Made, Pad, Verdict};
 use construct_params::Dim;
 
 const EFFORT: Effort = [("Quick", 80), ("Normal", 250), ("Long (lighter, mostly)", 500)];
@@ -450,7 +450,7 @@ impl App {
                 let (p, asked) = (q.problem.clone(), light.clone());
                 Ok((p, asked, Box::new(move |r: &mut Lightest, stop: &std::sync::atomic::AtomicBool| {
                     let Some(s) = construct_io::generative::smooth_if(&j, &q, &light, r, stop)? else {
-                        return Ok(Finished { shape: q.new_part(&r.outcome), said: format!("{} Made smooth it would not keep the limits here.", super::light::STEPS), unsure: unsure(None) });
+                        return Ok(Finished { measured: construct_generative::measure_cells(&r.outcome, &light), shape: q.new_part(&r.outcome), said: format!("{} Made smooth it would not keep the limits here.", super::light::STEPS), unsure: unsure(None) });
                     };
                     let mut said = format!("The shape is smooth, and the figures are those of a stress study of it with the cells it was found with. Its surface is up to {:.2} mm from theirs.", s.off);
                     if s.fuller > 0.0 {
@@ -460,7 +460,8 @@ impl App {
                         said += &format!(" With cells half as large the safety is {f:.2}: those see higher peaks in corners, and at the steps cells have on a slope. Check the final part again.");
                     }
                     (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked);
-                    Ok(Finished { shape: s.mesh, said, unsure: unsure(s.finer_holds) })
+                    let measured = construct_generative::measure(&j, &q, &light, &r.outcome, &s.mesh);
+                    Ok(Finished { shape: s.mesh, said, unsure: unsure(s.finer_holds), measured })
                 })))
             });
         }
@@ -618,7 +619,7 @@ mod tests {
     /// Two bodies, the first held, the second pushed.
     fn study() -> JoinStudy {
         let mut s = fresh(&["Join 1".into()]);
-        s.wishes = Wishes { member: "4".into(), ..s.wishes };
+        s.wishes = Wishes { made: Made::Unrestricted, member: "4".into(), ..s.wishes };
         add_bodies(&mut s, &[(b(1), "A".into()), (b(2), "B".into())]);
         act(&mut s.cases[0], 0).hold = [true; 3];
         act(&mut s.cases[0], 1).force = Some(["0", "0", "-5"].map(String::from));
@@ -631,7 +632,7 @@ mod tests {
         let none: Vec<u8> = vec![];
         let s = study();
         assert_eq!((s.name.as_str(), steps(&s)), ("Join 2", none));
-        assert_eq!(steps(&fresh(&[])), [1, 2, 2, 6]);
+        assert_eq!(steps(&fresh(&[])), [1, 2, 2, 6, 7]);
         let with = |f: &dyn Fn(&mut JoinStudy)| { let mut s = s.clone(); f(&mut s); steps(&s) };
         assert_eq!(with(&|s| s.places[1].spot = JoinSpot::Body(b(9))), [1]);
         let point = |at: &str, r: &str| JoinSpot::Point { at: JoinPoint::At([at, "0", "0"].map(String::from)), pad: Pad::Ball { radius: r.into() } };
@@ -667,6 +668,7 @@ mod tests {
         act(&mut s.cases[0], 0).hold = [true; 3];
         act(&mut s.cases[0], 1).force = Some(["1000", "0", "0"].map(String::from));
         (s.cell, s.room, s.wishes.member, s.wishes.steps) = ("2.5 mm".into(), JoinRoom::Round("2.5 mm".into()), "5 mm".into(), 15);
+        assert_eq!(s.wishes.made, Made::Unset);
         r.a.apply(Command::SetJoins { joins: vec![s] });
         r.a.set_space(Space::Generative);
         let click = |r: &mut Run, name: &str| {
@@ -688,6 +690,25 @@ mod tests {
         click(&mut r, "light-weighs");
         r.frame(vec![egui::Event::Text("35".into())]);
         assert_eq!((draft(&r).wishes.weighs.as_str(), draft(&r).cases[0].yields.as_str()), ("35", "180"));
+        // nothing is made before it is said how: then the numbers are asked for, and are empty
+        let need = |r: &Run| missing(&draft(r), &|_| true, Some(2.5), &|t, d| r.a.scene.as_ref()?.params.eval_field(t, d).ok());
+        assert_eq!(need(&r), [(7, "choose how it will be made")]);
+        click(&mut r, "light-way");
+        r.frame(vec![]);
+        r.click("light-way-4");
+        (0..3).for_each(|_| r.frame(vec![]));
+        assert!(matches!(&draft(&r).wishes.made, Made::Printed { lowest, across, .. } if lowest.is_empty() && across.is_empty()));
+        assert_eq!(need(&r).len(), 1);
+        click(&mut r, "light-size");
+        r.frame(vec![egui::Event::Text("45 deg".into())]);
+        click(&mut r, "light-across");
+        r.frame(vec![egui::Event::Text("60".into())]);
+        assert!(need(&r).is_empty() && matches!(&draft(&r).wishes.made, Made::Printed { lowest, across, .. } if lowest == "45 deg" && across == "60"));
+        // others to compare, the first as above and the next with nothing chosen
+        click(&mut r, "try-way");
+        click(&mut r, "try-way");
+        assert_eq!(draft(&r).tries.made, [draft(&r).wishes.made, Made::Unset]);
+        r.a.sim.join.draft.as_mut().unwrap().tries.made.clear();
         click(&mut r, "join-save");
         assert!(r.a.doc.joins[0] == draft(&r) && r.a.doc.joins[0].cases[0].rise == "50");
         // and back to the lightest, which has its safety factor again
@@ -700,6 +721,7 @@ mod tests {
         let o = construct_io::generative::work_out(&sc, &r.a.doc, &r.a.doc.joins[0], 0, &Default::default(), &mut |_| true).unwrap();
         println!("{} | {} {:.1} g {:?}", o.asked(), o.failed, o.mass, o.cases);
         assert!(o.asked().starts_with("the strongest of no more than 35 g; Load case 1 50 K warmer, which alone makes ") && o.mass <= 35.0);
+        assert!(o.process.len() == 1 && o.process[0].contains("45° from the bed"), "{:?}", o.process);
     }
 
     /// The loads stay with their places when one before them goes.

@@ -37,6 +37,8 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
         if let Some(n) = opt(args, "--threads") {
             l.threads = n.parse().map_err(|_| format!("--threads needs a count, not {n}"))?;
         }
+        construct_io::generative::ready(s)?;
+        println!("{}: made as {}", s.name, construct_io::generative::made_words(&s.wishes.made));
         println!("{}: {} places, {} load case{}, cells of {:.3} mm", s.name, j.places.len(), j.cases.len(), if j.cases.len() == 1 { "" } else { "s" }, j.cell);
         for n in &q.notes {
             println!("  note: {n}");
@@ -56,7 +58,11 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
         if let Some(s) = &smooth {
             (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked.clone());
         }
-        crate::lightest::tell(&r, &l);
+        let measured = match &smooth {
+            Some(s) => construct_generative::measure(&j, &q, &l, &r.outcome, &s.mesh),
+            None => construct_generative::measure_cells(&r.outcome, &l),
+        };
+        crate::lightest::tell(&r, &l, &measured);
         if let Some(s) = &smooth {
             let fuller = if s.fuller > 0.0 { format!("; made {:.2} mm fuller{}", s.fuller, if s.holds { " to keep the limits" } else { ", in vain" }) } else { String::new() };
             println!("  that is the smooth part, up to {:.2} mm from its cells, which weigh {cells:.2} g{fuller}", s.off);
@@ -134,6 +140,7 @@ fn all(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String> {
             Some((s, m)) => println!("{what}, {}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}, {:.0} s", o.asked(), o.mass, if o.holds { o.verdict().words() } else { "LIMITS NOT MET" }, o.seconds),
             None => println!("{what}: does not carry its loads"),
         }
+        o.process.iter().for_each(|p| println!("  {p}"));
         out.push(o);
     }
     for (i, o) in out.iter().enumerate() {

@@ -65,6 +65,9 @@ pub struct Checked {
     pub stress: f64,
     pub movement: f64,
     pub safety: f64,
+    /// The highest pull across the layers of a print (MPa), where its strength against that is known. The safety factor is the
+    /// lower of both then.
+    pub across: Option<f64>,
     /// What the temperature alone, without any load, makes of that stress (MPa), if the case has one.
     pub heat_alone: Option<f64>,
     /// How far each of [`Light::still`], then each of [`Light::still_in`], moves (mm).
@@ -203,7 +206,7 @@ struct Round {
 
 /// Only the first `real` cases have limits of their own, the others only have to be carried. `aim` is
 /// what the gathered stress of each case is multiplied with.
-fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: &[f64], aim: &mut [f64], fresh: &[f64], still: &[Still], above: &mut Option<Above>, within: Option<&Filter>, whole: &[f64], real: usize, weighs: Option<f64>, stop: &AtomicBool) -> Result<Round, String> {
+fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: &[f64], aim: &mut [f64], fresh: &[f64], still: &[Still], above: &mut Option<Above>, within: Option<&Filter>, whole: &[f64], real: usize, weighs: Option<f64>, across: Option<&(usize, Vec<f64>)>, stop: &AtomicBool) -> Result<Round, String> {
     let soft = m.soft(x);
     let room = m.room as f64;
     let stiff = |m: &Model, d: &[f64]| -> (Vec<f64>, Vec<f64>) { d.iter().zip(&m.cells).map(|(v, c)| if *c == Cell::Off { (0.0, 0.0) } else { stiffness(*v) }).unzip() };
@@ -243,6 +246,16 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: &[f64], aim: &mut [f64], 
         let by = aim[n] * fresh[n];
         let slope = m.unshaped(&made, &s.slope.iter().map(|v| v * by).collect::<Vec<_>>());
         if weighs.is_some() { stresses.push((by * s.value, slope)) } else { limits.push((by * s.value - 1.0, slope)) }
+        if let Some((axis, allowed)) = across {
+            let i = aim.len() - within.is_some() as usize - real + n;
+            let s = m.across(n, *axis, even, &scale_slope, allowed[n], ANSWER, stop)?;
+            if s.value > 0.0 {
+                aim[i] = 0.5 * aim[i] + 0.5 * s.most / s.value;
+            }
+            let by = aim[i] * fresh[i];
+            let slope = m.unshaped(&made, &s.slope.iter().map(|v| v * by).collect::<Vec<_>>());
+            if weighs.is_some() { stresses.push((by * s.value, slope)) } else { limits.push((by * s.value - 1.0, slope)) }
+        }
         for (q, place) in still.iter().enumerate() {
             let i = m.cases.len() + n * still.len() + q;
             let s = m.movements(n, &place.nodes, even, &scale_slope, place.most, ANSWER, stop)?;
@@ -369,6 +382,8 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     let kept = Arc::new(m.cells.iter().map(|c| *c == Cell::Kept).collect::<Vec<bool>>());
     m.make(&l.making, p.cell)?;
     let allowed: Vec<f64> = p.cases.iter().map(|c| c.yields(&p.material) / if l.weighs.is_some() { 1.0 } else { l.safety }).collect();
+    // the same across the layers of a print
+    let across: Option<(usize, Vec<f64>)> = l.making.print.zip(l.making.across).map(|(b, share)| (b.axis, allowed.iter().map(|a| a * share).collect()));
     let free: Vec<usize> = (0..m.design.len()).filter(|e| m.design[*e]).collect();
     let whole = {
         let all: Vec<f64> = m.cells.iter().map(|c| (*c != Cell::Off) as u8 as f64).collect();
@@ -410,7 +425,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
         Above { asked, cell_mass: p.material.density * 1e-9 * p.cell.powi(3), on }
     });
     let room = l.thickest.map(|t| Filter::ball(m.dims, t / 2.0 / p.cell));
-    let count = m.cases.len() * (1 + still.len()) + above.as_ref().map_or(0, |a| a.on.len()) + room.is_some() as usize;
+    let count = m.cases.len() * (1 + still.len()) + above.as_ref().map_or(0, |a| a.on.len()) + across.as_ref().map_or(0, |_| p.cases.len()) + room.is_some() as usize;
     // how much lighter than asked it is aimed at, so that the finished one is not heavier
     let mut lean = 1.0;
     let (mut last_safety, mut idle) = (0.0f64, 0);
@@ -428,7 +443,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     let mut lately = SHARPER;
     let wait = (l.steps / 10).clamp(6, 40);
     while steps < l.steps {
-        let w = match look(&mut m, &x, sharp, &allowed, &mut aim, &fresh, &still, &mut above, room.as_ref(), &whole, p.cases.len(), share.map(|s| falls(sharp, s * lean)), stop) {
+        let w = match look(&mut m, &x, sharp, &allowed, &mut aim, &fresh, &still, &mut above, room.as_ref(), &whole, p.cases.len(), share.map(|s| falls(sharp, s * lean)), across.as_ref(), stop) {
             Ok(w) => Some(w),
             // a design in pieces can be more than the solver takes
             Err(_) if before.is_some() => None,
@@ -496,6 +511,10 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
                 c.still.iter().zip(&still).enumerate().for_each(|(q, (a, s))| stress[m.cases.len() + n * still.len() + q] = a / s.most);
             }
             let first = m.cases.len() * (1 + still.len());
+            if let Some((_, allowed)) = &across {
+                let at = count - room.is_some() as usize - p.cases.len();
+                found.checked.iter().enumerate().for_each(|(n, c)| stress[at + n] = if share.is_some() { 0.985 } else { c.across.unwrap_or(0.0) / allowed[n] });
+            }
             if let Some(a) = &above {
                 a.on.iter().enumerate().for_each(|(q, (n, _))| stress[first + q] = (a.asked / found.checked[*n].frequency.unwrap_or(0.0).max(0.1 * a.asked)).powi(2));
             }
@@ -592,15 +611,27 @@ fn fill_edges(solid: &mut [bool], m: &Model) {
     }
 }
 
+/// The safety factor of a study, and the highest pull across the layers where a print's strength against that is known.
+pub(crate) fn safety_of(r: &construct_fea::Results, yields: f64, by: &Making) -> (f64, Option<f64>) {
+    let safety = yields / r.max_von_mises;
+    match by.print.zip(by.across) {
+        Some((b, share)) => {
+            let pull = r.stress.iter().map(|s| s[b.axis]).fold(0.0, f64::max);
+            (safety.min(share * yields / pull), Some(pull))
+        }
+        None => (safety, None),
+    }
+}
+
 fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (f64, f64), origin: DVec3, whole: &[f64], still: &[Still], steps: usize) -> Result<Lightest, String> {
     let soft = m.soft(x);
     let density = m.shaped_at(&soft, sharp, at, false).density;
     let mut solid: Vec<bool> = density.iter().map(|d| *d >= full).collect();
     fill_edges(&mut solid, m);
-    if let Some(making::Maker::Mill(mill)) = &m.maker {
+    if l.making.mill.is_some() {
         // what no tool reaches stays; that can make new edges, and filling those new pockets
         loop {
-            let left: Vec<bool> = mill.leave(&solid).iter().zip(&m.cells).map(|(s, c)| *s && *c != Cell::Off).collect();
+            let left: Vec<bool> = m.leave(&solid).unwrap_or_default().iter().zip(&m.cells).map(|(s, c)| *s && *c != Cell::Off).collect();
             let done = left == solid;
             solid = left;
             fill_edges(&mut solid, m);
@@ -654,10 +685,11 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
         study.temperature = c.heat.as_ref().map(|h| o.rise_in(h));
         // a shape in pieces cannot be studied: that is a design that does not carry
         let Ok(r) = construct_fea::solve(&shape, &study) else {
-            checked.push(Checked { name: c.name.clone(), stress: f64::INFINITY, movement: f64::INFINITY, safety: 0.0, heat_alone: None, still: vec![f64::INFINITY; still.len()], frequency: l.above.map(|_| 0.0) });
+            checked.push(Checked { name: c.name.clone(), stress: f64::INFINITY, movement: f64::INFINITY, safety: 0.0, across: None, heat_alone: None, still: vec![f64::INFINITY; still.len()], frequency: l.above.map(|_| 0.0) });
             continue;
         };
         mass = r.mass_g;
+        let (safety, across) = safety_of(&r, c.yields(&p.material), &l.making);
         let heat_alone = match &study.temperature {
             Some(_) => construct_fea::solve(&shape, &construct_fea::Study { loads: vec![], ..study }).ok().map(|r| r.max_von_mises),
             None => None,
@@ -671,11 +703,11 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
         let off = ((r.origin - origin) / p.cell).round();
         let at: std::collections::HashMap<[i64; 3], usize> = r.nodes.iter().enumerate().map(|(i, n)| ([0, 1, 2].map(|a| n[a] as i64 + off[a] as i64), i)).collect();
         let far = |s: &Still| s.nodes.iter().filter_map(|n| at.get(&n.map(|v| v as i64))).map(|i| r.displacement[*i].length()).reduce(f64::max).unwrap_or(f64::INFINITY);
-        checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety: c.yields(&p.material) / r.max_von_mises, heat_alone, still: still.iter().map(far).collect(), frequency });
+        checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety, across, heat_alone, still: still.iter().map(far).collect(), frequency });
     }
     o.compliance = vec![];
     let too_thick = l.thickest.map_or(0, |t| o.thicker_than(t).len());
-    let unreached = l.making.mill.as_ref().map_or(0, |t| unreached(&o.solid, &o.part, o.dims, &t.sides, t.radius / p.cell).len());
+    let unreached = l.making.mill.as_ref().map_or(0, |t| unreached(&o.solid, &o.part, o.dims, &t.from, t.radius / p.cell).len());
     let apart = o.pieces > pieces(&m.cells.iter().map(|c| *c != Cell::Off).collect::<Vec<_>>(), m.dims).1;
     let full = m.room as f64 * p.cell.powi(3) * p.material.density / 1000.0;
     let holds = l.weighs.is_none_or(|w| mass <= w.grams(full) * (1.0 + 1e-9)) && !apart && too_thick == 0 && unreached == 0 && checked.iter().all(|c| c.safety >= l.asks() && c.still.iter().zip(still).all(|(a, s)| *a <= s.most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)));
@@ -1038,5 +1070,29 @@ mod tests {
                 assert!(l.holds && r.holds && r.mass <= l.mass && r.safety() > 0.85 * l.safety());
             }
         }
+    }
+
+    /// A tie printed standing, pulled along the way up: with a strength of half across its layers it needs twice the section,
+    /// 160 mm² in the place of 80. Printed lying its layers are not pulled apart, and half as strong is as good.
+    #[test]
+    fn a_print_is_weaker_across_its_layers() {
+        let making = |axis: usize, across: Option<f64>| Making { print: Some(Build { axis, down: false, overhang: 45.0 }), across, ..Default::default() };
+        let of = |axis, across| {
+            let r = lightest(&tie(2.5), &Light { making: making(axis, across), ..safe(2.0, 5.0, 100) }, &AtomicBool::new(false), &mut |_| true).unwrap();
+            let o = &r.outcome;
+            let area = (0..o.solid.len()).filter(|e| e % o.dims[0] == 10 && o.solid[*e]).count() as f64 * 6.25;
+            println!("up along {axis}, {across:?} across: {:.1} g, middle {area} mm², {:?} {:?}", r.mass, r.checked[0], o.why);
+            assert!(r.holds);
+            (area, r)
+        };
+        let (known, weak) = (of(0, Some(1.0)).0, of(0, Some(0.5)));
+        assert!(known < 150.0 && weak.0 >= 160.0 && weak.0 < 260.0, "{known} {}", weak.0);
+        // 125 MPa halved, and the safety is that across the layers
+        let c = &weak.1.checked[0];
+        assert!(c.across.unwrap() <= 62.5 && (c.safety * c.across.unwrap() / 125.0 - 1.0).abs() < 1e-9);
+        assert!(of(1, Some(0.5)).0 < 150.0);
+        assert!(of(1, None).1.checked[0].across.is_none());
+        let no = |across| lightest(&tie(2.5), &Light { making: across, ..safe(2.0, 5.0, 5) }, &AtomicBool::new(false), &mut |_| true).unwrap_err();
+        assert!(no(making(0, Some(0.0))).contains("share") && no(making(0, Some(1.5))).contains("share") && no(Making { across: Some(0.5), ..Default::default() }).contains("only a print"));
     }
 }

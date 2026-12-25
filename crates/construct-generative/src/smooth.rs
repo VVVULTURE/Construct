@@ -41,6 +41,10 @@ pub struct Smooth {
 pub(crate) const FINE: usize = 2;
 /// The same for one that may only weigh so much: thinner, while it is too heavy.
 const THINNER: [f64; 5] = [0.0, -0.05, -0.1, -0.2, -0.3];
+/// So high over the bed a print stands straight on it (cells).
+const FOOT: usize = 1;
+/// The first sample within the room, see [`Grid::round`].
+const ROOM: usize = 2 * FINE;
 /// How much fuller it is made, one after the other, while it misses a limit (cells).
 pub(crate) const FULLER: [f64; 7] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.45];
 /// An edge between corners on a round surface may be this far off it (mm).
@@ -161,9 +165,23 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
                 let mut more = Exact::new(j, &g, o.cell);
                 (more.box_of.0[a], more.box_of.1[a]) = (sides[0] - 1.5 * o.cell, sides[1] + 1.5 * o.cell);
                 let hold = barriers(j, q, o, &g, &more, with_pads);
-                long = Some((a, sides, more, hold));
+                long = Some((a, sides.map(Some), more, hold));
             }
         }
+    }
+    // and a print runs on into its bed, to stand flat on it
+    if let (Some(b), Room::Round(_), None) = (l.making.print, &j.room, &long) {
+        let mut more = Exact::new(j, &g, o.cell);
+        let mut sides = [None; 2];
+        if b.down {
+            sides[1] = Some(exact.box_of.1[b.axis]);
+            more.box_of.1[b.axis] += 1.5 * o.cell;
+        } else {
+            sides[0] = Some(exact.box_of.0[b.axis]);
+            more.box_of.0[b.axis] -= 1.5 * o.cell;
+        }
+        let hold = barriers(j, q, o, &g, &more, with_pads);
+        long = Some((b.axis, sides, more, hold));
     }
     let bodies = j.places.iter().fold(vec![f32::INFINITY; g.count()], |a, p| if let Spot::Body(m) = &p.spot { a.iter().zip(g.outside(m, 2.0 * o.cell)).map(|(a, b)| a.min(b)).collect() } else { a });
     let free = surface_field(j, q, l, o, &g, with_pads);
@@ -213,10 +231,16 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
         if let Some((a, sides, exact, hold)) = &long {
             let s = make(exact, hold);
             let out = DVec3::AXES[*a];
-            let [above, _] = plane_cut(&s.mesh, out * sides[0], out, true);
-            let [_, cut] = plane_cut(&above.mesh, out * sides[1], out, true);
-            if !above.open && !cut.open && !cut.mesh.indices.is_empty() && construct_mesh::analyse(&cut.mesh, 45.0).watertight() {
-                return Ok(Shape { mesh: cut.mesh, ..s });
+            let (mut mesh, mut open) = (s.mesh, false);
+            for (k, at) in sides.iter().enumerate() {
+                if let Some(at) = at {
+                    let [over, under] = plane_cut(&mesh, out * *at, out, true);
+                    let cut = if k == 0 { over } else { under };
+                    (mesh, open) = (cut.mesh, open || cut.open);
+                }
+            }
+            if !open && !mesh.indices.is_empty() && construct_mesh::analyse(&mesh, 45.0).watertight() {
+                return Ok(Shape { mesh, hollows: s.hollows });
             }
         }
         // the edges of a plate come out a little blunt this way
@@ -359,6 +383,15 @@ fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads: &[f32], ho
         // the first layer of the room is on the printer's bed
         let layers: Vec<usize> = if b.down { (0..g.n[b.axis]).rev().collect() } else { (0..g.n[b.axis]).collect() };
         let bed = layers.iter().position(|k| (0..g.n[u] * g.n[w]).any(|i| hold[k * step[b.axis] + i % g.n[u] * step[u] + i / g.n[u] * step[w]] < 0.0)).unwrap_or(0);
+        // the filter wears the foot round where the room ends: what is over the bed goes straight down to it
+        // (the room begins in the middle between the samples before and at `ROOM`)
+        let foot: Vec<usize> = layers[bed..(ROOM + FOOT * FINE + 1).clamp(bed, layers.len())].to_vec();
+        for k in foot.windows(2).rev() {
+            for i in 0..g.n[u] * g.n[w] {
+                let e = |k: usize| k * step[b.axis] + i % g.n[u] * step[u] + i / g.n[u] * step[w];
+                field[e(k[0])] = field[e(k[0])].min(field[e(k[1])]).max(hold[e(k[0])]);
+            }
+        }
         for k in layers.windows(2).skip(bed) {
             let below = |x: f32, y: f32| {
                 let (x, y) = (x.clamp(0.0, g.n[u] as f32 - 1.001), y.clamp(0.0, g.n[w] as f32 - 1.001));
@@ -380,17 +413,8 @@ fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads: &[f32], ho
         }
     }
     if let Some(m) = &l.making.mill {
-        let mut open = vec![f32::NEG_INFINITY; field.len()];
-        for (a, high) in &m.sides {
-            for first in (0..field.len()).filter(|e| e / step[*a] % g.n[*a] == 0) {
-                let mut so_far = f32::INFINITY;
-                for i in 0..g.n[*a] {
-                    let e = first + if *high { g.n[*a] - 1 - i } else { i } * step[*a];
-                    so_far = so_far.min(field[e]).min(bodies[e]);
-                    open[e] = open[e].max(so_far);
-                }
-            }
-        }
+        let shape: Vec<f32> = field.iter().zip(bodies).map(|(a, b)| a.min(*b)).collect();
+        let open = milling::Mill::new(g.n, &m.from, m.radius / g.step).expect("the design was made with the same").open(&shape);
         // not into the bodies themselves, nor where nothing may be
         for (e, v) in field.iter_mut().enumerate() {
             if bodies[e] > 0.0 {
@@ -837,9 +861,10 @@ pub(crate) fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh
         (study.fixed, study.sliding, study.loads, study.temperature) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone(), c.heat.as_ref().map(|h| h.rise.clone()));
         // in pieces it cannot be studied, and does not hold
         let Ok(r) = construct_fea::solve(&shape, &study) else {
-            checked.push(Checked { name: c.name.clone(), stress: f64::INFINITY, movement: f64::INFINITY, safety: 0.0, heat_alone: None, still: vec![f64::INFINITY; l.still_in.len()], frequency: l.above.map(|_| 0.0) });
+            checked.push(Checked { name: c.name.clone(), stress: f64::INFINITY, movement: f64::INFINITY, safety: 0.0, across: None, heat_alone: None, still: vec![f64::INFINITY; l.still_in.len()], frequency: l.above.map(|_| 0.0) });
             continue;
         };
+        let (safety, across) = super::lightest::safety_of(&r, c.yields(&j.material), &l.making);
         let heat_alone = match &study.temperature {
             Some(_) => construct_fea::solve(&shape, &construct_fea::Study { loads: vec![], ..study }).ok().map(|r| r.max_von_mises),
             None => None,
@@ -856,7 +881,7 @@ pub(crate) fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh
                 (0..r.nodes.len()).filter(|n| { let p = r.node_position(*n); p.cmpge(lo - 1e-6).all() && p.cmple(hi + 1e-6).all() }).map(|n| r.displacement[n].length()).reduce(f64::max).unwrap_or(f64::INFINITY)
             })
             .collect();
-        checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety: c.yields(&j.material) / r.max_von_mises, heat_alone, still, frequency });
+        checked.push(Checked { name: c.name.clone(), stress: r.max_von_mises, movement: r.max_displacement, safety, across, heat_alone, still, frequency });
     }
     Ok(checked)
 }
@@ -1077,7 +1102,7 @@ pub(crate) mod tests {
         let mill = |sides: Vec<(usize, bool)>, hold: &[f32]| {
             let j = join_of(vec![], DVec3::ZERO);
             let mut f = shape.clone();
-            made(&mut f, &Light { making: Making { mill: Some(Milling { sides, radius: 0.0 }), ..Default::default() }, ..light(&j, 1) }, &g, &none, &none, hold);
+            made(&mut f, &Light { making: Making { mill: Some(Milling::sides(&sides, 0.0)), ..Default::default() }, ..light(&j, 1) }, &g, &none, &none, hold);
             f.iter().filter(|v| **v < 0.0).count() as f64 * 0.125
         };
         // half the ball over a cylinder of its size down to the lowest sample
@@ -1096,7 +1121,7 @@ pub(crate) mod tests {
     /// Every place outside is reached straight from one of the two sides the tool comes from.
     #[test]
     fn a_milled_part_has_no_undercuts() {
-        let (_, _, c, all, bodies) = made_part(Making { mill: Some(Milling { sides: vec![(1, true), (1, false)], radius: 0.0 }), ..Default::default() });
+        let (_, _, c, all, bodies) = made_part(Making { mill: Some(Milling::sides(&vec![(1, true), (1, false)], 0.0)), ..Default::default() });
         let mut shut = 0;
         for first in (0..c.count()).filter(|e| c.at(*e)[1] == 0) {
             let line: Vec<usize> = (0..c.dims[1]).map(|i| first + i * c.dims[0]).collect();
@@ -1137,7 +1162,7 @@ pub(crate) mod tests {
             (j.cell, j.member) = (2.0, 4.0);
             let making = match n % 4 {
                 1 => Making { print: Some(Build { axis: 2, down: false, overhang: if n % 8 == 1 { 45.0 } else { 60.0 } }), ..Default::default() },
-                2 => Making { mill: Some(Milling { sides: vec![(2, true), (2, false)], radius: 0.0 }), ..Default::default() },
+                2 => Making { mill: Some(Milling::sides(&vec![(2, true), (2, false)], 0.0)), ..Default::default() },
                 3 => Making { plate: Some(2), ..Default::default() },
                 _ => Making::default(),
             };

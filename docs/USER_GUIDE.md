@@ -322,8 +322,24 @@ typed point), say which are held and what pushes on the others, which bodies to 
 and how thick it must be and how it will be made. A run takes minutes. Under *Compare several* it does the
 same for other materials and thicknesses, and shows the outcomes side by side. Click an outcome's picture or its dot in the chart to see it in the view. *Add the shape* puts it in the design as a mesh, *Add as a solid* as a form you can edit, joined with its places; check the final part again by a strength study.
 
+**How will it be made?** is always asked: nothing runs before you choose, and no number is filled in for you.
+
+- *CNC, 2D*: one outline all the way through, from one side. *3 axis*: from the sides you tick. *4 axis*: from any side
+  round one axis. *5 axis*: from any side. Each asks for the **diameter of the tool**. For 4 and 5 axis 16 and 26
+  directions are looked at; what is only reached from between them stays solid.
+- *3D print*: which way is up, and the **lowest overhang angle** that prints without supports, counted from the bed: 0 lies
+  flat, 90 stands upright. If you know how strong your prints are across their layers, as a share of the material's
+  strength, enter it: the part is then made for that too. Left empty, the safety is that of solid material.
+- *Cut from a sheet*: by laser, water jet or plasma, with the width of the cut. *Two-part mould or casting*: nothing is
+  undercut, but the walls have no draft; add it yourself.
+- *Unrestricted*: no limit of any machine. Only the cells limit it: nothing thinner than one and a half of them.
+
+The finished part is then measured by itself, and the answer says what misses the limit and how much of it. *Add as a
+solid* rounds its surface a little: for a print the undersides can get too low by that, and it says so.
+
 Ask for the **Lightest that holds** with a safety factor, or for the **Strongest for its weight**: the highest safety
-factor that was found for so many grams, or for a share of the full room. Below a safety of 1 it is said not to hold.
+factor that was found for so many grams, or for a share of the full room. It is a search: *Lightest* may now and then find a
+stronger one of that weight, or a weaker one. Below a safety of 1 it is said not to hold.
 The same choice is in Simulation under *Lightest*.
 
 Tick **warmer than when it was joined** if it gets hot or cold in use. All of it gets as warm; places that are held stand

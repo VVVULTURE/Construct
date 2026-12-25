@@ -2,7 +2,7 @@
 //! its loads from the Strength tab and asks only for what is new: how strong, how thick, how made.
 use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, run_button, step};
 use super::*;
-use construct_generative::{Light, Lightest, Progress, Why};
+use construct_generative::{Light, Lightest, Measured, Progress, Why};
 use construct_mesh::TriMesh;
 use construct_model::generative::{LightestStudy, Made, Way, Wishes};
 use construct_model::{StressStudy, StudyLoad};
@@ -11,7 +11,175 @@ use construct_params::Dim;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
-const WAYS: [&str; 4] = ["Any way", "3D printed", "Milled", "Cut from a plate"];
+/// The ways of making to choose from, in the order they are shown, and what each means for the shape.
+const WAYS: [(&str, &str); 8] = [
+    ("CNC, 2D", "Milled in one go from one side: one outline all the way through, with straight walls. Inner corners are as round as the tool."),
+    ("CNC, 3 axis", "Milled from the sides you tick. Nothing is designed where a straight tool from there does not get to."),
+    ("CNC, 4 axis", "The part turns round one axis, and the tool comes from any side round it. 16 directions are looked at: what is only reached from between them stays solid, which is heavier, but can be made."),
+    ("CNC, 5 axis", "The tool comes from any side, tilted as well. 26 directions are looked at: what is only reached from between them stays solid, which is heavier, but can be made."),
+    ("3D print", "Printed without supports. The lowest end lies on the bed."),
+    ("Cut from a sheet", "By laser, water jet or plasma: one outline all the way through. Inner corners and slots are no narrower than the cut."),
+    ("Two-part mould or casting", "Both halves come off: nothing is undercut. The walls have NO DRAFT: add it to the finished part, or it sticks in the mould."),
+    ("Unrestricted", "No limit of any machine: hollows, undercuts, anything. The only limit left is the cells: nothing thinner than one and a half of them. It may be impossible to make."),
+];
+
+fn kind(m: &Made) -> Option<usize> {
+    Some(match m {
+        Made::Unset => return None,
+        Made::Flat { .. } => 0,
+        Made::Milled { .. } => 1,
+        Made::Turned { .. } => 2,
+        Made::AnySide { .. } => 3,
+        Made::Printed { .. } => 4,
+        Made::Sheet { .. } => 5,
+        Made::Mould { .. } => 6,
+        Made::Unrestricted => 7,
+    })
+}
+
+/// What is wrong with the numbers of a way of making, once they are there.
+fn made_wrong(m: &Made, mirror: [bool; 3], num: Num) -> Option<&'static str> {
+    let long = |t: &str| num(t, Dim::LENGTH).is_some_and(|d| d > 0.0);
+    match m {
+        Made::Flat { tool, .. } | Made::Milled { tool, .. } | Made::Turned { tool, .. } | Made::AnySide { tool } if !long(tool) => Some("enter the diameter of the tool"),
+        Made::Sheet { cut, .. } if !long(cut) => Some("enter the width of the cut"),
+        Made::Milled { from, .. } if (0..3u8).any(|a| mirror[a as usize] && from.iter().filter(|w| w.axis == a).count() == 1) => Some("a part alike on both sides has to be milled from both"),
+        Made::Printed { up, lowest, across } => match num(lowest, Dim::ANGLE).map(f64::to_degrees) {
+            None => Some("enter the lowest angle from the bed that prints without supports"),
+            Some(a) if !(-1e-9..=90.0 + 1e-9).contains(&a) => Some("the lowest angle is between 0 deg, flat on the bed, and 90 deg, upright"),
+            Some(a) if a < 10.0 - 1e-9 => Some("walls lower than 10 deg are as good as flat, and nothing holds them up: enter 10 deg or more, or choose Unrestricted"),
+            _ if mirror[up.axis as usize % 3] => Some("a printed part cannot be alike above and below"),
+            _ if !across.trim().is_empty() && !num(across, Dim::NONE).is_some_and(|s| s > 0.0 && s <= 100.0) => Some("the strength across the layers is more than 0 and up to 100 %: leave it empty if you do not know it"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// How a part is made, chosen and with its numbers. Nothing is chosen beforehand.
+pub(super) fn made_ui(ui: &mut egui::Ui, m: &mut Made, key: &str) {
+    let now = kind(m);
+    let mut to = now;
+    let r = egui::ComboBox::from_id_salt((key, "way")).width(190.0).height(300.0).selected_text(now.map_or("Choose…", |k| WAYS[k].0)).show_ui(ui, |ui| {
+        for (i, w) in WAYS.iter().enumerate() {
+            let r = ui.selectable_value(&mut to, Some(i), w.0).on_hover_text(w.1);
+            mark(ui, &format!("{key}-way-{i}"), &r);
+        }
+    });
+    mark(ui, &format!("{key}-way"), &r.response);
+    if let (true, Some(k)) = (to != now, to) {
+        // the tool in hand is the same for another machine
+        let tool = match m { Made::Flat { tool, .. } | Made::Milled { tool, .. } | Made::Turned { tool, .. } | Made::AnySide { tool } => std::mem::take(tool), _ => String::new() };
+        *m = match k {
+            0 => Made::Flat { from: way(4), tool },
+            1 => Made::Milled { from: vec![way(4)], tool },
+            2 => Made::Turned { axis: 0, tool },
+            3 => Made::AnySide { tool },
+            4 => Made::Printed { up: way(4), lowest: String::new(), across: String::new() },
+            5 => Made::Sheet { axis: 2, cut: String::new() },
+            6 => Made::Mould { axis: 2 },
+            _ => Made::Unrestricted,
+        };
+    }
+    let axes = |ui: &mut egui::Ui, label: &str, axis: &mut u8| {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            for (i, a) in ["x", "y", "z"].iter().enumerate() {
+                ui.selectable_value(axis, i as u8, *a);
+            }
+        });
+    };
+    let one = |ui: &mut egui::Ui, label: &str, w: &mut Way| {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            egui::ComboBox::from_id_salt((key, label)).selected_text(SIDES[side(w)].0).width(50.0).show_ui(ui, |ui| {
+                for (i, s) in SIDES.iter().enumerate() {
+                    ui.selectable_value(w, way(i), s.0);
+                }
+            });
+        });
+    };
+    let size = |ui: &mut egui::Ui, label: &str, text: &mut String| {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            let r = amount_field(ui, text, 60.0);
+            mark(ui, &format!("{key}-size"), &r);
+        });
+    };
+    match m {
+        Made::Unset | Made::Unrestricted => {}
+        Made::Flat { from, tool } => {
+            one(ui, "Tool comes from", from);
+            size(ui, "Tool diameter", tool);
+        }
+        Made::Milled { from, tool } => {
+            ui.horizontal(|ui| {
+                ui.label("Tool comes from");
+                for (i, s) in SIDES.iter().enumerate() {
+                    let mut on = from.contains(&way(i));
+                    if ui.checkbox(&mut on, s.0).changed() {
+                        from.retain(|w| *w != way(i));
+                        if on {
+                            from.push(way(i));
+                            from.sort_by_key(side);
+                        }
+                    }
+                }
+            });
+            size(ui, "Tool diameter", tool);
+        }
+        Made::Turned { axis, tool } => {
+            axes(ui, "Turns round", axis);
+            size(ui, "Tool diameter", tool);
+        }
+        Made::AnySide { tool } => size(ui, "Tool diameter", tool),
+        Made::Printed { up, lowest, across } => {
+            one(ui, "Up in the printer is", up);
+            ui.horizontal(|ui| {
+                ui.label("Lowest overhang angle");
+                let r = amount_field(ui, lowest, 60.0);
+                mark(ui, &format!("{key}-size"), &r);
+                let v = lowest.trim().trim_end_matches("deg").trim_end_matches('°').trim().parse::<f64>().ok();
+                angle_picture(ui, v);
+            });
+            ui.label(RichText::new("From the bed: 0 lies flat on it, 90 stands upright. No wall gets lower than this, so nothing needs a support.").weak().small());
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Strength across the layers");
+                let r = amount_field(ui, across, 50.0);
+                mark(ui, &format!("{key}-across"), &r);
+                ui.label("%").on_hover_text("of the material's own strength");
+            });
+            if across.trim().is_empty() {
+                ui.label(RichText::new("Not known: the safety is that of solid material. Prints are weaker between their layers, so pulled apart along the way up this one can break earlier.").color(NEED).small());
+            }
+        }
+        Made::Sheet { axis, cut } => {
+            axes(ui, "Cut through along", axis);
+            size(ui, "Width of the cut", cut);
+        }
+        Made::Mould { axis } => axes(ui, "Opens along", axis),
+    }
+    if let Some(k) = kind(m) {
+        let text = RichText::new(WAYS[k].1).small();
+        ui.label(if k >= 6 { text.color(NEED) } else { text.weak() });
+    }
+}
+
+/// The bed, and a wall at an angle from it.
+fn angle_picture(ui: &mut egui::Ui, angle: Option<f64>) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(64.0, 40.0), egui::Sense::hover());
+    let p = ui.painter();
+    let ink = ui.visuals().text_color();
+    let foot = egui::pos2(r.left() + 16.0, r.bottom() - 5.0);
+    p.line_segment([egui::pos2(r.left() + 2.0, foot.y), egui::pos2(r.right() - 2.0, foot.y)], egui::Stroke::new(3.0, ui.visuals().weak_text_color()));
+    let Some(a) = angle.filter(|a| (0.0..=90.0).contains(a)) else { return };
+    let a = (a as f32).to_radians();
+    let at = |far: f32, a: f32| foot + egui::vec2(a.cos(), -a.sin()) * far;
+    p.line_segment([foot, at(32.0, a)], egui::Stroke::new(3.0, DONE));
+    let arc: Vec<egui::Pos2> = (0..=12).map(|k| at(14.0, a * k as f32 / 12.0)).collect();
+    p.add(egui::Shape::line(arc, egui::Stroke::new(1.0, ink)));
+}
+
 const SIDES: [(&str, usize, bool); 6] = [("+x", 0, true), ("-x", 0, false), ("+y", 1, true), ("-y", 1, false), ("+z", 2, true), ("-z", 2, false)];
 /// Steps a run may take.
 pub(super) type Effort = [(&'static str, u32); 3];
@@ -50,7 +218,7 @@ pub(super) fn wishes_missing(w: &Wishes, first: u8, cell: Option<f64>, num: Num)
         out.push((first, if asked(&w.safety) { "enter a safety factor above 0" } else { "enter a safety factor above 0, or the most it may weigh" }));
     }
     let member = num(&w.member, Dim::LENGTH).filter(|m| *m > 0.0);
-    if member.is_none() {
+    if member.is_none() && !(w.made == Made::Unrestricted && !asked(&w.member)) {
         out.push((first + 1, "enter the smallest thickness"));
     }
     if let (Some(m), Some(c)) = (member, cell)
@@ -61,28 +229,8 @@ pub(super) fn wishes_missing(w: &Wishes, first: u8, cell: Option<f64>, num: Num)
     if asked(&w.thickest) && !num(&w.thickest, Dim::LENGTH).is_some_and(|t| member.is_none_or(|m| t >= 1.5 * m)) {
         out.push((first + 1, "the largest thickness has to be one and a half times the smallest or more"));
     }
-    match &w.made {
-        Made::Any | Made::Plate { .. } => {}
-        Made::Printed { up, overhang } => {
-            if !num(overhang, Dim::ANGLE).is_some_and(|a| (45.0 - 1e-9..=70.0 + 1e-9).contains(&a.to_degrees())) {
-                out.push((first + 2, "enter an overhang from 45 deg to 70 deg"));
-            }
-            if w.mirror[up.axis as usize % 3] {
-                out.push((first + 2, "a printed part cannot be alike above and below"));
-            }
-        }
-        Made::Milled { from, radius } => {
-            if from.is_empty() {
-                out.push((first + 2, "choose a side the tool comes from"));
-            }
-            if asked(radius) && !num(radius, Dim::LENGTH).is_some_and(|r| r >= 0.0) {
-                out.push((first + 2, "enter the tool's radius"));
-            }
-            let both = |a: u8| from.iter().filter(|w| w.axis == a).count() != 1;
-            if !from.is_empty() && (0..3).any(|a| w.mirror[a as usize] && !both(a)) {
-                out.push((first + 2, "a part alike on both sides has to be milled from both"));
-            }
-        }
+    if let Some(m) = w.made.missing().or_else(|| made_wrong(&w.made, w.mirror, num)) {
+        out.push((first + 2, m));
     }
     if asked(&w.moves) && !above(&w.moves, Dim::LENGTH) {
         out.push((first + 3, "enter how far it may move"));
@@ -183,66 +331,7 @@ pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &
         maybe(ui, "light-thickest", "nothing thicker than", &mut w.thickest, "20 mm", "");
     });
     step(ui, first + 2, "How will it be made?", state(first + 2), |ui| {
-        let now = match w.made { Made::Any => 0, Made::Printed { .. } => 1, Made::Milled { .. } => 2, Made::Plate { .. } => 3 };
-        let mut to = now;
-        let r = egui::ComboBox::from_id_salt("light-way").selected_text(WAYS[now]).show_ui(ui, |ui| {
-            for (i, w) in WAYS.iter().enumerate() {
-                let r = ui.selectable_value(&mut to, i, *w);
-                mark(ui, &format!("light-way-{i}"), &r);
-            }
-        });
-        mark(ui, "light-way", &r.response);
-        if to != now {
-            w.made = match to {
-                1 => Made::Printed { up: way(4), overhang: "45 deg".into() },
-                2 => Made::Milled { from: vec![way(4)], radius: "2 mm".into() },
-                3 => Made::Plate { axis: 2 },
-                _ => Made::Any,
-            };
-        }
-        match &mut w.made {
-            Made::Printed { up, overhang } => {
-                ui.horizontal(|ui| {
-                    ui.label("Up is");
-                    egui::ComboBox::from_id_salt("light-up").selected_text(SIDES[side(up)].0).width(50.0).show_ui(ui, |ui| {
-                        for (i, s) in SIDES.iter().enumerate() {
-                            ui.selectable_value(up, way(i), s.0);
-                        }
-                    });
-                    ui.label("overhangs up to");
-                    amount_field(ui, overhang, 50.0);
-                });
-                ui.label(RichText::new("Measured from straight up, 45 to 70 degrees. It needs no supports; the lowest end lies on the bed.").weak().small());
-            }
-            Made::Milled { from, radius } => {
-                ui.horizontal(|ui| {
-                    ui.label("Tool comes from");
-                    for (i, s) in SIDES.iter().enumerate() {
-                        let mut on = from.contains(&way(i));
-                        if ui.checkbox(&mut on, s.0).changed() {
-                            from.retain(|w| *w != way(i));
-                            if on {
-                                from.push(way(i));
-                                from.sort_by_key(side);
-                            }
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Smallest tool radius");
-                    amount_field(ui, radius, 50.0);
-                });
-            }
-            Made::Plate { axis } => {
-                ui.horizontal(|ui| {
-                    ui.label("Cut through along");
-                    for (i, a) in ["x", "y", "z"].iter().enumerate() {
-                        ui.selectable_value(axis, i as u8, *a);
-                    }
-                });
-            }
-            Made::Any => {}
-        }
+        made_ui(ui, &mut w.made, "light");
     });
     step(ui, first + 3, "Other wishes", if missing.iter().any(|m| m.0 == first + 3) { state(first + 3) } else { Step::Optional }, |ui| {
         maybe(ui, "light-moves", &format!("{pushed} move no more than"), &mut w.moves, "0.1 mm", "");
@@ -274,6 +363,8 @@ pub(super) struct Finished {
     pub shape: TriMesh,
     pub said: String,
     pub unsure: Option<&'static str>,
+    /// The finished shape against the machine that makes it.
+    pub measured: Vec<Measured>,
 }
 
 /// What was said of a shape that has the steps of its cells.
@@ -287,6 +378,7 @@ pub(super) struct Found {
     /// How the shape was checked.
     pub said: String,
     pub unsure: Option<&'static str>,
+    pub measured: Vec<Measured>,
 }
 
 /// A run in the background, of a study `Q`, and its answer.
@@ -391,8 +483,8 @@ fn start(doc: Document, ctx: egui::Context, work: impl FnOnce(&Scene, &Document)
                 ctx.request_repaint();
                 true
             })?;
-            let Finished { shape, said, unsure } = shape(&mut light, &halt)?;
-            Ok(Found { light, asked, shape, said, unsure })
+            let Finished { shape, said, unsure, measured } = shape(&mut light, &halt)?;
+            Ok(Found { light, asked, shape, said, unsure, measured })
         }));
         let _ = tx.send(r.unwrap_or_else(|_| Err("the calculation failed; try another detail or thickness".into())));
         ctx.request_repaint();
@@ -488,6 +580,9 @@ impl<Q: Clone + PartialEq> Work<Q> {
         ui.colored_label(col, RichText::new(text).strong().size(15.0));
         for a in advice(r, &f.asked) {
             ui.colored_label(NEED, a);
+        }
+        for m in &f.measured {
+            ui.colored_label(if m.keeps { DONE } else { NEED }, &m.said);
         }
         let o = &r.outcome;
         let mut rows = vec![("Weight".to_string(), format!("{:.2} g", r.mass))];
@@ -701,7 +796,11 @@ impl App {
                         }
                     }
                 }
-                Ok((p, w.light, Box::new(|r: &mut Lightest, _: &AtomicBool| Ok(Finished { shape: r.outcome.shape(), said: STEPS.into(), unsure: None }))))
+                if w.light.member <= 0.0 {
+                    w.light.member = construct_io::generative::thinnest_for(p.cell);
+                }
+                let asked = w.light.clone();
+                Ok((p, w.light, Box::new(move |r: &mut Lightest, _: &AtomicBool| Ok(Finished { shape: r.outcome.shape(), said: STEPS.into(), unsure: None, measured: construct_generative::measure_cells(&r.outcome, &asked) }))))
             });
         }
         if l.work.take() {
@@ -758,7 +857,7 @@ mod tests {
 
     #[test]
     fn the_wishes_say_what_they_still_need() {
-        let a = Wishes { member: "4 mm".into(), ..Default::default() };
+        let a = Wishes { made: Made::Mould { axis: 0 }, member: "4 mm".into(), ..Default::default() };
         let steps = |w: &Wishes, cell| wishes_missing(w, 2, cell, &num).iter().map(|m| m.0).collect::<Vec<_>>();
         let none: Vec<u8> = vec![];
         assert_eq!(steps(&a, Some(2.0)), none);
@@ -772,13 +871,23 @@ mod tests {
         assert_eq!([strong("", ""), strong("0", ""), strong("x", ""), strong("", "101"), strong("", "0")], [[2], [2], [2], [2], [2]]);
         assert_eq!(with(&|w| w.member.clear()), [3]);
         assert_eq!((with(&|w| w.thickest = "5.9".into()), with(&|w| w.thickest = "6".into())), (vec![3], none.clone()));
-        let milled = |from: &[usize]| Made::Milled { from: from.iter().map(|i| way(*i)).collect(), radius: String::new() };
+        let milled = |from: &[usize]| Made::Milled { from: from.iter().map(|i| way(*i)).collect(), tool: "6".into() };
         assert_eq!((with(&|w| w.made = milled(&[])), with(&|w| w.made = milled(&[4]))), (vec![4], none.clone()));
         let alike = |w: &mut Wishes, m: Made| { w.mirror = [false, false, true]; w.made = m };
         assert_eq!((with(&|w| alike(w, milled(&[4]))), with(&|w| alike(w, milled(&[4, 5]))), with(&|w| alike(w, milled(&[0])))), (vec![4], none.clone(), none.clone()));
-        let printed = |up: usize, a: &str| Made::Printed { up: way(up), overhang: a.into() };
+        let printed = |up: usize, a: &str| Made::Printed { up: way(up), lowest: a.into(), across: String::new() };
         assert_eq!((with(&|w| alike(w, printed(4, "45"))), with(&|w| alike(w, printed(0, "45")))), (vec![4], none.clone()));
-        assert_eq!((with(&|w| w.made = printed(4, "44")), with(&|w| w.made = printed(4, "70"))), (vec![4], none));
+        // any angle from 10 to 90 degrees from the bed, and nothing chosen or typed beforehand
+        let at = |a: &str| with(&|w| w.made = printed(4, a));
+        assert_eq!([at("10"), at("44"), at("90"), at("9"), at("91"), at(""), at("x")], [vec![], vec![], vec![], vec![4], vec![4], vec![4], vec![4]]);
+        assert!(wishes_missing(&Wishes { made: printed(4, "9"), ..a.clone() }, 2, None, &num)[0].1.contains("Unrestricted"));
+        let across = |t: &str| with(&|w| w.made = Made::Printed { up: way(4), lowest: "45".into(), across: t.into() });
+        assert_eq!([across("60"), across("100"), across("0"), across("120")], [vec![], vec![], vec![4], vec![4]]);
+        assert_eq!(wishes_missing(&Wishes { member: "4".into(), ..Default::default() }, 2, None, &num), [(4, "choose how it will be made")]);
+        let tools = |t: &str| [Made::Flat { from: way(4), tool: t.into() }, Made::Turned { axis: 0, tool: t.into() }, Made::AnySide { tool: t.into() }, Made::Sheet { axis: 2, cut: t.into() }].map(|m| with(&|w| w.made = m.clone()));
+        assert_eq!((tools(""), tools("0"), tools("6")), (std::array::from_fn(|_| vec![4]), std::array::from_fn(|_| vec![4]), std::array::from_fn(|_| vec![])));
+        // without a machine even the thickness can be left out
+        assert_eq!(with(&|w| { w.made = Made::Unrestricted; w.member.clear() }), none);
         assert_eq!((with(&|w| w.moves = "0".into()), with(&|w| w.above = "x".into())), (vec![5], vec![5]));
     }
 

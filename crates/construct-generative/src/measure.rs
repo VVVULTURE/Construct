@@ -1,0 +1,260 @@
+//! A finished part against the way it is made, measured by itself: how much of its walls lies lower than a printer can do,
+//! what a tool does not reach, whether walls are straight. Nothing here asks how the part was found.
+
+use super::smooth::{FINER, filled};
+use super::*;
+
+/// What is left of a limit of the machine on a finished part.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measured {
+    /// In plain words, with its size.
+    pub said: String,
+    /// How much misses the limit: mm² of walls, or mm³ of what no tool takes.
+    pub off: f64,
+    /// Whether that is nothing, or no more than can be told by such a measurement.
+    pub keeps: bool,
+}
+
+/// Walls that miss their angle by this together are as good as none (a share of all walls).
+const HARDLY: f64 = 1e-3;
+/// A wall this near to straight is (degrees).
+const STRAIGHT: f64 = 1.0;
+
+struct Side {
+    normal: DVec3,
+    middle: DVec3,
+    area: f64,
+}
+
+fn sides(m: &TriMesh) -> Vec<Side> {
+    (0..m.triangle_count())
+        .filter_map(|t| {
+            let [a, b, c] = m.tri(t);
+            let n = (b - a).cross(c - a);
+            (n.length() > 1e-12).then(|| Side { normal: n.normalize(), middle: (a + b + c) / 3.0, area: n.length() / 2.0 })
+        })
+        .collect()
+}
+
+/// A patch of walls that are too low: its area, about how wide it is, and its lowest angle from the bed.
+struct Low {
+    area: f64,
+    wide: f64,
+    least: f64,
+}
+
+/// The walls lower than an angle from the bed (degrees), over a height along `up`, each patch that hangs together by itself.
+/// `held` says of a place and the way out of it that something else lies beneath.
+fn low_walls(m: &TriMesh, up: DVec3, over: f64, lowest: f64, held: &dyn Fn(DVec3, DVec3) -> bool) -> Vec<Low> {
+    let mut low: std::collections::BTreeMap<usize, f64> = Default::default();
+    for t in 0..m.triangle_count() {
+        let [a, b, c] = m.tri(t);
+        let (n, at) = ((b - a).cross(c - a).normalize_or_zero(), (a + b + c) / 3.0);
+        if n.dot(up) >= 0.0 || at.dot(up) <= over {
+            continue;
+        }
+        // the angle of a wall from the bed is that of its normal from straight down
+        let angle = (-n.dot(up)).clamp(-1.0, 1.0).acos().to_degrees();
+        if angle < lowest - 1e-3 && !held(at, n) {
+            low.insert(t, angle);
+        }
+    }
+    let edges = |t: usize| { let v = &m.indices[3 * t..3 * t + 3]; [0, 1, 2].map(|k| { let (a, b) = (v[k], v[(k + 1) % 3]); (a.min(b), a.max(b)) }) };
+    let mut on: std::collections::HashMap<(u32, u32), Vec<usize>> = Default::default();
+    low.keys().for_each(|t| edges(*t).into_iter().for_each(|e| on.entry(e).or_default().push(*t)));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for t in low.keys() {
+        let (mut todo, mut area, mut round, mut least) = (vec![*t], 0.0, 0.0, 90.0f64);
+        while let Some(t) = todo.pop() {
+            if !seen.insert(t) {
+                continue;
+            }
+            let p = m.tri(t);
+            area += (p[1] - p[0]).cross(p[2] - p[0]).length() / 2.0;
+            least = least.min(low[&t]);
+            for (k, e) in edges(t).iter().enumerate() {
+                if on[e].len() == 1 {
+                    round += (p[(k + 1) % 3] - p[k]).length();
+                }
+                todo.extend(on[e].iter().filter(|q| !seen.contains(q)));
+            }
+        }
+        if area > 0.0 {
+            // a long strip has twice its length round it
+            out.push(Low { area, wide: 2.0 * area / round.max(1e-9), least });
+        }
+    }
+    out
+}
+
+fn keeps_or(off: f64, all: f64, fine: String, wrong: String) -> Measured {
+    let keeps = off <= HARDLY * all;
+    Measured { said: if keeps { fine } else { wrong }, off, keeps }
+}
+
+/// A smooth part or a solid's surface between its places.
+pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> Vec<Measured> {
+    let all = sides(mesh);
+    let whole: f64 = all.iter().map(|s| s.area).sum();
+    let placed = |p: DVec3, near: f64| {
+        let r = near / o.cell;
+        let c = (p - o.origin) / o.cell;
+        let range = |a: usize| ((c[a] - r).floor().max(0.0) as usize)..((c[a] + r).floor() as i64 + 1).clamp(0, o.dims[a] as i64) as usize;
+        range(2).any(|k| range(1).any(|i| range(0).any(|h| { let e = (k * o.dims[1] + i) * o.dims[0] + h; q.places.iter().any(|p| p[e]) })))
+    };
+    let mut out = Vec::new();
+    if let Some(b) = l.making.print {
+        let up = if b.down { -DVec3::AXES[b.axis] } else { DVec3::AXES[b.axis] };
+        let lowest = 90.0 - b.overhang;
+        // what lies on the bed is held by it, and what lies on a place by that
+        let bed = o.origin.dot(DVec3::AXES[b.axis]) + if b.down { o.dims[b.axis] as f64 * o.cell } else { 0.0 };
+        let bed = if b.down { -bed } else { bed };
+        let low = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from)).dot(up)).fold(f64::INFINITY, f64::min).max(bed);
+        let low = low_walls(mesh, up, low + 0.05 * o.cell, lowest, &|p, n| placed(p + n * 0.5 * o.cell, 0.0));
+        // where two leaning sides meet over a gap the last strip of it is flat, as narrow as the surface was made
+        let narrow = o.cell / 2.0;
+        let wide: f64 = low.iter().filter(|s| s.wide > narrow).map(|s| s.area).sum();
+        let off: f64 = low.iter().map(|s| s.area).sum();
+        let least = low.iter().filter(|s| s.wide > narrow || wide <= HARDLY * whole).map(|s| s.least).fold(90.0, f64::min);
+        out.push(Measured {
+            off: wide,
+            keeps: wide <= HARDLY * whole,
+            said: if off <= HARDLY * whole {
+                format!("Printing: every wall is {lowest:.0}° from the bed or steeper, by a measurement of the finished surface.")
+            } else if wide <= HARDLY * whole {
+                format!("Printing: every wall is {lowest:.0}° from the bed or steeper, but for {off:.0} mm² ({:.1} % of its surface) in strips no wider than {narrow:.1} mm, mostly where arches close: they have to be bridged.", 100.0 * off / whole)
+            } else {
+                format!("Printing: {wide:.0} mm² of its walls ({:.1} %) are lower than {lowest:.0}° from the bed, down to {least:.0}°, and wider than {narrow:.1} mm: they need supports. Another {:.0} mm² lie in narrower strips.", 100.0 * wide / whole.max(1e-9), off - wide)
+            },
+        });
+    }
+    if let Some(a) = l.making.plate {
+        let along = DVec3::AXES[a];
+        let straight = STRAIGHT.to_radians().sin();
+        let bent = |s: &&Side| { let on = s.normal.dot(along).abs(); on > straight && on < STRAIGHT.to_radians().cos() };
+        let off: f64 = all.iter().filter(bent).filter(|s| !placed(s.middle, 0.5 * o.cell)).map(|s| s.area).sum();
+        let axis = ["x", "y", "z"][a];
+        out.push(keeps_or(off, whole, format!("All walls stand straight along {axis}."), format!("{off:.1} mm² of its walls ({:.1} %) do not stand straight along {axis}: the cut makes them so, and takes or leaves a little there.", 100.0 * off / whole.max(1e-9))));
+    }
+    if let Some(m) = &l.making.mill {
+        let parts = if o.solid.len() * 8 <= FINER { 2 } else { 1 };
+        let (c, solid, _) = filled(j, q, o, mesh, parts);
+        out.push(reached(&solid, c.dims, m, c.cell));
+    }
+    out
+}
+
+/// What no tool gets to of the empty cells round a shape.
+fn reached(solid: &[bool], n: [usize; 3], m: &Milling, cell: f64) -> Measured {
+    // a shape in cells is up to half a cell off, so a tool half a cell slimmer is what can be told
+    let radius = (m.radius / cell - 0.5).max(0.0);
+    let left = unreached(solid, &vec![true; solid.len()], n, &m.from, radius);
+    // those in the crook of two cells alone are the cells' own edges
+    let mut is = vec![false; solid.len()];
+    left.iter().for_each(|e| is[*e] = true);
+    let step = [1, n[0], n[0] * n[1]];
+    let block = |e: usize| {
+        let at = [e % n[0], e / n[0] % n[1], e / n[0] / n[1]];
+        (0..8).any(|k| {
+            let lo = [0, 1, 2].map(|a| at[a] as i64 - (k >> a & 1));
+            (0..3).all(|a| lo[a] >= 0 && lo[a] + 1 < n[a] as i64) && (0..8).all(|c| is[(0..3).map(|a| (lo[a] as usize + (c >> a & 1)) * step[a]).sum::<usize>()])
+        })
+    };
+    let off = left.iter().filter(|e| block(**e)).count() as f64 * cell.powi(3);
+    let tool = if m.radius > 0.0 { format!("a tool {} mm across", (200.0 * m.radius).round() / 100.0) } else { "a tool".to_string() };
+    let ways = if m.from.len() > 6 { format!(" from any of the {} directions that were looked at", m.from.len()) } else { String::new() };
+    let mould = m.radius == 0.0 && m.from.len() == 2;
+    keeps_or(
+        off,
+        solid.iter().filter(|s| **s).count() as f64 * cell.powi(3),
+        if mould { "Mould: nothing is undercut, both halves come off. Its walls have no draft.".into() } else { format!("Milling: {tool} reaches everything{ways}, as far as cells of {cell:.2} mm can tell.") },
+        if mould { format!("Mould: {off:.1} mm³ are undercut: a half does not come off there.") } else { format!("Milling: {tool} does not get to {off:.1} mm³{ways}: that much stays, and makes the part so much heavier.") },
+    )
+}
+
+/// The same of a shape that is left in cells.
+pub fn measure_cells(o: &Outcome, l: &Light) -> Vec<Measured> {
+    let mut out = Vec::new();
+    let face = o.cell * o.cell;
+    let count = o.solid.iter().filter(|s| **s).count() as f64;
+    if let Some(b) = l.making.print {
+        let off = unheld(&o.solid, o.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).len() as f64 * face;
+        let lowest = 90.0 - b.overhang;
+        out.push(keeps_or(off, count * face, format!("Printing: its steps rise by {lowest:.0}° from the bed or steeper."), format!("Printing: {off:.1} mm² have nothing beneath them that holds them at {lowest:.0}°.")));
+    }
+    if let Some(m) = &l.making.mill {
+        out.push(reached(&o.solid, o.dims, m, o.cell));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::smooth::tests::*;
+    use super::*;
+    use crate::tests::*;
+
+    /// A block 10 wide at its foot, 12 high and 20 long, with one side leaning out at 40° from the bed: that side is
+    /// 12 / sin 40° by 20 mm, and nothing else of it is low. Lying on its head the side leans in and is fine.
+    #[test]
+    fn a_leaning_wall_is_measured() {
+        let a = 40f64.to_radians();
+        let out = 12.0 / a.tan();
+        let at = |x: f64, y: f64, z: f64| [x as f32, y as f32, z as f32];
+        let positions = [0.0, 20.0].iter().flat_map(|y| [at(0.0, *y, 0.0), at(10.0, *y, 0.0), at(10.0 + out, *y, 12.0), at(0.0, *y, 12.0)]).collect();
+        let mut indices = vec![0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6];
+        for k in 0..4u32 { let n = (k + 1) % 4; indices.extend([k, k + 4, n, n, k + 4, n + 4]); }
+        let m = TriMesh { positions, indices };
+        assert!((construct_mesh::analyse(&m, 45.0).volume - 20.0 * 12.0 * (10.0 + out / 2.0)).abs() < 0.01);
+        let free = |_: DVec3, _: DVec3| false;
+        let low = low_walls(&m, DVec3::Z, 0.01, 45.0, &free);
+        assert_eq!(low.len(), 1);
+        let long = 12.0 / a.sin();
+        assert!((low[0].area - long * 20.0).abs() < 0.01 && (low[0].least - 40.0).abs() < 1e-3 && (low[0].wide - 2.0 * long * 20.0 / (2.0 * (long + 20.0))).abs() < 0.01, "{} {} {}", low[0].area, low[0].least, low[0].wide);
+        assert!(low_walls(&m, DVec3::Z, 0.01, 39.9, &free).is_empty() && low_walls(&m, -DVec3::Z, -11.99, 45.0, &free).is_empty());
+        // what lies on something else is held by that
+        assert!(low_walls(&m, DVec3::Z, 0.01, 45.0, &|p, n| p.x > 5.0 && n.x > 0.0).is_empty());
+    }
+
+    /// Finished parts of every way of making, smooth, and as a solid where they have one: what the search kept to, a
+    /// measurement that knows nothing of it finds kept as well.
+    #[test]
+    fn finished_parts_can_be_made() {
+        let j = Join { cell: 2.5, member: 5.0, ..join_of(vec![body("a", block(v(0.0, 0.0, 0.0), v(5.0, 15.0, 10.0))), body("b", block(v(35.0, 0.0, 15.0), v(40.0, 15.0, 25.0)))], v(300.0, 0.0, -900.0)) };
+        let q = join(&j).unwrap();
+        let mill = |from: Vec<[i64; 3]>, d: f64| Making { mill: Some(Milling { from, radius: d / 2.0 }), ..Default::default() };
+        for (name, making, solid_too) in [
+            ("3 axis", mill(vec![[0, 0, 1], [0, 0, -1]], 6.0), true),
+            ("5 axis", mill(all_round(), 8.0), false),
+            ("2D", Making { plate: Some(1), ..mill(vec![[0, 1, 0]], 6.0) }, false),
+            ("mould", mill(vec![[0, 1, 0], [0, -1, 0]], 0.0), false),
+            ("print", Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() }, false),
+        ] {
+            let l = Light { making, ..light(&j, 12) };
+            let r = lightest(&q.problem, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+            let s = smooth(&j, &q, &l, &r.outcome, &AtomicBool::new(false)).unwrap();
+            for m in measure_cells(&r.outcome, &l).iter().chain(&measure(&j, &q, &l, &r.outcome, &s.mesh)) {
+                println!("{name}: {}", m.said);
+                // (the cut that makes the sides of a plate leaves slivers at its corners,
+                // and of a print less than a hundredth of its surface can be low where it was made smooth)
+                let few = match name { "2D" if m.said.contains("straight") => 150.0, "print" => 0.01 * sides(&s.mesh).iter().map(|s| s.area).sum::<f64>(), _ => 0.0 };
+                assert!(m.keeps || m.off < few, "{name}: {}", m.said);
+            }
+            if solid_too {
+                let f = solid(&j, &q, &l, &r.outcome, 0, &AtomicBool::new(false)).unwrap();
+                assert!(measure(&j, &q, &l, &r.outcome, &f.mesh).iter().all(|m| m.keeps), "{name} as a solid");
+            }
+        }
+        // and one that was found without any limit is told not to keep them
+        let l = light(&j, 12);
+        let r = lightest(&q.problem, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+        let s = smooth(&j, &q, &l, &r.outcome, &AtomicBool::new(false)).unwrap();
+        for making in [mill(vec![[0, 0, 1]], 6.0), Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() }, mill(vec![[0, 1, 0], [0, -1, 0]], 0.0)] {
+            let m = measure(&j, &q, &Light { making, ..l.clone() }, &r.outcome, &s.mesh);
+            println!("free: {}", m[0].said);
+            assert!(!m[0].keeps && m[0].off > 20.0);
+        }
+        assert!(measure(&j, &q, &l, &r.outcome, &s.mesh).is_empty());
+    }
+}

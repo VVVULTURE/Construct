@@ -12,21 +12,33 @@ pub struct Making {
     pub print: Option<Build>,
     /// Milled out of its room.
     pub mill: Option<Milling>,
+    /// How strong a print is against being pulled apart across its layers, as a share of the material's strength (over 0 to
+    /// 1); none where that is not known: then it is taken to be as strong as solid material.
+    pub across: Option<f64>,
 }
 
-/// Straight tools and the sides they come from.
+/// Straight tools and the directions they come from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Milling {
-    /// Axis (0 x, 1 y, 2 z), and whether the tool comes from its high end.
-    pub sides: Vec<(usize, bool)>,
+    /// Each by a step out of the part towards the tool: (0, 0, 1) from above, (1, 0, 1) tilted by 45°.
+    pub from: Vec<[i64; 3]>,
     /// The smallest tool's radius (mm); 0 for one as thin as needed.
     pub radius: f64,
+}
+
+impl Milling {
+    /// From some of the six sides: an axis, and whether from its high end.
+    pub fn sides(sides: &[(usize, bool)], radius: f64) -> Milling {
+        Milling { from: sides.iter().map(|(a, high)| { let mut d = [0; 3]; d[*a % 3] = if *high { 1 } else { -1 }; d }).collect(), radius }
+    }
 }
 
 /// What makes a part cell by cell.
 pub enum Maker {
     Print(printing::Printer),
     Mill(milling::Mill),
+    /// Milled with one outline all the way through this axis: worked out for one layer, which all others are like.
+    Through(usize, milling::Mill),
 }
 
 enum Made {
@@ -58,6 +70,14 @@ impl Model {
             return Ok(());
         }
         let n = self.dims;
+        if let Some(a) = by.across {
+            if by.print.is_none() {
+                return Err("only a print has a strength across its layers".into());
+            }
+            if !(a > 0.0 && a <= 1.0) {
+                return Err("the strength across the layers is a share of the material's: more than 0 and at most all of it".into());
+            }
+        }
         if let Some(b) = by.print {
             if b.axis > 2 {
                 return Err("printing goes up along x, y or z".into());
@@ -71,10 +91,21 @@ impl Model {
             if by.print.is_some() {
                 return Err("a part is printed or milled, not both".into());
             }
-            if t.sides.iter().any(|s| by.mirror.get(s.0) == Some(&true) && !t.sides.contains(&(s.0, !s.1))) {
+            if (0..3).any(|a| by.mirror[a] && by.plate != Some(a) && t.from.iter().any(|d| { let mut o = *d; o[a] = -o[a]; !t.from.contains(&o) })) {
                 return Err("a part that is alike on both sides has to be milled from both".into());
             }
-            self.maker = Some(Maker::Mill(milling::Mill::new(n, &t.sides, t.radius / cell)?));
+            let mill = |n| milling::Mill::new(n, &t.from, t.radius / cell);
+            self.maker = Some(match by.plate.filter(|a| *a < 3) {
+                Some(a) => {
+                    if t.from.iter().any(|d| (0..3).any(|b| b != a && d[b] != 0)) {
+                        return Err("one outline all the way through is cut along that way".into());
+                    }
+                    let mut flat = n;
+                    flat[a] = 1;
+                    Maker::Through(a, mill(flat)?)
+                }
+                None => Maker::Mill(mill(n)?),
+            });
         }
         if by.mirror == [false; 3] && by.plate.is_none() {
             return Ok(());
@@ -162,8 +193,42 @@ impl Model {
                 off(&mut density);
                 (density, Made::Milled(milled))
             }
+            Maker::Through(a, m) => {
+                let milled = m.mill(&self.layer(*a, &wanted));
+                let mut density: Vec<f64> = (0..wanted.len()).map(|e| milled.density[self.under(*a, e)]).collect();
+                off(&mut density);
+                (density, Made::Milled(milled))
+            }
         };
         Shaped { density, step, made: Some(made) }
+    }
+
+    /// How deep along an axis a cell lies, and the one it stands for where that axis has one layer only.
+    fn at_depth(&self, a: usize, e: usize) -> usize {
+        e / [1, self.dims[0], self.dims[0] * self.dims[1]][a] % self.dims[a]
+    }
+
+    fn under(&self, a: usize, e: usize) -> usize {
+        let step = [1, self.dims[0], self.dims[0] * self.dims[1]][a];
+        e / (step * self.dims[a]) * step + e % step
+    }
+
+    fn layer(&self, a: usize, v: &[f64]) -> Vec<f64> {
+        (0..v.len()).filter(|e| self.at_depth(a, *e) == 0).map(|e| v[e]).collect()
+    }
+
+    /// What of a finished shape no tool takes away, if it is milled.
+    pub fn leave(&self, solid: &[bool]) -> Option<Vec<bool>> {
+        match self.maker.as_ref()? {
+            Maker::Print(_) => None,
+            Maker::Mill(m) => Some(m.leave(solid)),
+            Maker::Through(a, m) => {
+                let mut flat = vec![false; solid.len() / self.dims[*a]];
+                (0..solid.len()).filter(|e| solid[*e]).for_each(|e| flat[self.under(*a, e)] = true);
+                let left = m.leave(&flat);
+                Some((0..solid.len()).map(|e| left[self.under(*a, e)]).collect())
+            }
+        }
     }
 
     /// Whether how it is made changes more than what is alike.
@@ -179,6 +244,13 @@ impl Model {
             by = match (maker, made) {
                 (Maker::Print(p), Made::Print(print)) => p.back(print, &by),
                 (Maker::Mill(m), Made::Milled(milled)) => m.back(milled, &by),
+                (Maker::Through(a, m), Made::Milled(milled)) => {
+                    let mut flat = vec![0.0; milled.density.len()];
+                    by.iter().enumerate().for_each(|(e, v)| flat[self.under(*a, e)] += v);
+                    let flat = m.back(milled, &flat);
+                    // all in a column move as one: its first cell has the slope of them all
+                    (0..by.len()).map(|e| if self.at_depth(*a, e) == 0 { flat[self.under(*a, e)] } else { 0.0 }).collect()
+                }
                 _ => by,
             };
         }
@@ -231,7 +303,7 @@ mod tests {
     fn a_mirrored_design_is_exactly_so() {
         let free = made(Making::default(), 25).outcome;
         assert!(differ(&free, flip(1)) > 0 && differ(&free, flip(2)) > 0);
-        let both = made(Making { mirror: [false, true, true], plate: None, print: None, mill: None }, 50);
+        let both = made(Making { mirror: [false, true, true], plate: None, print: None, mill: None, across: None }, 50);
         assert!(both.holds, "{:?}", both.checked);
         let both = both.outcome;
         assert_eq!((differ(&both, flip(1)), differ(&both, flip(2))), (0, 0));
@@ -239,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_plate_has_one_outline_all_the_way() {
-        let plate = made(Making { mirror: [false; 3], plate: Some(1), print: None, mill: None }, 50);
+        let plate = made(Making { mirror: [false; 3], plate: Some(1), print: None, mill: None, across: None }, 50);
         assert!(plate.holds, "{:?}", plate.checked);
         let plate = plate.outcome;
         assert_eq!(differ(&plate, |[i, _, k]| [i, 0, k]), 0);
@@ -251,7 +323,7 @@ mod tests {
     #[test]
     fn members_of_a_thin_plate_keep_their_width() {
         let p = arm(v(40.0, 2.0, 24.0), 1.0, &[v(0.0, 0.0, -20.0)]);
-        let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making { mirror: [false; 3], plate: Some(1), print: None, mill: None }, member: 4.0, thickest: None, steps: 70, threads: 0 };
+        let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making { mirror: [false; 3], plate: Some(1), print: None, mill: None, across: None }, member: 4.0, thickest: None, steps: 70, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         println!("{:?} {:.2} g kept {:.3} thinnest {}", r.checked, r.mass, r.outcome.kept, r.outcome.thinnest(4.0));
         assert!(r.holds && r.outcome.thinnest(4.0) >= 3.0, "{:?} {}", r.checked, r.outcome.thinnest(4.0));
@@ -263,7 +335,7 @@ mod tests {
     #[test]
     fn slopes_go_back_through_what_is_alike() {
         let (mut m, _) = Model::new(&lopsided(), &Settings { member: 3.0, keep: 1.0, ..Default::default() }).unwrap();
-        m.make(&Making { mirror: [false, false, true], plate: Some(1), print: None, mill: None }, 2.0).unwrap();
+        m.make(&Making { mirror: [false, false, true], plate: Some(1), print: None, mill: None, across: None }, 2.0).unwrap();
         let stop = AtomicBool::new(false);
         let x: Vec<f64> = (0..m.cells.len()).map(|e| if m.design[e] { 0.3 + 0.6 * ((e * 37 % 101) as f64 / 101.0) } else { 0.0 }).collect();
         let w = m.worth(&x, 4.0, 1e-12, &stop).unwrap();
@@ -283,9 +355,9 @@ mod tests {
         p.empty = vec![block(v(10.0, -1.0, 16.0), v(20.0, 5.0, 30.0))];
         let l = |making| Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 5, threads: 0 };
         let no = |making| lightest(&p, &l(making), &AtomicBool::new(false), &mut |_| true).unwrap_err();
-        assert!(no(Making { mirror: [false, false, true], plate: None, print: None, mill: None }).contains("both sides"));
-        assert!(no(Making { mirror: [false; 3], plate: Some(1), print: None, mill: None }).contains("through the plate"));
-        assert!(no(Making { mirror: [false; 3], plate: Some(7), print: None, mill: None }).contains("across x, y or z"));
+        assert!(no(Making { mirror: [false, false, true], plate: None, print: None, mill: None, across: None }).contains("both sides"));
+        assert!(no(Making { mirror: [false; 3], plate: Some(1), print: None, mill: None, across: None }).contains("through the plate"));
+        assert!(no(Making { mirror: [false; 3], plate: Some(7), print: None, mill: None, across: None }).contains("across x, y or z"));
     }
 
     /// By itself the arm hangs free from the wall; printed, nothing does, and it still holds.
@@ -342,9 +414,9 @@ mod tests {
         let bad: Vec<String> = all
             .par_iter()
             .filter_map(|(sides, radius, force, steps)| {
-                let l = Light { making: Making { mill: Some(Milling { sides: sides.clone(), radius: *radius }), ..Making::default() }, ..printed(4.0, *steps) };
+                let l = Light { making: Making { mill: Some(Milling::sides(&sides, *radius)), ..Making::default() }, ..printed(4.0, *steps) };
                 let r = lightest(&high(12.0, *force), &l, &AtomicBool::new(false), &mut |_| true).unwrap();
-                let out = unreached(&r.outcome.solid, &r.outcome.part, r.outcome.dims, sides, radius / 2.0).len();
+                let out = unreached(&r.outcome.solid, &r.outcome.part, r.outcome.dims, &Milling::sides(sides, 0.0).from, radius / 2.0).len();
                 println!("MILL {sides:?} {radius} {force} {steps}: {:.0} MPa {:.2} g {out} {}", r.checked[0].stress, r.mass, r.outcome.pieces);
                 (!r.holds || out > 0).then(|| format!("{sides:?} {radius} {force} {steps}: {:?} {out}", r.checked))
             })
@@ -367,7 +439,7 @@ mod tests {
     #[test]
     fn slopes_go_back_through_the_printer() {
         let (mut m, _) = Model::new(&lopsided(), &Settings { member: 3.0, keep: 1.0, ..Default::default() }).unwrap();
-        m.make(&Making { mirror: [false, true, false], plate: None, print: Some(Build { axis: 2, down: false, overhang: 45.0 }), mill: None }, 2.0).unwrap();
+        m.make(&Making { mirror: [false, true, false], plate: None, print: Some(Build { axis: 2, down: false, overhang: 45.0 }), mill: None, across: None }, 2.0).unwrap();
         let x: Vec<f64> = (0..m.cells.len()).map(|e| if m.design[e] { 0.3 + 0.6 * ((e * 37 % 101) as f64 / 101.0) } else { 0.0 }).collect();
         let w: Vec<f64> = (0..x.len()).map(|e| (e * 53 % 97) as f64 / 97.0 - 0.3).collect();
         let of = |x: &[f64]| m.shaped(&m.soft(x), 4.0, false).density.iter().zip(&w).zip(&m.cells).filter(|c| *c.1 != Cell::Off).map(|((a, b), _)| a * b).sum::<f64>();
@@ -378,7 +450,7 @@ mod tests {
             let by = (at(1e-5) - at(-1e-5)) / 2e-5;
             assert!((by - g[e]).abs() < 1e-4 * largest, "{e}: {by} {}", g[e]);
         }
-        let up = |mirror| Making { mirror, plate: None, print: Some(Build { axis: 2, down: false, overhang: 45.0 }), mill: None };
+        let up = |mirror| Making { mirror, plate: None, print: Some(Build { axis: 2, down: false, overhang: 45.0 }), mill: None, across: None };
         assert!(m.make(&up([false, false, true]), 2.0).unwrap_err().contains("only below"));
     }
 
@@ -388,19 +460,19 @@ mod tests {
         let pockets = |mill: Option<Milling>| {
             let l = Light { threads: 0, making: Making { mill, ..Making::default() }, ..printed(4.0, 40) };
             let r = lightest(&high(8.0, 1500.0), &l, &AtomicBool::new(false), &mut |_| true).unwrap();
-            let n = unreached(&r.outcome.solid, &r.outcome.part, r.outcome.dims, &[(2, true)], 1.0).len();
+            let n = unreached(&r.outcome.solid, &r.outcome.part, r.outcome.dims, &[[0, 0, 1]], 1.0).len();
             println!("{n} not reached, {:?} {:.2} g", r.checked, r.mass);
             assert!(r.holds, "{:?}", r.checked);
             n
         };
         assert!(pockets(None) > 0);
-        assert_eq!(pockets(Some(Milling { sides: vec![(2, true)], radius: 2.0 })), 0);
+        assert_eq!(pockets(Some(Milling::sides(&vec![(2, true)], 2.0))), 0);
     }
 
     #[test]
     fn slopes_go_back_through_the_mill() {
         let (mut m, _) = Model::new(&lopsided(), &Settings { member: 3.0, keep: 1.0, ..Default::default() }).unwrap();
-        let mill = |sides, radius| Making { mill: Some(Milling { sides, radius }), ..Making::default() };
+        let mill = |sides: Vec<(usize, bool)>, radius| Making { mill: Some(Milling::sides(&sides, radius)), ..Making::default() };
         m.make(&mill(vec![(2, true), (2, false)], 2.0), 2.0).unwrap();
         let x: Vec<f64> = (0..m.cells.len()).map(|e| if m.design[e] { 0.3 + 0.6 * ((e * 37 % 101) as f64 / 101.0) } else { 0.0 }).collect();
         let w: Vec<f64> = (0..x.len()).map(|e| (e * 53 % 97) as f64 / 97.0 - 0.3).collect();
@@ -422,7 +494,7 @@ mod tests {
     #[ignore = "a quarter of a minute optimised"]
     fn a_design_that_just_misses_is_made_thicker() {
         for steps in [30, 60, 130] {
-            let r = made(Making { mirror: [false; 3], plate: Some(1), print: None, mill: None }, steps);
+            let r = made(Making { mirror: [false; 3], plate: Some(1), print: None, mill: None, across: None }, steps);
             assert!(r.holds && r.checked[0].stress <= 125.0 && r.mass < 45.0, "{steps}: {:?} {}", r.checked, r.mass);
         }
     }
@@ -434,7 +506,7 @@ mod tests {
         let mut p = arm(v(30.0, 10.0, 20.0), 1.0, &[v(0.0, 0.0, -100.0)]);
         p.cases[0].loads = vec![Load::Force { patch: flat(v(30.0, 0.0, 0.0), v(30.0, 2.0, 4.0)), force: v(0.0, 0.0, -100.0) }];
         p.solid = vec![block(v(14.0, 4.0, 0.0), v(18.0, 8.0, 4.0))];
-        for making in [Making { mirror: [false, false, true], plate: None, print: None, mill: None }, Making { mirror: [false; 3], plate: Some(1), print: None, mill: None }] {
+        for making in [Making { mirror: [false, false, true], plate: None, print: None, mill: None, across: None }, Making { mirror: [false; 3], plate: Some(1), print: None, mill: None, across: None }] {
             let (mut m, _) = Model::new(&p, &Settings { member: 4.0, keep: 1.0, ..Default::default() }).unwrap();
             m.make(&making, 1.0).unwrap();
             let x: Vec<f64> = m.design.iter().map(|d| *d as u8 as f64).collect();

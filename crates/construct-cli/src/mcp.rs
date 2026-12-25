@@ -335,6 +335,9 @@ impl Server {
                         None => "no studies that join places: add one with a set_joins command".into(),
                     });
                 }
+                if let Some(e) = variants.iter().find_map(|v| construct_io::generative::ready(v).err()) {
+                    return Err(format!("{e}. Ask the user, nothing is chosen for them"));
+                }
                 self.scene();
                 let scene = self.scene.take().unwrap();
                 let stop = Default::default();
@@ -344,7 +347,7 @@ impl Server {
                     let what = format!("{}. {}: {}, {}, {}", i + 1, o.study, if o.material.is_empty() { "own material" } else { &o.material }, made_words(&o.wishes.made), o.wishes.member);
                     out += &match o.worst() {
                         _ if !o.failed.is_empty() => format!("{what}: no shape: {}\n", o.failed),
-                        Some((s, m)) => format!("{what}, {}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}\n", o.asked(), o.mass, o.verdict().words()),
+                        Some((s, m)) => format!("{what}, {}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}. {}\n", o.asked(), o.mass, o.verdict().words(), o.process.join(" ")),
                         None => format!("{what}: does not carry its loads\n"),
                     };
                 }
@@ -532,7 +535,7 @@ fn tools() -> Vec<Value> {
             &[],
         ),
         tool("run_topology", "Topology optimisation of the first study's body: keeps volume_fraction of it where it stiffens the part most under the study's supports and loads; optionally writes the shape as STL (a new file).", json!({ "volume_fraction": { "type": "number" }, "iterations": { "type": "integer" }, "shape_stl": { "type": "string" } }), &["volume_fraction"]),
-        tool("run_generative", "Make the lightest new part between the places of the document's join studies (add them with set_joins), for every material, way of making and thickness a study says to try. With `weighs` (g) or `fills` (% of the full room) in its wishes and an empty `safety` it is the strongest part of no more than that. A case can have `rise` (K warmer than when it was joined; held places stand still) and `yields`, the yield stress in MPa at that temperature: without it that of room temperature is taken, which is too high when it is hot. Keeps the outcomes with the document. Takes from seconds to many minutes.", json!({ "study": { "type": "string", "description": "one study by name; without it all" }, "solid": { "type": "boolean", "description": "add the best one that holds to the timeline as a solid joined with its places" } }), &[]),
+        tool("run_generative", "Make the lightest new part between the places of the document's join studies (add them with set_joins), for every material, way of making and thickness a study says to try. Its wishes have to say how it is `made`, or nothing is worked out; diameters and angles from the bed, as expressions: {\"Flat\": {\"from\": {\"axis\": 2, \"up\": true}, \"tool\": \"6 mm\"}} (CNC 2D), {\"Milled\": {\"from\": [..], \"tool\": ..}} (3 axis), {\"Turned\": {\"axis\": 0, \"tool\": ..}} (4 axis), {\"AnySide\": {\"tool\": ..}} (5 axis), {\"Printed\": {\"up\": {..}, \"lowest\": \"45 deg\", \"across\": \"\"}} (lowest angle from the bed without supports; across is the strength between the layers in %), {\"Sheet\": {\"axis\": 2, \"cut\": \"0.2 mm\"}}, {\"Mould\": {\"axis\": 2}} or \"Unrestricted\". Ask the user which, and for the numbers; do not choose for them. With `weighs` (g) or `fills` (% of the full room) in its wishes and an empty `safety` it is the strongest part of no more than that. A case can have `rise` (K warmer than when it was joined; held places stand still) and `yields`, the yield stress in MPa at that temperature: without it that of room temperature is taken, which is too high when it is hot. Keeps the outcomes with the document. Takes from seconds to many minutes.", json!({ "study": { "type": "string", "description": "one study by name; without it all" }, "solid": { "type": "boolean", "description": "add the best one that holds to the timeline as a solid joined with its places" } }), &[]),
         tool("run_buckling", "Linear buckling load factors of the first study (its loads times the factor buckle the part), lowest first.", json!({ "count": { "type": "integer" } }), &[]),
         tool("run_modes", "Lowest natural frequencies (Hz) of the first study's body with its fixed faces.", json!({ "count": { "type": "integer" } }), &[]),
         tool(
@@ -677,13 +680,18 @@ mod tests {
         let mut s = Server::new(crate::engine());
         assert_eq!(call(&mut s, 1, "run_generative", json!({}))["result"]["isError"], true);
         let plate = |x: &str| json!({ "cmd": "add_feature", "kind": { "Primitive": { "kind": { "Box": { "x": "5", "y": "20", "z": "20" } }, "plane": { "Origin": "XY" }, "origin": [x, "0", "0"], "op": "NewBody", "targets": [] } } });
-        let study = |force: &str| json!({ "cmd": "set_joins", "joins": [{ "name": "Tie", "places": [{ "name": "a", "spot": { "Body": [1, 0] } }, { "name": "b", "spot": { "Body": [2, 0] } }],
-            "cases": [{ "name": "pull", "acts": [{ "place": 0, "hold": [true, true, true] }, { "place": 1, "force": [force, "0", "0"] }] }], "room": { "Round": "5" }, "cell": "5", "wishes": { "member": "8 mm", "steps": 15 } }] });
-        let r = call(&mut s, 2, "apply_commands", json!({ "commands": [plate("0"), plate("45"), study("2000")] }));
+        let study_made = |force: &str, made: Value| json!({ "cmd": "set_joins", "joins": [{ "name": "Tie", "places": [{ "name": "a", "spot": { "Body": [1, 0] } }, { "name": "b", "spot": { "Body": [2, 0] } }],
+            "cases": [{ "name": "pull", "acts": [{ "place": 0, "hold": [true, true, true] }, { "place": 1, "force": [force, "0", "0"] }] }], "room": { "Round": "5" }, "cell": "5", "wishes": { "member": "8 mm", "steps": 15, "made": made } }] });
+        let study = |force: &str| study_made(force, json!({ "Milled": { "from": [{ "axis": 2, "up": true }, { "axis": 2, "up": false }], "tool": "6 mm" } }));
+        // how it is made is asked for, and nothing is chosen in the place of the user
+        call(&mut s, 2, "apply_commands", json!({ "commands": [plate("0"), plate("45"), study_made("2000", json!("Unset"))] }));
+        let r = call(&mut s, 2, "run_generative", json!({}));
+        assert!(r["result"]["isError"] == true && text(&r).contains("choose how it will be made") && s.doc.outcomes.is_empty(), "{}", text(&r));
+        let r = call(&mut s, 2, "apply_commands", json!({ "commands": [study("2000")] }));
         assert_eq!(r["result"]["isError"], false, "{}", text(&r));
         assert!(text(&call(&mut s, 3, "run_generative", json!({ "study": "Tea" }))).contains("no study called Tea"));
         let r = call(&mut s, 4, "run_generative", json!({ "solid": true }));
-        assert!(text(&r).contains("1. Tie: ") && text(&r).contains("added as a solid") && !text(&r).contains("not joined"), "{}", text(&r));
+        assert!(text(&r).contains("1. Tie: ") && text(&r).contains("CNC 3 axis from +z -z, tool 6 mm across") && text(&r).contains("a tool 6 mm across") && text(&r).contains("added as a solid") && !text(&r).contains("not joined"), "{}", text(&r));
         assert_eq!((s.doc.outcomes.len(), s.doc.features.len()), (1, 4));
         assert!(text(&call(&mut s, 5, "get_summary", json!({}))).contains("0 error(s)"));
         call(&mut s, 6, "undo", json!({}));
