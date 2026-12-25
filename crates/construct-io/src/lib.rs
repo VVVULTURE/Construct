@@ -108,7 +108,7 @@ fn archive(doc: &Document, versions: &[versions::Version]) -> Result<Vec<u8>, Io
         let manifest = Manifest {
             format: FORMAT_NAME.into(),
             format_version: doc.format_needed(),
-            writer: format!("Construct {}", env!("CARGO_PKG_VERSION")),
+            writer: format!("Construct {}", construct_model::version()),
             attachments: doc.attachments.keys().cloned().collect(),
         };
         z.start_file("manifest.json", opts)?;

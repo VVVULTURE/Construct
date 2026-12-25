@@ -50,7 +50,7 @@ impl Server {
             "initialize" => Ok(json!({
                 "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL),
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "construct", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": "construct", "version": construct_model::version() },
                 "instructions": "Construct is a parametric CAD modeller. Call command_reference first to learn the command JSON, then apply_commands to build, get_summary to check, and save_document or export to write files."
             })),
             "ping" => Ok(json!({})),

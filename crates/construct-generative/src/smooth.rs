@@ -245,7 +245,7 @@ fn pad_distance(s: &Spot, p: DVec3) -> Option<f64> {
 /// How the smooth surface of a print is made. What was kept is made again the way it was made then, as its figures are of that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Smoothing {
-    /// As up to version 0.1.0.240: dents in leaning sides are cut off, and arches end in a flat strip.
+    /// As up to version 0.1.0.245: dents in leaning sides are cut off, and arches end in a flat strip.
     First,
     /// Dents are filled from beneath, and arches close in a ridge.
     Ridged,

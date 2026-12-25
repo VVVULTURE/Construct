@@ -52,8 +52,6 @@ pub use construct_geom as geom;
 pub use construct_params as params;
 pub use construct_sketch as sketch;
 
-/// The newest document format this build knows. Readers accept this and older; what is written is
-/// what the design needs, see [`Document::format_needed`].
 /// The number of the build, which the releases are counted by. None for one built by hand.
 pub const BUILD: Option<&str> = option_env!("CONSTRUCT_BUILD");
 
@@ -62,13 +60,15 @@ pub fn version() -> String {
     BUILD.map_or(env!("CARGO_PKG_VERSION").into(), |b| format!("{}.{b}", env!("CARGO_PKG_VERSION")))
 }
 
+/// The newest document format this build knows. Readers accept this and older; what is written is
+/// what the design needs, see [`Document::format_needed`].
 pub const FORMAT_VERSION: u32 = 4;
 
 /// The newest rules a step can be made under. A step keeps those it was made under for good, so that no design comes out
 /// otherwise than when it was drawn; only what is made anew goes by the newest. Set where a step enters a design, in
 /// `Command::AddFeature` and `Command::Bake`, and read in the engine.
 ///
-/// - 0: as up to 0.1.0.240. Nothing is written in the file.
+/// - 0: as up to 0.1.0.245. Nothing is written in the file.
 /// - 1: a tool that only touches a face leaves no outline of itself on it (`KernelSession::without_marks`).
 ///
 /// Which steps they say something of: [`FeatureKind::cuts_or_joins`].
@@ -3635,8 +3635,10 @@ impl Document {
         let since_2 = !self.joins.is_empty() || !self.outcomes.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.callouts.is_empty() || !self.mill_setups.is_empty() || !self.unknown.is_empty();
         // and format 2 where a view chooses its annotations
         let since_3 = self.named_views.iter().any(|v| v.shows.is_some());
-        // and format 3 where a step was made under rules it knows nothing of
-        if self.has_rules() { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
+        // and format 3 where a step was made under rules it knows nothing of, or a join is of a kind it does not know: it
+        // would take one without loads for one with, and give a kept result another shape than its figures are of
+        let since_4 = self.has_rules() || self.joins.iter().any(|j| j.places_too || j.unloaded) || self.outcomes.iter().any(|o| o.unloaded || o.smoothing != 0);
+        if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 
     /// Whether a step in it, or in a design within it, comes out otherwise by the rules it was made under than by the oldest.

@@ -515,7 +515,7 @@ pub struct Older {
     pub useless: bool,
 }
 
-/// Up to version 0.1.0.240 a print's search lost cells of its places that hang in the air. How much of a pad is missing is counted
+/// Up to version 0.1.0.245 a print's search lost cells of its places that hang in the air. How much of a pad is missing is counted
 /// in the cells that were kept; of bodies no cells are kept. A smooth part has its pads and bodies whole all the same, and its
 /// figures are of that; one that is left in cells has not, and the figures are of what is left.
 pub fn older(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Option<Older> {

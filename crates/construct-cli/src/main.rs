@@ -326,7 +326,7 @@ fn main() -> ExitCode {
         "--version" | "-V" => {
             println!(
                 "construct {} (kernel ogeom 0.24.3)",
-                env!("CARGO_PKG_VERSION")
+                construct_model::version()
             );
             Ok(ExitCode::SUCCESS)
         }
