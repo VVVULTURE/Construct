@@ -364,3 +364,47 @@ fn a_ball_without_its_flat_end_closes() {
         assert!(k.remove_faces(b, &[f]).is_err());
     }
 }
+
+/// A wall leaned beside a cone that reaches into it: the edge between the cone and the next wall runs on to
+/// the new corner. It ended where it was, up to a millimetre short, and the corner was called that blurred,
+/// so the check saw nothing. Leaning the wall first and cutting the cone after is the same body.
+#[test]
+fn a_leaned_wall_takes_the_ends_of_curved_edges_along() {
+    let (mut right, mut made) = (0.0f64, 0);
+    for (x, y, r1, r2) in [(18.0, 17.0, 6.0, 2.0), (18.2, 17.0, 6.0, 2.0), (18.0, 17.0, 6.5, 2.2)] {
+        for lean in [-0.1, -0.04, 0.04, 0.1] {
+            for cone_first in [false, true] {
+                let mut k = OgeomSession::new();
+                let mut b = k.primitive(&Primitive::Box { dx: 20.0, dy: 20.0, dz: 10.0 }, &Frame3::WORLD).unwrap().body;
+                let cone = k.primitive(&Primitive::Cone { r1, r2, h: 14.0 }, &Frame3 { origin: DVec3::new(x, y, -2.0), ..Frame3::WORLD }).unwrap().body;
+                if cone_first {
+                    b = k.boolean(b, cone, BoolOp::Subtract).unwrap().body;
+                }
+                // (the cone may leave it in two)
+                let wall: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).is_ok_and(|i| i.kind == SurfaceKind::Plane && i.normal.x > 0.999)).collect();
+                b = match k.draft(b, &wall, &Frame3::WORLD, DVec3::Z, lean) {
+                    Ok(o) => o.body,
+                    // where the corner is found from too far away it says so
+                    Err(e) => {
+                        println!("{x} {lean} {cone_first}: {e}");
+                        assert!(cone_first);
+                        continue;
+                    }
+                };
+                if !cone_first {
+                    b = k.boolean(b, cone, BoolOp::Subtract).unwrap().body;
+                }
+                assert!(k.check(b).unwrap().is_empty(), "{x} {lean} {cone_first}");
+                let v = k.mass(b).unwrap().volume;
+                if cone_first {
+                    println!("{x} {lean}: {v} for {right}");
+                    assert!((v - right).abs() < 1e-6 * v, "{x} {lean}: {v} for {right}");
+                    made += 1;
+                } else {
+                    right = v;
+                }
+            }
+        }
+    }
+    assert!(made >= 4, "{made}");
+}

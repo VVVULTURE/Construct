@@ -161,7 +161,10 @@ impl Run {
     }
     /// The left button held from one place to another, in ten moves.
     pub fn drag(&mut self, from: egui::Pos2, to: egui::Pos2, held: egui::Modifiers) {
-        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: held };
+        self.drag_with(egui::PointerButton::Primary, from, to, held);
+    }
+    pub fn drag_with(&mut self, with: egui::PointerButton, from: egui::Pos2, to: egui::Pos2, held: egui::Modifiers) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: with, pressed, modifiers: held };
         self.frame(vec![egui::Event::ModifiersChanged(held), egui::Event::PointerMoved(from)]);
         self.frame(vec![button(from, true)]);
         for k in 1..=10 {
@@ -1188,6 +1191,43 @@ fn words_that_stand_aside_are_dragged_from_there() {
     // the other has room now, and is where it was put: half of what they were apart
     assert!((a2.min.y - a.min.y - (b.min.y - a.min.y) / 2.0).abs() < 1.0 && (a2.min.x - a.min.x).abs() < 1.0, "{a:?} {b:?} {a2:?}");
     assert_ne!(r.a.doc.callouts[0].offset, r.a.doc.callouts[1].offset);
+}
+
+/// The view is turned with the middle button and moved with the right one from anywhere in it, also from
+/// on top of a symbol or a handle: that stays as it is, and only the left button takes hold of it.
+#[test]
+fn looking_around_takes_nothing_along() {
+    use construct_drawing::AnnotationKind;
+    use construct_model::callout::{Callout, On, Says, Spot};
+    use egui::PointerButton::{Middle, Primary, Secondary};
+    for (handle, tool) in [("callout0", None), ("move-z", Some("move"))] {
+        let mut r = Run::new();
+        let body = BodyId(r.add("20"), 0);
+        r.shown();
+        let on = Spot { on: On::Face(FaceRef { body, name: r.a.scene.as_ref().unwrap().body(body).unwrap().face_names[0].clone(), hint: None }), at: DVec3::splat(0.5) };
+        r.a.apply(Command::SetCallouts { callouts: vec![Callout { id: 0, on: vec![on], says: Says::Symbol(AnnotationKind::Note { text: "DEBURR".into() }), offset: DVec3::new(0.0, 0.0, 15.0) }] });
+        r.shown();
+        if let Some(t) = tool {
+            r.a.run_tool(t);
+            r.shown();
+            (0..3).for_each(|_| r.frame(vec![]));
+            r.click("move-faces");
+            let b = r.a.scene.as_ref().unwrap().body(body).unwrap().mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).fold([DVec3::MAX, DVec3::MIN], |[a, b], p| [a.min(p), b.max(p)]);
+            r.click_on(((b[0] + b[1]) / 2.0).with_z(b[1].z));
+            r.shown();
+        }
+        for (with, takes) in [(Middle, false), (Secondary, false), (Primary, true)] {
+            (0..4).for_each(|_| r.frame(vec![]));
+            let state = |r: &Run| (serde_json::to_string(&r.a.doc).unwrap(), serde_json::to_string(&r.a.dialog.as_ref().map(|d| &d.kind)).unwrap());
+            let eye = |r: &Run| r.a.cam.ray(r.a.viewport_size / 2.0, r.a.viewport_size);
+            let (was, looked) = (state(&r), eye(&r));
+            let from = r.a.handle_rects[handle].center();
+            r.drag_with(with, from, from + egui::vec2(60.0, -45.0), egui::Modifiers::NONE);
+            r.shown();
+            assert_eq!(state(&r) != was, takes, "{handle} {with:?}");
+            assert_eq!(eye(&r) != looked, !takes, "{handle} {with:?}");
+        }
+    }
 }
 
 /// A strength study by clicks: with the elements it takes by itself, then with cubes. The answer says which,

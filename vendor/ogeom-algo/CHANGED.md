@@ -79,3 +79,5 @@ A mirrored circle or ellipse is written with its axis turned round (`on_right_ha
 same points at the same parameters, on a right-handed frame. The rounding engine makes circles again from their axis,
 and refused every rim of a bore or a cone on a mirrored body. The test is `rims_are_rounded_on_a_mirrored_body` in
 `construct-kernel-ogeom/tests/rounding.rs`.
+
+The check (`passes_its_tip` in `src/check.rs`) reports a face on a cone with corners on both sides of the cone's tip.

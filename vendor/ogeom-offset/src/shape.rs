@@ -1984,6 +1984,28 @@ fn rebuilt_in(
         new_vertices.insert(vertex.node(), (make_vertex(model, moved).shape, moved));
     }
 
+    // Construct: a cone moved inwards by more than its narrow end has goes
+    // through its tip, and opens again beyond it: closed at every edge, with
+    // a wall where there is none.
+    for (fi, face) in faces.iter().enumerate() {
+        let SurfaceGeometry::Cone(c) = &prepared[fi].surface else {
+            continue;
+        };
+        let cone = c.cone();
+        let axis = cone.frame().z().vector() * cone.half_angle().signum();
+        let slack = tol.confusion() * 10.0 / cone.half_angle().sin().abs().max(1e-3);
+        for vertex in explore(model, face, Filter::OfType(ShapeType::Vertex))? {
+            if let Some((_, at)) = new_vertices.get(&vertex.node())
+                && (*at - cone.apex()).dot(axis) < -slack
+            {
+                ogeom_bail!(
+                    Construction,
+                    "a cone moved past its own tip: its sides run through each other"
+                );
+            }
+        }
+    }
+
     // How many times each edge occurs across all faces; a seam is one face
     // using an edge twice, which face-deduplicated sides cannot see.
     let mut edge_uses: FastMap<TShapeId, usize> = FastMap::default();
@@ -2247,6 +2269,24 @@ fn rebuilt_in(
                     // fitted support holds its points only to the fit
                     // target, and the hinge is exactly on it by less.
                     (worst <= support_fit_target(tol)).then_some(worst)
+                };
+                // Construct: neither side moved, but the third face at a
+                // corner may have, and taken the corner along the curve: the
+                // edge ends there now. Where the curve does not lead to it,
+                // the sides are cut anew below.
+                let (unmoved, range) = match (unmoved, edge_vertices(model, &forward)?) {
+                    (Some(worst), Some((sv, ev))) if sv.node() != ev.node() => {
+                        match (new_vertices.get(&sv.node()), new_vertices.get(&ev.node())) {
+                            (Some((_, from)), Some((_, to))) => {
+                                match ended_at(&curve, range, *from, *to, &prepared, &sides, tol)? {
+                                    Some(range) => (Some(worst), range),
+                                    None => (None, range),
+                                }
+                            }
+                            _ => (Some(worst), range),
+                        }
+                    }
+                    (unmoved, _) => (unmoved, range),
                 };
                 if let Some(worst) = unmoved {
                     let Some((sv, ev)) = edge_vertices(model, &forward)? else {
@@ -4056,4 +4096,55 @@ mod near_tangent_tests {
         assert!(!near_tangent((up, -1.0), (tilted(2.0), -1.0), T));
         assert!(!near_tangent((up, -1.0), (tilted(0.5), -2.0), T));
     }
+}
+
+/// Construct: the stretch of `curve` that runs from `from` to `to`, which
+/// were the ends of `range` before the corners were solved anew. `None` where
+/// the curve does not lead to them, or the way there leaves the edge's sides.
+fn ended_at(
+    curve: &Curve,
+    range: (f64, f64),
+    from: Point,
+    to: Point,
+    prepared: &[Prepared],
+    sides: &[usize],
+    tol: Tolerances,
+) -> OgeomResult<Option<(f64, f64)>> {
+    let near = support_fit_target(tol);
+    let (a, b) = (curve.point_at(range.0, tol)?, curve.point_at(range.1, tol)?);
+    if a.distance(from) <= near && b.distance(to) <= near {
+        return Ok(Some(range));
+    }
+    let domain = curve.domain();
+    let mut ends = [range.0, range.1];
+    for (t, goal) in ends.iter_mut().zip([from, to]) {
+        for _ in 0..50 {
+            let along = curve.d1_at(*t, tol)?;
+            let square = along.dot(along);
+            if square <= tol.confusion() * tol.confusion() {
+                return Ok(None);
+            }
+            let step = (goal - curve.point_at(*t, tol)?).dot(along) / square;
+            *t = (*t + step).clamp(domain.0, domain.1);
+            if step.abs() * square.sqrt() <= tol.confusion() * 1e-3 {
+                break;
+            }
+        }
+        if curve.point_at(*t, tol)?.distance(goal) > near {
+            return Ok(None);
+        }
+    }
+    let [start, end] = ends;
+    if end - start <= tol.parametric() {
+        ogeom_bail!(Construction, "the offset collapses an edge");
+    }
+    for i in 0..=16 {
+        let p = curve.point_at(start + (end - start) * f64::from(i) / 16.0, tol)?;
+        for &fi in sides {
+            if support_distance(prepared, fi, p, tol)? > near {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some((start, end)))
 }

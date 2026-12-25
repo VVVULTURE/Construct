@@ -320,6 +320,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * `mill`, `cut`, `nest`, `turn` and `finish` refuse options they do not know.
 * Nested parts inside a hole are cut before that hole.
 * **Milling, turning and cutting, important:** make programs from earlier versions again.
+* Fixed: turning or moving the view with the middle or right button took hold of a symbol or arrow that lay under the pointer, and moved it in the design.
+* Fixed: Draft on a wall beside a cone could give a wrong body without a word.
+* Fixed: Offset Body and Shell past the tip of a conical hole gave an hourglass; that is refused now.
 * Fixed: a body in several pieces was turned partly inside out by Move or Mirror after a Draft, Press Pull, Move Faces or Offset Body.
 * Fixed: Delete Face on the flat end of a ball gave a wrong size; the ball closes there now. What does not close is refused.
 * Fixed: one click on an arc of a rim rounds the whole rim, on every body.

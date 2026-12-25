@@ -1447,6 +1447,16 @@ fn check_face(
             }
         }
     }
+    if passes_its_tip(model, face, tol)? {
+        found.note(
+            Severity::Broken,
+            face,
+            ShapeType::Face,
+            "it goes through the tip of its cone and on beyond it: its sides \
+             change places there"
+                .into(),
+        );
+    }
     for crossing in crate::chart_crossings(model, face, tol)? {
         let at = crossing.at;
         let [(wa, ea), (wb, eb)] = crossing.edges;
@@ -1463,6 +1473,35 @@ fn check_face(
         );
     }
     Ok(())
+}
+
+/// Construct: whether a face on a cone has corners on both sides of the
+/// cone's tip. A wall offset inwards by more than its narrow end has comes
+/// out like that, an hourglass closed at every edge.
+fn passes_its_tip(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<bool> {
+    let Some(data) = model.node(face).and_then(|n| n.data().as_face()) else {
+        return Ok(false);
+    };
+    let Some(ogeom_geom::SurfaceGeometry::Cone(cone)) = model.geometry().surface(data.surface)
+    else {
+        return Ok(false);
+    };
+    let placement = face.transform(model.datums())? * data.location.composed(model.datums())?;
+    let tip = placement.apply(cone.cone().apex());
+    let axis = placement.apply_direction(cone.cone().frame().z(), tol)?.vector();
+    // A corner may stand off the tip by the tolerance across the cone, which
+    // is more than that along it where the cone is slender.
+    let slack = tol.confusion() * 10.0 / cone.cone().half_angle().sin().abs().max(1e-3);
+    let (mut before, mut beyond) = (false, false);
+    for vertex in explore(model, face, Filter::OfType(ShapeType::Vertex))? {
+        let Some(at) = model.node(&vertex).and_then(|n| n.data().as_vertex()) else {
+            continue;
+        };
+        let along = (vertex.transform(model.datums())?.apply(at.point) - tip).dot(axis);
+        before |= along < -slack;
+        beyond |= along > slack;
+    }
+    Ok(before && beyond)
 }
 
 /// An edge's plain pcurves on one surface, at one placement, must agree.

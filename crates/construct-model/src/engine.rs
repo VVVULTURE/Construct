@@ -419,7 +419,7 @@ fn ke(e: KernelError) -> String {
 /// The same, with what helps where faces ran through each other.
 fn crossed(e: KernelError, help: &str) -> String {
     let t = ke(e);
-    if t.contains("through each other") || t.contains("is wound inward") { help.into() } else { t }
+    if ["through each other", "is wound inward", "closes a cone"].iter().any(|w| t.contains(w)) { help.into() } else { t }
 }
 
 const THICK: &str = "walls this thick run into each other here, as they do at a step narrower than the wall: try a thinner wall, or open another face";

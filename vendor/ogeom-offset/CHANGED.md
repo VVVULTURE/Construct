@@ -63,3 +63,12 @@ A body in several pieces stays a compound of solids (`src/shape.rs`, where the s
 drafting and moving faces put the shells of all pieces into one solid; moved or mirrored after that, every piece but the
 first was taken for a cavity and turned inside out. The test is `a_body_in_two_pieces_can_be_moved_after_every_step` in
 `construct-kernel-ogeom/tests/moved.rs`.
+
+A cone moved past its own tip is refused (`src/shape.rs`, after the corners are solved). A conical hole made narrower by
+more than its narrow end came out as an hourglass, or turned over beyond the tip, with nothing said. The test is
+`a_cone_is_not_moved_past_its_tip` in `construct-kernel-ogeom/tests/offsets.rs`.
+
+An edge whose two faces stay, but whose corner is taken along by the third face there, runs on along its own curve to
+the new corner (`ended_at` in `src/shape.rs`). It kept its old end, the corner was called as blurred as the gap was wide,
+and the check found nothing: a wall drafted beside a cone gave 3996.97 for 3557.21. The test is
+`a_leaned_wall_takes_the_ends_of_curved_edges_along` in `construct-kernel-ogeom/tests/moving.rs`.

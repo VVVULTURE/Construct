@@ -339,7 +339,7 @@ fn one_arc_of_a_rim_stands_for_all_of_it() {
         let b = k.boolean(block, ball, op).unwrap().body;
         let image = k.transform(b, &glam::DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0))).unwrap().body;
         let plane = if z < 0.0 { 0.0 } else { 6.2 };
-        let mut took: Vec<Vec<f64>> = vec![vec![]; 4];
+        let mut took: Vec<Vec<f64>> = vec![vec![]; 6];
         for body in [b, image] {
             let whole = k.mass(body).unwrap().volume;
             // (the ball's edge at its pole has no points)
@@ -352,6 +352,8 @@ fn one_arc_of_a_rim_stands_for_all_of_it() {
                     k.chamfer(body, &picked, 0.3).unwrap(),
                     k.round_edges(body, &[RoundSet { edges: picked.clone(), how: EdgeRound::Ball(0.3), flip: false }], false).unwrap(),
                     k.round_edges(body, &[RoundSet { edges: picked.clone(), how: EdgeRound::Chord(0.3), flip: false }], false).unwrap(),
+                    k.chamfer_asym(body, &picked, 0.3, ChamferSecond::Distance(0.5), false).unwrap(),
+                    k.chamfer_asym(body, &picked, 0.3, ChamferSecond::Angle(0.6), true).unwrap(),
                 ];
                 for (n, o) in made.into_iter().enumerate() {
                     assert!(k.check(o.body).unwrap().is_empty());

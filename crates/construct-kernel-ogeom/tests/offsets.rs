@@ -4,6 +4,7 @@
 //! none, and does not move.)
 use construct_geom::*;
 use construct_kernel_ogeom::OgeomSession;
+use std::f64::consts::PI;
 use glam::{DMat4, DVec3};
 
 fn blocks(k: &mut OgeomSession, turn: f64) -> BodyH {
@@ -165,4 +166,37 @@ fn a_mirrored_body_is_offset_hollowed_and_thickened_as_it_was() {
     });
     let wrong = wrong.into_inner().unwrap();
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The wall of a conical hole moved inwards: exact as long as something is left of its narrow end, and
+/// refused from there on. It went through its tip and opened again beyond it, with nothing said.
+#[test]
+fn a_cone_is_not_moved_past_its_tip() {
+    let (r1, r2, h, z) = (3.6, 1.1, 9.7, 1.4);
+    let lean = f64::atan((r1 - r2) / h);
+    let mut k = OgeomSession::new();
+    let block = k.primitive(&Primitive::Box { dx: 36.0, dy: 30.0, dz: 10.2 }, &Frame3::WORLD).unwrap().body;
+    let cone = k.primitive(&Primitive::Cone { r1, r2, h }, &Frame3 { origin: DVec3::new(18.0, 15.0, z), ..Frame3::WORLD }).unwrap().body;
+    let b = k.boolean(block, cone, BoolOp::Subtract).unwrap().body;
+    // the hole's radius at a height once its wall is moved by d
+    let wall = |d: f64, at: f64| r1 - (at - z) * lean.tan() - d / lean.cos();
+    let mut made = 0;
+    for d in [0.5, 0.9, 1.0, 1.1, 1.5, 2.3, 3.0, 4.0] {
+        let (low, top) = (z + d, 10.2 + d);
+        let (a, c) = (wall(d, low), wall(d, top));
+        let o = k.offset_body(b, d, false);
+        let shell = k.shell(b, &[], -d);
+        if c > 0.0 {
+            let right = (36.0 + 2.0 * d) * (30.0 + 2.0 * d) * (10.2 + 2.0 * d) - PI * (top - low) * (a * a + a * c + c * c) / 3.0;
+            let (o, shell) = (o.unwrap().body, shell.unwrap().body);
+            let was = k.mass(b).unwrap().volume;
+            assert!((k.mass(o).unwrap().volume - right).abs() < 1e-6 * right, "{d}");
+            assert!((k.mass(shell).unwrap().volume - (right - was)).abs() < 1e-6 * right, "{d}");
+            assert!(k.check(o).unwrap().is_empty() && k.check(shell).unwrap().is_empty());
+            made += 1;
+        } else {
+            assert!(o.is_err() && shell.is_err(), "{d}");
+        }
+    }
+    assert!(made >= 2 && made < 8);
 }

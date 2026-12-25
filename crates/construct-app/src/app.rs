@@ -3526,6 +3526,15 @@ impl App {
                     i.pointer.delta(),
                 )
             });
+        // the middle and the right button turn and move the view, wherever in it they went down: a handle
+        // or a symbol that lies there would go along otherwise, and the design be another by looking
+        if (middle_down || secondary_down)
+            && !primary_down
+            && ui.ctx().dragging_something_else(resp.id)
+            && ui.input(|i| i.pointer.press_origin()).is_some_and(|p| rect.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id()))
+        {
+            ui.ctx().set_dragged_id(resp.id);
+        }
         // nothing lights up behind a window or a menu
         let seen = pointer.filter(|p| self.shot.as_ref().is_some_and(|s| s.hover.is_some()) || ui.ctx().layer_id_at(*p).is_none_or(|l| l == ui.layer_id()));
         let ev = self
