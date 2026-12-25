@@ -304,6 +304,12 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Milling: a **machine of your own**, with its lines at the start, at a change of cutter, round the spindle and at the end, its comments, line numbers and file ending. The machine chosen is remembered.
 * 3D Print: **Slice** shows the print in the view before it is saved or sent: every line in the colour of what it is, up to the layer you choose.
 * 3D Print: infill as lines, **grid or gyroid**, a **brim** that holds the corners on the bed, and a skirt.
+* Fixed: `--optimize` without `--member` left a temperature of the study out without a word; it refuses it now.
+* Milling, turning, finishing and laser programs are refused when the spindle would stand still or a feed is missing.
+* Holes narrower than the cutter are left alone and named; drills keep their whole width off clamps.
+* `mill`, `cut`, `nest`, `turn` and `finish` refuse options they do not know.
+* Nested parts inside a hole are cut before that hole.
+* **Milling, turning and cutting, important:** make programs from earlier versions again.
 * Fixed: a mirrored part with a rounded boss, and some other rounded parts, came out with a wrong volume (up to 1.4 %). They are worked out anew and are right now.
 * Offset Body refuses distances at which faces run into each other, where it gave a wrong body before.
 * Fillets on plates with many holes are much faster (200 holes: 7 s instead of 176 s).

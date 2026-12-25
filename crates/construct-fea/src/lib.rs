@@ -1255,6 +1255,10 @@ pub fn topology(mesh: &TriMesh, study: &Study, t: &Topology) -> Result<TopologyR
     if study.loads.iter().any(|l| matches!(l, Load::Gravity { .. })) {
         return Err("the part's own weight cannot be a load here: leave gravity out".into());
     }
+    // (it was left out without a word)
+    if study.temperature.is_some() {
+        return Err("heat cannot be a load here: leave the temperature out".into());
+    }
     let mut sys = System::build(mesh, &study.material, study.cell, &study.fixed, &study.sliding)?;
     let (f, _) = sys.load_vector(&study.loads, study.material.density)?;
     let ne = sys.conn.len();
@@ -2586,6 +2590,10 @@ mod tests {
         s.fixed.push(end(0.0, 10.0, 10.0));
         s.loads.push(Load::Gravity { acceleration: DVec3::new(0.0, 0.0, -9810.0) });
         assert!(topology(&bar(60.0, 10.0, 10.0), &s, &Topology::default()).unwrap_err().contains("gravity"));
+        // nor is a temperature left out without a word
+        s.loads = vec![Load::Force { patch: end(60.0, 10.0, 10.0), force: DVec3::new(0.0, 0.0, -10.0) }];
+        s.temperature = Some(TemperatureField::Uniform(40.0));
+        assert!(topology(&bar(60.0, 10.0, 10.0), &s, &Topology::default()).unwrap_err().contains("temperature"));
     }
 
     /// Sideways supports take part in the natural frequencies: clamped and pinned, the first is
