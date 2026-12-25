@@ -336,6 +336,7 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Prints made by Lightest and by joining are lighter: only the places with too much stress get more material, and arches close in a ridge. Strips up to 2 mm wide count as bridged.
 * Joining bodies by a print: **"Print the places too"** makes the part hold them up in the printer. Without it, it says how much of them would hang.
 * Fixed: the weight told of smooth parts and solids was up to 5 % of the new part too much; joining for a print searched with places that were partly missing.
+* A generated part that lost a leg while it was made lighter is no longer said to hold.
 * Printed parts stand on members as thick as asked for, not on hairs, and the thinnest place is measured on the finished part and said.
 * These searches for prints take about 1.3 to 2.8 times as long as before.
 * Places can be joined **without giving loads**: choose "I do not know: just connect them sensibly" and take one of four shapes. Nobody knows how strong such a part is, and it says so. **Early:** it takes a quarter of an hour or more for each shape, the shapes are often rough, with coarse cells only two of the four come out, and for 3D prints the lighter ones can have pillars that end in the air: look at them before you take one.
