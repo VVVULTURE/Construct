@@ -145,7 +145,7 @@ impl App {
         }
         // pads of points are no bodies: without this they are not seen before there is a part
         if let Some(s) = &self.sim.join.draft {
-            let acts = s.cases.get(self.sim.join.case).map_or(&[][..], |c| &c.acts[..]);
+            let acts = s.case(self.sim.join.case).map_or(&[][..], |c| &c.acts[..]);
             for (i, p) in s.places.iter().enumerate() {
                 let JoinSpot::Point { at, pad } = &p.spot else { continue };
                 let col = super::joinui::colour_of(acts.iter().find(|a| a.place == i));
@@ -178,7 +178,7 @@ impl App {
         }
         let Some(s) = self.sim.join.draft.clone() else { return };
         let case = self.sim.join.case;
-        let Some(c) = s.cases.get(case) else { return };
+        let Some(c) = s.case(case) else { return };
         let Some(sc) = self.scene.clone() else { return };
         let running = self.sim.join.running();
         self.other_loads(painter, rect, size, &s, c);

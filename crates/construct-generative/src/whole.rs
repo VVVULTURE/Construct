@@ -334,7 +334,7 @@ mod tests {
     use construct_mesh::analyse;
 
     fn light(making: Making, member: f64, steps: usize) -> Light {
-        Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member, thickest: None, steps, threads: 8 }
+        Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making, member, thickest: None, steps, threads: 8 }
     }
 
     fn made_smooth(name: &str, p: &Problem, l: &Light) -> (Lightest, Smooth) {

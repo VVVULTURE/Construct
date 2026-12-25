@@ -326,6 +326,11 @@ typed point), say which are held and what pushes on the others, which bodies to 
 and how thick it must be and how it will be made. A run takes minutes. Under *Compare several* it does the
 same for other materials and thicknesses, and shows the outcomes side by side. Click an outcome's picture or its dot in the chart to see it in the view. *Add the shape* puts it in the design as a mesh, *Add as a solid* as a form you can edit, joined with its places; check the final part again by a strength study.
 
+You do not know what it has to carry? Choose **I do not know: just connect them sensibly**, say how much of the room it may
+take, and *Suggest shapes* makes four: heavier and lighter, with thick and with thin members, each stiff every way. Take the
+one you like as a solid. Nobody knows how strong it is then, and no safety factor is shown: look at it in the Strength tab
+with the real loads before it carries anything that matters.
+
 **How will it be made?** is always asked: nothing runs before you choose, and no number is filled in for you.
 
 **Strength and supports are two answers.** For a print it is said beside the strength whether it needs supports: how much hangs in

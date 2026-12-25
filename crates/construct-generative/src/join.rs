@@ -573,7 +573,7 @@ mod tests {
     }
 
     fn light(j: &Join, steps: usize) -> Light {
-        Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
+        Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
     }
 
     /// Runs it and looks at what has to be so in every result: one piece, all places whole,
@@ -826,7 +826,7 @@ mod tests {
             Making { mill: Some(Milling::sides(&[(1, true), (1, false)], 2.0)), ..Default::default() },
             Making::default(),
         ] {
-            let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: making.clone(), member: 4.0, thickest: None, steps: 12, threads: 0 };
+            let l = Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making: making.clone(), member: 4.0, thickest: None, steps: 12, threads: 0 };
             let r = lightest(&q.problem, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
             let o = &r.outcome;
             assert!(q.places.iter().all(|p| p.iter().filter(|c| **c).count() == 432 && p.iter().zip(&o.solid).all(|(p, s)| !p || *s)), "{making:?}");
@@ -854,7 +854,7 @@ mod tests {
             cell: 2.0,
             member: 4.0,
         };
-        let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() }, member: 4.0, thickest: None, steps: 60, threads: 0 };
+        let l = Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making: Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() }, member: 4.0, thickest: None, steps: 60, threads: 0 };
         let (j, q) = (of(false), join(&of(false)).unwrap());
         // nothing but the blocks: both undersides, 12 x 24 mm
         let only = Outcome::of_cells(q.origin, 2.0, q.dims, (0..q.clear.len()).map(|e| q.places.iter().any(|p| p[e])).collect(), vec![]);

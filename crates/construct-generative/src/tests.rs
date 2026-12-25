@@ -489,7 +489,7 @@ fn nothing_of_what_is_held_or_loaded_is_ever_missing() {
     for (name, held, pushed, force) in cases {
         let p = tee(2.0, held, pushed, force);
         for making in &ways {
-            let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: making.clone(), member: 4.0, thickest: None, steps: 8, threads: 0 };
+            let l = Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making: making.clone(), member: 4.0, thickest: None, steps: 8, threads: 0 };
             let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
             let o = &r.outcome;
             // the user's body, cell by cell: the two layers under the top, over the foot, or at the end of the arm
@@ -537,7 +537,7 @@ fn what_can_be_carried_is() {
     let level = |z: f64, a: f64, b: f64| vec![[v(a, 0.0, z), v(b, 0.0, z), v(b, 20.0, z)], [v(a, 0.0, z), v(b, 20.0, z), v(a, 20.0, z)]];
     p.cases = vec![case("press", vec![level(0.0, 0.0, 10.0)], vec![Load::Force { patch: level(30.0, 0.0, 40.0), force: v(0.0, 0.0, -500.0) }])];
     for (down, overhang) in [(false, 45.0), (false, 30.0), (false, 60.0)] {
-        let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making { print: Some(Build { axis: 2, down, overhang }), ..Default::default() }, member: 4.0, thickest: None, steps: 60, threads: 0 };
+        let l = Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making: Making { print: Some(Build { axis: 2, down, overhang }), ..Default::default() }, member: 4.0, thickest: None, steps: 60, threads: 0 };
         let r = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
         let o = &r.outcome;
         let top = (0..o.solid.len()).filter(|e| e / o.dims[0] / o.dims[1] == o.dims[2] - 1 && o.solid[*e]).count();
@@ -551,7 +551,7 @@ fn what_can_be_carried_is() {
 /// 2 mm hangs, however narrow.
 #[test]
 fn a_short_way_is_bridged_and_a_shelf_hangs() {
-    let l = Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making { print: Some(Build { axis: 2, down: false, overhang: 0.0 }), ..Default::default() }, member: 3.0, thickest: None, steps: 1, threads: 1 };
+    let l = Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making: Making { print: Some(Build { axis: 2, down: false, overhang: 0.0 }), ..Default::default() }, member: 3.0, thickest: None, steps: 1, threads: 1 };
     // cells of 1 mm, 10 x 5 x 4: solid but for `gap` in the two layers over the bed
     let off = |gap: std::ops::Range<usize>| {
         let solid: Vec<bool> = (0..200).map(|e| e / 50 == 0 && !gap.contains(&(e % 10)) || e / 50 == 1 && !gap.contains(&(e % 10)) || e / 50 >= 2).collect();

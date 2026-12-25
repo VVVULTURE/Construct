@@ -140,6 +140,11 @@ impl Run {
             self.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
         }
     }
+    /// Where buttons of the panels were in the frames before is remembered: from here on only what is there.
+    pub fn forget(&mut self) {
+        self.ctx.data_mut(|d| d.remove::<std::collections::BTreeMap<String, egui::Rect>>(egui::Id::unique("sim-marks")));
+        self.a.handle_rects.clear();
+    }
     pub fn click(&mut self, name: &str) {
         assert!(self.a.handle_rects.contains_key(name), "{name} is not in the window");
         let pos = self.a.handle_rects[name].center();

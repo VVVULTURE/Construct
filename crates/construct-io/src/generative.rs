@@ -153,6 +153,7 @@ pub fn wishes(scene: &Scene, w: &Wishes) -> Result<Wished, String> {
     };
     let light = Light {
         weighs,
+        once: false,
         safety: if weighs.is_some() { 0.0 } else { n.of("the safety factor", &w.safety, Dim::NONE)? },
         still: vec![],
         still_in: vec![],
@@ -203,6 +204,26 @@ pub fn join_study(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join,
     Ok((j, joined, wished.light))
 }
 
+/// Loads for a join of which nobody says what it has to carry: every place is held in turn, and all others are pushed along x, y
+/// and z and turned about them. All pushes are alike, and every turn is one such push at half the size of the whole. How
+/// large they are does not matter to a part that is to be as strong as can be for its weight; they are so small that it holds.
+fn made_up(places: &[Place], member: f64) -> Vec<JoinCase> {
+    let push = 1e-3 * member.max(1.0).powi(2);
+    let (lo, hi) = places.iter().flat_map(|p| construct_generative::extent_of(&p.spot)).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), q| (a.min(q), b.max(q)));
+    let arm = 0.5 * (hi - lo).length();
+    let mut out = Vec::new();
+    for (held, h) in places.iter().enumerate() {
+        for (a, axis) in DVec3::AXES.into_iter().enumerate() {
+            for turned in [false, true] {
+                let (force, moment) = if turned { (DVec3::ZERO, axis * push * arm) } else { (axis * push, DVec3::ZERO) };
+                let pushes = (0..places.len()).filter(|i| *i != held).map(|i| (i, Push::Force { force, at: None, moment })).collect();
+                out.push(JoinCase { name: format!("{} held, {} {}", h.name, if turned { "turned about" } else { "pushed along" }, ["x", "y", "z"][a]), held: vec![(held, construct_fea::HOLD_ALL)], pushes, gravity: None, heat: None });
+            }
+        }
+    }
+    out
+}
+
 /// The same before anything is made of it: what it says, in numbers and meshes.
 fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), String> {
     let n = Numbers(scene);
@@ -228,8 +249,9 @@ fn read(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<(Join, Wished), 
         };
         places.push(Place { name: what.into(), spot });
     }
-    let mut cases = Vec::new();
-    for (i, c) in s.cases.iter().enumerate() {
+    let mut cases = if s.unloaded { made_up(&places, wished.light.member) } else { vec![] };
+    wished.light.once = s.unloaded;
+    for (i, c) in s.cases.iter().enumerate().filter(|_| !s.unloaded) {
         let name = if c.name.trim().is_empty() { format!("load case {}", i + 1) } else { c.name.clone() };
         let (mut held, mut pushes) = (Vec::new(), Vec::new());
         for a in &c.acts {
@@ -299,7 +321,7 @@ pub fn stamp(scene: &Scene, doc: &Document, s: &JoinStudy) -> Result<String, Str
     // FNV-1a, 64 bit
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     // what came later is left out where it is not used: the stamps in older files stay what they are
-    let all = format!("{j:?}{:?}{:?}", w.light, w.moves).replace(", heat: None", "").replace(", weighs: None", "").replace(", along: false", "");
+    let all = format!("{j:?}{:?}{:?}", w.light, w.moves).replace(", heat: None", "").replace(", weighs: None", "").replace(", along: false", "").replace(", once: false", "");
     let made = format!("{:?}", w.light.making);
     let all = old_words(&w.light.making).map_or(all.clone(), |old| all.replace(&made, &old));
     for b in all.bytes() {
@@ -400,6 +422,12 @@ fn as_cells_say(mut s: Smooth, r: &Lightest) -> Option<Smooth> {
 /// Whether a study says how the part is made, with all numbers that takes. An outcome of an older version can be looked at
 /// without them, but nothing new is worked out.
 pub fn ready(s: &JoinStudy) -> Result<(), String> {
+    if s.unloaded && s.wishes.fills.trim().is_empty() {
+        return Err(format!("{}: say how much of its room the part may fill, as no loads are given", s.name));
+    }
+    if s.unloaded && !(s.wishes.moves.trim().is_empty() && s.wishes.above.trim().is_empty()) {
+        return Err(format!("{}: without loads nobody knows how far it moves or how fast it swings: leave those limits out", s.name));
+    }
     s.wishes.made.missing().map_or(Ok(()), |m| Err(format!("{}: {m}", s.name)))
 }
 
@@ -407,7 +435,7 @@ pub fn ready(s: &JoinStudy) -> Result<(), String> {
 /// outcome; only a stop gives none.
 pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Option<JoinOutcome> {
     let from = Instant::now();
-    let mut o = JoinOutcome { study: s.name.clone(), material: s.material.clone(), wishes: s.wishes.clone(), ..Default::default() };
+    let mut o = JoinOutcome { study: s.name.clone(), material: s.material.clone(), wishes: s.wishes.clone(), unloaded: s.unloaded, ..Default::default() };
     let r = ready(s).and_then(|()| stamp(scene, doc, s)).and_then(|t| {
         o.stamp = t;
         let (j, q, light) = join_study(scene, doc, s)?;
@@ -436,11 +464,15 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
             o.mass = o.volume * j.material.density / 1000.0;
             o.thinnest = a.thinnest(j.member);
             o.hanging = construct_generative::unheld(&a.solid, a.dims, 2, 1, 45.0).len();
-            o.cases = figures(&j, &r.checked);
+            // of made-up loads no figure is told
+            o.cases = if s.unloaded { vec![] } else { figures(&j, &r.checked) };
             o.shape = Some(shape);
-            if let Some(s) = smooth {
-                (o.mass, o.volume, o.holds, o.cases) = (s.mass, s.volume, s.holds, figures(&j, &s.checked));
-                o.smooth = Some(Smoothed { fuller: s.fuller, thicker: s.thicker.iter().map(|t| [t.at.x, t.at.y, t.at.z, t.by]).collect(), off: s.off, finer: least_safety(&s), finer_holds: s.finer_holds });
+            if let Some(m) = smooth {
+                (o.mass, o.volume, o.holds) = (m.mass, m.volume, m.holds);
+                if !s.unloaded {
+                    o.cases = figures(&j, &m.checked);
+                }
+                o.smooth = Some(Smoothed { fuller: m.fuller, thicker: m.thicker.iter().map(|t| [t.at.x, t.at.y, t.at.z, t.by]).collect(), off: m.off, finer: least_safety(&m).filter(|_| !s.unloaded), finer_holds: m.finer_holds.filter(|_| !s.unloaded) });
             }
         }
     }

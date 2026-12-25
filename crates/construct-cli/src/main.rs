@@ -74,7 +74,8 @@ USAGE:
                   [--yield-at MPA] is the yield stress at it, else that of room temperature is taken
   construct generative <file.construct> [--study NAME] [--check] [--iterations N] [--threads N] [--shape out.stl [--cells]] [--solid out.construct [--keep-places]] [--overwrite]   the lightest part
                   between the places of the design's join studies, from nothing (--check only says whether all is there; `construct join` is the same);
-                  --all [--csv out.csv] [--keep out.construct] works out every combination a study says to try and compares them
+                  --all [--csv out.csv] [--keep out.construct] works out every combination a study says to try and compares them;
+                  a study without loads always makes several, and says nothing of how strong they are
   construct organic <file.construct> [--body NAME] [--faces N]   a rounded mesh made into a smooth solid, added to the design
                   (N faces along its longest side, 24 unless told)
   construct compare <file.construct> <scan.stl|obj|3mf> [--body NAME] [--lay anywhere|near|no] [--tolerance MM]

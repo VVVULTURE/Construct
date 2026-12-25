@@ -179,7 +179,7 @@ fn every_combination_is_tried_once() {
     let (doc, _, _, _) = tie();
     let mut s = doc.joins[0].clone();
     assert_eq!(s.variants(), [s.clone()]);
-    s.tries = Tries { materials: vec!["Steel".into(), "Aluminium 6061".into(), "Steel".into()], made: vec![Made::Unrestricted, Made::Sheet { axis: 1, cut: "0.2".into() }], members: vec!["5 mm".into(), "6 mm".into()] };
+    s.tries = Tries { materials: vec!["Steel".into(), "Aluminium 6061".into(), "Steel".into()], made: vec![Made::Unrestricted, Made::Sheet { axis: 1, cut: "0.2".into() }], members: vec!["5 mm".into(), "6 mm".into()], ..Default::default() };
     let v = s.variants();
     assert_eq!(v.len(), 2 * 2 * 2);
     assert!(v.iter().all(|v| v.tries.is_empty() && v.places == s.places) && (0..8).all(|i| !v[..i].contains(&v[i])));
@@ -192,7 +192,7 @@ fn every_combination_is_tried_once() {
 fn outcomes_are_compared_and_kept() {
     let (mut doc, mut h, _, _) = tie();
     let mut joins = doc.joins.clone();
-    joins[0].tries = Tries { materials: vec!["Steel".into(), "Aluminium 7075".into()], made: vec![], members: vec!["5 mm".into(), "1 mm".into()] };
+    joins[0].tries = Tries { materials: vec!["Steel".into(), "Aluminium 7075".into()], made: vec![], members: vec!["5 mm".into(), "1 mm".into()], ..Default::default() };
     h.apply(&mut doc, &Command::SetJoins { joins }).unwrap();
     let o = keep(&doc);
     assert_eq!(o.iter().map(|o| o.failed.contains("too coarse")).collect::<Vec<_>>(), [false, true, false, true]);
@@ -703,4 +703,51 @@ fn a_print_from_45_degrees_is_light() {
 #[ignore = "three minutes optimised"]
 fn a_print_from_60_degrees_is_light() {
     a_print_is_light("60", 110.0);
+}
+
+/// Nobody says what it has to carry: four shapes to choose from, stiff every way, and no word of how strong they are.
+fn joined_without_loads(cell: &str, steps: u32, which: &[usize]) {
+    let (mut doc, _, _, _) = tie();
+    let s = JoinStudy { unloaded: true, cases: vec![], cell: cell.into(), wishes: Wishes { made: Made::Milled { from: vec![Way { axis: 2, up: true }, Way { axis: 2, up: false }], tool: "6 mm".into() }, safety: String::new(), fills: "30".into(), member: "8 mm".into(), steps, ..Default::default() }, ..doc.joins[0].clone() };
+    doc.joins = vec![s.clone()];
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(serde_json::from_str::<JoinStudy>(&text).unwrap() == s && !serde_json::to_string(&JoinStudy::default()).unwrap().contains("unloaded"));
+    let v = s.variants();
+    assert_eq!(v.iter().map(|v| (v.wishes.fills.as_str(), v.wishes.member.as_str())).collect::<Vec<_>>(), [("30", "8 mm"), ("30", "4.8 mm"), ("16.5", "8 mm"), ("16.5", "4.8 mm")]);
+    let sc = scene(&doc);
+    // each place is held in turn, and pushed and turned along three axes: all alike, every turn a push at half the size of it all
+    let (j, _, l) = construct_io::generative::join_study(&sc, &doc, &v[0]).unwrap();
+    assert!(j.cases.len() == 12 && l.once && l.weighs == Some(construct_generative::Most::Share(0.3)));
+    let size = |c: &construct_generative::JoinCase| match &c.pushes[0].1 { construct_generative::Push::Force { force, moment, .. } => (force.length(), moment.length()), _ => (0.0, 0.0) };
+    let (f, m) = (size(&j.cases[0]).0, size(&j.cases[1]).1);
+    assert!(f > 0.0 && (m / f - 0.5 * glam::DVec3::new(50.0, 20.0, 20.0).length()).abs() < 1e-9 && (0..12).all(|i| size(&j.cases[i]) == if i % 2 == 0 { (f, 0.0) } else { (0.0, m) }));
+    let all: Vec<JoinOutcome> = which.iter().map(|i| construct_io::generative::work_out(&sc, &doc, &v[*i], 0, &Default::default(), &mut |_| true).unwrap()).collect();
+    for o in &all {
+        println!("{:.1} g {} {} | {} {:?}", o.mass, o.wishes.fills, o.wishes.member, o.verdict().words(), o.process);
+        assert!(o.failed.is_empty() && o.holds && o.pieces == 1 && o.unloaded, "{}", o.failed);
+        // no figure of a made-up load anywhere
+        assert!(o.cases.is_empty() && o.worst().is_none() && o.verdict() == Verdict::Unknown && o.asked().starts_with("no loads were given"));
+        assert!(o.smooth.as_ref().is_some_and(|s| s.finer.is_none() && s.finer_holds.is_none()) && !serde_json::to_string(o).unwrap().contains("safety\":2"));
+        assert!(!all.iter().any(|q| q.beats(o)));
+    }
+    assert!(all.last().unwrap().mass < 0.8 * all[0].mass);
+    // as stiff to the one side as to the other, as the places are alike: the shape is nearly the same turned round
+    let c = all[0].shape.as_ref().unwrap();
+    let (n, cells) = (c.dims, c.cells().unwrap());
+    let differ = (0..cells.len()).filter(|e| { let (i, j, k) = (e % n[0], e / n[0] % n[1], e / n[0] / n[1]); cells[*e] != cells[(k * n[1] + j) * n[0] + n[0] - 1 - i] }).count();
+    assert!(differ * 10 < cells.iter().filter(|c| **c).count(), "{differ}");
+    // how much it may take has to be said, and how it is made
+    let no = |f: &dyn Fn(&mut JoinStudy)| { let mut s = v[0].clone(); f(&mut s); construct_io::generative::work_out(&sc, &doc, &s, 0, &Default::default(), &mut |_| true).unwrap().failed };
+    assert!(no(&|s| s.wishes.fills.clear()).contains("how much of its room") && no(&|s| s.wishes.moves = "1 mm".into()).contains("leave those limits out") && no(&|s| s.wishes.made = Made::Unset).contains("choose how it will be made"));
+}
+
+#[test]
+fn places_are_joined_without_loads() {
+    joined_without_loads("5", 12, &[0, 2]);
+}
+
+#[test]
+#[ignore = "a minute and a half optimised"]
+fn four_shapes_without_loads() {
+    joined_without_loads("3.2", 30, &[0, 1, 2, 3]);
 }

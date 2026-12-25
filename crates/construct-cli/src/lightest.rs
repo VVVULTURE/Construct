@@ -66,7 +66,7 @@ pub fn tell_smooth(s: &construct_generative::Smooth, cells: f64) {
         Verdict::CoarseOnly => println!("IT HOLDS WITH COARSE CELLS ONLY: with cells half as large the limits are not met; take a finer detail or ask for more safety"),
         Verdict::CoarseTried => println!("  it holds with these cells; finer ones would be too many and were not tried"),
         Verdict::Holds => println!("  it holds with both"),
-        Verdict::No => {}
+        Verdict::Unknown | Verdict::No => {}
     }
     if s.crossings > 0 {
         println!("  note: its surface goes through itself in {} places; repair the mesh, or take a finer detail", s.crossings);
@@ -167,6 +167,7 @@ fn read(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStudy])
     let mut l = Light {
         safety: if weighs.is_some() { 0.0 } else { number("--lightest")?.ok_or("--lightest needs a safety factor, e.g. 2")? },
         weighs,
+        once: false,
         still,
         still_in: vec![],
         above: number("--above")?,

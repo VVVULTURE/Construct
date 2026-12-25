@@ -1221,7 +1221,7 @@ pub(crate) mod tests {
     }
 
     pub fn light(j: &Join, steps: usize) -> Light {
-        Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
+        Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
     }
 
     /// Joins, smooths, and looks at what has to be so of every smooth part.

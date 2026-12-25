@@ -5,7 +5,7 @@ use super::outcomes::{Order, chart, compared, ordered, picture};
 use super::sim::{BAD, DONE, NEED, Step, amount_field, mark, step};
 use super::*;
 use construct_io::generative::{made_words, SolidPart, outcome_cells, outcome_mesh, outcome_solid, outcome_stress, outcomes_csv, stamp_now, time_a_step, work_out};
-use construct_model::generative::{JoinOutcome, JoinStudy, Made, Verdict};
+use construct_model::generative::{JoinOutcome, JoinStudy, Made, Verdict, Wishes};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::Arc;
@@ -178,6 +178,18 @@ pub(super) fn while_words(seconds: f64) -> String {
     if seconds < 90.0 { format!("{} s", seconds.ceil()) } else if seconds < 5400.0 { format!("{} min", (seconds / 60.0).ceil()) } else { format!("{:.1} h", seconds / 3600.0) }
 }
 
+impl TriesUi {
+    /// Works these out, one after the other.
+    pub fn begin(&mut self, all: Vec<JoinStudy>) {
+        self.all = all.len();
+        self.queue.extend(all.into_iter().map(|v| Item { study: v, stop: Default::default(), progress: Default::default() }));
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.queue.is_empty()
+    }
+}
+
 impl App {
     /// The step that says what to try.
     pub(super) fn tries_step(&self, ui: &mut egui::Ui, s: &mut JoinStudy, cell: Option<f64>, num: Num) {
@@ -298,8 +310,7 @@ impl App {
                 let r = r.on_disabled_hover_text("the study has to be finished and saved, and nothing else running");
                 mark(ui, "try-all", &r);
                 if r.clicked() {
-                    t.all = variants.len();
-                    t.queue.extend(variants.iter().map(|v| Item { study: v.clone(), stop: Default::default(), progress: Default::default() }));
+                    t.begin(variants.clone());
                 }
                 let r = ui.add_enabled(ready && t.rx.is_none() && t.timing.is_none(), egui::Button::new("How long?")).on_hover_text("does the first few steps and measures them");
                 mark(ui, "try-time", &r);
@@ -385,7 +396,7 @@ impl App {
                         out = (i > 0).then_some(i);
                     }
                     let p = q.progress.last();
-                    ui.label(short(&q.study.material, &q.study.wishes.made, &q.study.wishes.member));
+                    ui.label(short(&q.study.material, &q.study.wishes));
                     ui.label(RichText::new(match p {
                         _ if q.stop.load(Relaxed) => "stopping".to_string(),
                         Some((step, steps, _)) => format!("step {step} of {steps}{}", q.progress.left().map_or(String::new(), |s| format!(", at most {} to go", while_words(s)))),
@@ -454,7 +465,7 @@ impl App {
             egui::Frame::new().fill(Color32::from_rgb(38, 41, 49)).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.strong(format!("{}. {}", i + 1, short(&o.material, &o.wishes.made, &o.wishes.member)));
+                    ui.strong(format!("{}. {}", i + 1, short(&o.material, &o.wishes)));
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
@@ -472,10 +483,11 @@ impl App {
                 }
                 let words = match o.worst() {
                     Some((s, m)) => format!("{:.2} g   safety {s:.2}   moves {m:.4} mm", o.mass),
+                    None if o.unloaded => format!("{:.2} g   {}", o.mass, if o.wishes.member.trim().is_empty() { String::new() } else { format!("nothing thinner than {}", o.wishes.member.trim()) }),
                     None => format!("{:.2} g", o.mass),
                 };
                 ui.label(words).on_hover_text(o.asked());
-                let (col, said) = if o.holds { (if o.verdict() == Verdict::Holds && !o.supports { DONE } else { NEED }, o.result()) } else if o.pieces > 1 { (BAD, format!("does not hold: it is in {} pieces", o.pieces)) } else { (BAD, "the limits are not met".into()) };
+                let (col, said) = if o.unloaded && o.holds { (NEED, o.result()) } else if o.holds { (if o.verdict() == Verdict::Holds && !o.supports { DONE } else { NEED }, o.result()) } else if o.pieces > 1 { (BAD, format!("does not hold: it is in {} pieces", o.pieces)) } else { (BAD, "the limits are not met".into()) };
                 ui.colored_label(col, said);
                 for m in &o.process {
                     ui.colored_label(if o.process_off { NEED } else { DONE }, m);
@@ -484,7 +496,7 @@ impl App {
                     ui.colored_label(NEED, "Out of date: the study or the design changed.");
                 }
                 if let Some((_, b)) = best {
-                    ui.colored_label(NEED, format!("Beaten in everything by {}", short(&b.material, &b.wishes.made, &b.wishes.member)));
+                    ui.colored_label(NEED, format!("Beaten in everything by {}", short(&b.material, &b.wishes)));
                 }
                 ui.label(RichText::new(format!("{} mm³, thinnest {:.2} mm, {} steps{}, {}{}", grouped(o.volume.round() as usize), o.thinnest, o.steps, if o.settled { "" } else { " (its limit)" }, while_words(o.seconds), if o.hanging > 0 { format!(", {} cells hang free if printed upwards", o.hanging) } else { String::new() })).weak().small());
                 if let Some(s) = &o.smooth {
@@ -530,7 +542,7 @@ impl App {
             egui::Grid::new("try-compared").num_columns(3).striped(true).show(ui, |ui| {
                 ui.label("");
                 for i in [a, b] {
-                    ui.strong(format!("{}", i + 1)).on_hover_text(short(&all[i].material, &all[i].wishes.made, &all[i].wishes.member));
+                    ui.strong(format!("{}", i + 1)).on_hover_text(short(&all[i].material, &all[i].wishes));
                 }
                 ui.end_row();
                 for (name, v, better) in compared(&all[a], &all[b]) {
@@ -608,7 +620,7 @@ impl App {
         let t = &self.sim.tries;
         println!("sim tries: {} queued, timed {:?}", t.queue.len(), t.timed.as_ref().map(|t| &t.1));
         for (i, o) in self.doc.outcomes.iter().enumerate() {
-            println!("sim outcome: {} {} {:.2} g holds {} {:?} failed {:?} fresh {:?}", o.study, short(&o.material, &o.wishes.made, &o.wishes.member), o.mass, o.verdict().words(), o.worst(), o.failed, t.fresh.as_ref().and_then(|f| f.1.get(i)));
+            println!("sim outcome: {} {} {:.2} g holds {} {:?} failed {:?} fresh {:?}", o.study, short(&o.material, &o.wishes), o.mass, o.verdict().words(), o.worst(), o.failed, t.fresh.as_ref().and_then(|f| f.1.get(i)));
         }
     }
 }
@@ -624,8 +636,9 @@ fn solid_words(p: &SolidPart) -> String {
     format!("{how}: {:.2} g, safety {:.2}{finer}: {sure}. Up to {:.2} mm from the smooth part.{made} Edit the step \"Joining part\" to work on it.", f.mass, safety(&f.checked), f.off)
 }
 
-fn short(material: &str, made: &Made, member: &str) -> String {
-    format!("{}, {}, {member}", if material.is_empty() { "own material" } else { material }, made_words(made))
+fn short(material: &str, w: &Wishes) -> String {
+    let fills = if w.fills.trim().is_empty() { String::new() } else { format!(", {} % of its room", w.fills.trim()) };
+    format!("{}, {}, {}{fills}", if material.is_empty() { "own material" } else { material }, made_words(&w.made), w.member)
 }
 
 #[cfg(test)]

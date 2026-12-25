@@ -263,6 +263,10 @@ pub struct JoinStudy {
     /// parts that exist already.
     #[serde(skip_serializing_if = "no")]
     pub places_too: bool,
+    /// Nobody said what holds and pushes the places: a sensible connection is wanted. Loads are made up then that push and turn
+    /// every place every way, and how strong it is for real ones is not known.
+    #[serde(skip_serializing_if = "no")]
+    pub unloaded: bool,
     pub cases: Vec<JoinLoads>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub clear: Vec<JoinClear>,
@@ -321,8 +325,14 @@ impl JoinStudy {
             t.push(m);
         }
         t.extend(&mut self.tries.members);
+        t.extend(&mut self.tries.fills);
         t.extend(self.tries.made.iter_mut().flat_map(Made::expressions));
         t
+    }
+
+    /// A load case to be shown: none of a join without loads, though it may keep some from before.
+    pub fn case(&self, i: usize) -> Option<&JoinLoads> {
+        self.cases.get(i).filter(|_| !self.unloaded)
     }
 
     /// What is wrong with it by itself. What is only missing is no fault: a study is saved while it
@@ -371,6 +381,9 @@ pub struct Tries {
     pub made: Vec<Made>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<String>,
+    /// Shares of the full room, for joins without loads.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fills: Vec<String>,
 }
 
 impl Tries {
@@ -385,14 +398,21 @@ impl JoinStudy {
         fn or<T: Clone>(v: &[T], one: &T) -> Vec<T> {
             if v.is_empty() { vec![one.clone()] } else { v.to_vec() }
         }
+        // without loads there is no best one: thick members and few, thin ones and many, heavier and lighter are shown to choose from
+        let or_two = |v: &[String], one: &String, by: f64| match v {
+            [] if self.unloaded && !one.trim().is_empty() => vec![one.clone(), turned(one, |v| (v * by * 100.0).round() / 100.0, |e| format!("{by} * ({e})"))],
+            v => or(v, one),
+        };
         let mut out: Vec<JoinStudy> = Vec::new();
         for material in or(&self.tries.materials, &self.material) {
             for made in or(&self.tries.made, &self.wishes.made) {
-                for member in or(&self.tries.members, &self.wishes.member) {
-                    let wishes = Wishes { made: made.clone(), member, ..self.wishes.clone() };
-                    let one = JoinStudy { material: material.clone(), wishes, tries: Tries::default(), ..self.clone() };
-                    if !out.contains(&one) {
-                        out.push(one);
+                for fills in if self.unloaded { or_two(&self.tries.fills, &self.wishes.fills, 0.55) } else { vec![self.wishes.fills.clone()] } {
+                    for member in or_two(&self.tries.members, &self.wishes.member, 0.6) {
+                        let wishes = Wishes { made: made.clone(), member, fills: fills.clone(), ..self.wishes.clone() };
+                        let one = JoinStudy { material: material.clone(), wishes, tries: Tries::default(), ..self.clone() };
+                        if !out.contains(&one) {
+                            out.push(one);
+                        }
                     }
                 }
             }
@@ -518,6 +538,8 @@ pub struct Smoothed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict {
     No,
+    /// It is whole and can be made, but nobody said what it has to carry.
+    Unknown,
     /// With the cells it was found with, but not with cells half as large.
     CoarseOnly,
     /// With the cells it was found with; finer ones were not tried.
@@ -538,6 +560,7 @@ impl Verdict {
     pub fn words(self) -> &'static str {
         match self {
             Verdict::No => "limits not met",
+            Verdict::Unknown => "strength not known: no loads were given",
             Verdict::CoarseOnly => "holds with coarse cells only",
             Verdict::CoarseTried => "holds with coarse cells, finer ones not tried",
             Verdict::Holds => "holds",
@@ -553,6 +576,9 @@ pub struct JoinOutcome {
     pub study: String,
     pub material: String,
     pub wishes: Wishes,
+    /// The loads were made up, as none were given: its strength is not known.
+    #[serde(skip_serializing_if = "no")]
+    pub unloaded: bool,
     /// Stands for all it was worked out from; another one means that it is out of date.
     pub stamp: String,
     /// Why there is no shape; empty when there is one.
@@ -600,6 +626,9 @@ impl JoinOutcome {
     /// temperature alone does.
     pub fn asked(&self) -> String {
         let w = &self.wishes;
+        if self.unloaded {
+            return format!("no loads were given: {} % of its full room, stiff every way", w.fills.trim());
+        }
         let mut out = if !w.weighs.trim().is_empty() {
             format!("the strongest of no more than {} g", w.weighs.trim())
         } else if !w.fills.trim().is_empty() {
@@ -619,11 +648,19 @@ impl JoinOutcome {
     }
 
     pub fn verdict(&self) -> Verdict {
+        if self.unloaded {
+            return if self.holds { Verdict::Unknown } else { Verdict::No };
+        }
         Verdict::new(self.holds, self.smooth.as_ref().and_then(|s| s.finer_holds))
     }
 
     /// The least safety and the largest movement over all cases.
+    ///
+    /// None where the loads were made up: nobody is to take such a figure for the strength of the part.
     pub fn worst(&self) -> Option<(f64, f64)> {
+        if self.unloaded {
+            return None;
+        }
         let v = self.cases.iter().map(|c| c.safety.zip(c.movement)).collect::<Option<Vec<_>>>()?;
         v.into_iter().reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }

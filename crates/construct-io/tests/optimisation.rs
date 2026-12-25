@@ -103,7 +103,7 @@ fn a_print_that_lacks_its_loaded_face_does_not_hold() {
     let p = construct_io::optimisation(&scene, &doc, &[study], &[], &[]).unwrap();
     let found = |print: Option<construct_generative::Build>| {
         let making = construct_generative::Making { print, ..Default::default() };
-        let l = construct_generative::Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 40, threads: 4 };
+        let l = construct_generative::Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 40, threads: 4 };
         let mut r = construct_generative::lightest(&p, &l, &Default::default(), &mut |_| true).unwrap();
         r.only_all_there();
         let s = construct_io::generative::smooth_part_if(&p, &l, &mut r, &Default::default(), &mut |_| true).unwrap();
@@ -119,7 +119,7 @@ fn a_print_that_lacks_its_loaded_face_does_not_hold() {
     let top: f64 = (0..mesh.triangle_count()).map(|t| mesh.tri(t)).filter(|t| t.iter().all(|p| p.z > 37.9)).map(|[a, b, c]| (b - a).cross(c - a).z / 2.0).sum();
     assert!((top - 1200.0).abs() < 12.0, "{top}");
     let making = construct_generative::Making { print: Some(construct_generative::Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() };
-    let l = construct_generative::Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 40, threads: 4 };
+    let l = construct_generative::Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 40, threads: 4 };
     assert!(construct_generative::measure_cells(&r.outcome, &l).iter().any(|m| !m.keeps && m.said.contains("hang in the air")));
     // and should cells of it be missing after all, the figures alone would say yes, and the answer is no
     let mut lost = r.clone();
@@ -161,7 +161,7 @@ fn a_bracket_is_printed_without_supports() {
     };
     let p = construct_io::optimisation(&scene, &doc, &[study], &[], &[]).unwrap();
     let making = construct_generative::Making { print: Some(construct_generative::Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() };
-    let l = construct_generative::Light { safety: 3.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member: 3.0, thickest: None, steps: 150, threads: 0 };
+    let l = construct_generative::Light { safety: 3.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making, member: 3.0, thickest: None, steps: 150, threads: 0 };
     let mut r = construct_generative::lightest(&p, &l, &Default::default(), &mut |_| true).unwrap();
     r.only_all_there();
     let s = construct_io::generative::smooth_part_if(&p, &l, &mut r, &Default::default(), &mut |_| true).unwrap().unwrap();

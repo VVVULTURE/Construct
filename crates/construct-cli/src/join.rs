@@ -29,6 +29,10 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
     {
         return Err(format!("{o} exists; pass --overwrite to replace it"));
     }
+    // one shape with a safety factor of made-up loads would be taken for an answer
+    if let Some(s) = studies.iter().find(|s| s.unloaded).filter(|_| !args.iter().any(|a| a == "--check")) {
+        return Err(format!("{}: no loads were given, so there is no best shape and nobody knows how strong it is: --all makes several to choose from", s.name));
+    }
     for s in studies {
         let (j, q, mut l) = construct_io::generative::join_study(scene, doc, s).map_err(|e| format!("{}: {e}", s.name))?;
         if let Some(n) = opt(args, "--iterations") {
@@ -125,6 +129,7 @@ fn all(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String> {
         match o.worst() {
             _ if !o.failed.is_empty() => println!("{what}: no shape: {}", o.failed),
             Some((s, m)) => println!("{what}, {}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}, {:.0} s", o.asked(), o.mass, if o.holds { o.result() } else { "LIMITS NOT MET".into() }, o.seconds),
+            None if o.unloaded => println!("{what}, {}: {:.2} g, {}, {:.0} s", o.asked(), o.mass, o.result(), o.seconds),
             None => println!("{what}: does not carry its loads"),
         }
         o.process.iter().for_each(|p| println!("  {p}"));

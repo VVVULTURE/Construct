@@ -277,10 +277,26 @@ pub(super) fn maybe(ui: &mut egui::Ui, key: &str, label: &str, text: &mut String
 
 /// How strong, how thick, how made and the other wishes, as steps from `first`. `pushed` names what
 /// a limit on movement is for, `more` adds to the last step. True when the thickness was typed.
-pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &[(u8, &'static str)], pushed: &str, effort: &Effort, more: impl FnOnce(&mut egui::Ui)) -> bool {
+pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &[(u8, &'static str)], pushed: &str, effort: &Effort, unloaded: bool, more: impl FnOnce(&mut egui::Ui)) -> bool {
     let state = |n: u8| missing.iter().find(|m| m.0 == n).map_or(Step::Done, |m| Step::Need(m.1));
     let mut typed = false;
-    step(ui, first, "How strong?", state(first), |ui| {
+    step(ui, first, if unloaded { "How much material?" } else { "How strong?" }, state(first), |ui| {
+        if unloaded {
+            ui.horizontal_wrapped(|ui| {
+                for (k, (name, share)) in [("little", "8"), ("some", "15"), ("much", "30")].into_iter().enumerate() {
+                    let r = ui.selectable_label(w.fills.trim() == share, name);
+                    mark(ui, &format!("light-fills-{k}"), &r);
+                    if r.clicked() {
+                        w.fills = share.into();
+                    }
+                }
+                let r = amount_field(ui, &mut w.fills, 40.0);
+                mark(ui, "light-fills", &r);
+                ui.label("% of its full room");
+            });
+            ui.label(RichText::new("Two amounts are tried, this one and about half of it, each with members as thick as you say below and with thinner ones.").weak().small());
+            return;
+        }
         // emptied while it is being typed, the weight is still what is asked for: no safety factor stands there then
         let now = w.strongest() || w.safety.is_empty();
         let mut to = now;
@@ -336,8 +352,11 @@ pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &
         made_ui(ui, &mut w.made, "light");
     });
     step(ui, first + 3, "Other wishes", if missing.iter().any(|m| m.0 == first + 3) { state(first + 3) } else { Step::Optional }, |ui| {
-        maybe(ui, "light-moves", &format!("{pushed} move no more than"), &mut w.moves, "0.1 mm", "");
-        maybe(ui, "light-above", "swings no slower than", &mut w.above, "100", "Hz");
+        // both would be of loads and holds that were made up
+        if !unloaded {
+            maybe(ui, "light-moves", &format!("{pushed} move no more than"), &mut w.moves, "0.1 mm", "");
+            maybe(ui, "light-above", "swings no slower than", &mut w.above, "100", "Hz");
+        }
         ui.horizontal(|ui| {
             ui.label("Alike on both sides across");
             for (a, on) in ["x", "y", "z"].iter().zip(&mut w.mirror) {
@@ -783,7 +802,7 @@ impl App {
             ask.yields.clear();
         }
         let LightestStudy { wishes, solid, empty, .. } = &mut ask;
-        l.by_hand |= wishes_ui(ui, wishes, 2, &missing, "loaded faces", &EFFORT, |ui| {
+        l.by_hand |= wishes_ui(ui, wishes, 2, &missing, "loaded faces", &EFFORT, false, |ui| {
             for (id, name) in &others {
                 let now = if solid.contains(id) { Some(Region::Solid) } else if empty.contains(id) { Some(Region::Empty) } else { None };
                 let mut to = now;

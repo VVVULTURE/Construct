@@ -80,10 +80,13 @@ fn missing(s: &JoinStudy, there: &dyn Fn(BodyId) -> bool, cell: Option<f64>, num
             _ => {}
         }
     }
-    if s.cases.is_empty() {
+    if s.unloaded && none(&s.wishes.fills) {
+        out.push((5, "say how much material it may take"));
+    }
+    if s.cases.is_empty() && !s.unloaded {
         out.push((2, "add a load case"));
     }
-    for c in &s.cases {
+    for c in s.cases.iter().filter(|_| !s.unloaded) {
         if c.acts.iter().all(|a| a.hold == [false; 3]) {
             out.push((2, "choose a place that is held"));
         }
@@ -111,7 +114,7 @@ fn missing(s: &JoinStudy, there: &dyn Fn(BodyId) -> bool, cell: Option<f64>, num
     if matches!(&s.room, JoinRoom::Round(m) if !none(m) && !len(m).is_some_and(|m| m >= 0.0)) || matches!(&s.room, JoinRoom::Body(b) if !there(*b)) {
         out.push((4, "enter the margin of the room, or choose another body"));
     }
-    out.extend(wishes_missing(&s.wishes, 5, cell, num));
+    out.extend(wishes_missing(&s.wishes, 5, cell, num).into_iter().filter(|m| !(s.unloaded && m.0 == 5 && none(&s.wishes.fills))));
     out.dedup();
     out
 }
@@ -290,6 +293,20 @@ impl App {
 
         l.case = l.case.min(s.cases.len().saturating_sub(1));
         step(ui, 2, "What holds and pushes them?", state(2), |ui| {
+            let was = s.unloaded;
+            let r = ui.radio_value(&mut s.unloaded, false, "I know what it has to carry");
+            mark(ui, "join-loaded", &r);
+            let r = ui.radio_value(&mut s.unloaded, true, "I do not know: just connect them sensibly");
+            mark(ui, "join-unloaded", &r);
+            if s.unloaded != was {
+                let w = &mut s.wishes;
+                (w.weighs, w.moves, w.above) = Default::default();
+                (w.safety, w.fills) = if s.unloaded { (String::new(), "15".into()) } else { ("2".into(), String::new()) };
+            }
+            if s.unloaded {
+                ui.label(RichText::new("No loads are given, so nobody knows how strong it is. It is made stiff every way: each place is held in turn while the others are pushed and turned along x, y and z, all as hard. Before it carries anything that matters, look at it in the Strength tab with the real loads, or say here what it has to carry.").color(NEED).small());
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 for i in 0..s.cases.len() {
                     ui.selectable_value(&mut l.case, i, &s.cases[i].name);
@@ -411,7 +428,7 @@ impl App {
             });
         });
         let printed = matches!(s.wishes.made, construct_model::generative::Made::Printed { .. }) && s.places.iter().any(|p| matches!(p.spot, JoinSpot::Body(_)));
-        l.by_hand |= wishes_ui(ui, &mut s.wishes, 5, &need, "loaded places", &EFFORT, |ui| {
+        l.by_hand |= wishes_ui(ui, &mut s.wishes, 5, &need, "loaded places", &EFFORT, s.unloaded, |ui| {
             if printed {
                 let r = ui.checkbox(&mut s.places_too, "print the places too, as one with the part").on_hover_text("The new part is then made to hold them up in the printer. Without this the places count as parts you have already, and the new part is printed by itself.");
                 mark(ui, "join-places-too", &r);
@@ -422,7 +439,13 @@ impl App {
 
         let need = missing(&s, &there, num(&s.cell, Dim::LENGTH).filter(|c| *c > 0.0), &num);
         let h = self.design_hash();
-        let hit = l.work.button(ui, &need, "Make the part between them");
+        let suggesting = s.unloaded && self.sim.tries.busy();
+        let hit = if suggesting {
+            ui.label("Working on the suggestions, see below.");
+            false
+        } else {
+            l.work.button(ui, &need, if s.unloaded { "Suggest shapes" } else { "Make the part between them" })
+        };
         let saved = self.doc.joins.get(l.which) == Some(&s);
         let mut save = false;
         ui.horizontal(|ui| {
@@ -448,7 +471,10 @@ impl App {
                 save = true;
             }
         }
-        if hit && self.doc.joins.get(l.which) == Some(&s) {
+        if hit && s.unloaded && self.doc.joins.get(l.which) == Some(&s) {
+            l.adding = None;
+            self.sim.tries.begin(s.variants());
+        } else if hit && self.doc.joins.get(l.which) == Some(&s) {
             l.adding = None;
             let j = s.clone();
             l.work.begin(s.clone(), h, &self.doc, ui.ctx(), move |sc, doc| {
@@ -491,7 +517,7 @@ impl App {
     /// Changes with the colours of [`App::join_face`].
     pub(super) fn join_key(&self) -> String {
         let l = &self.sim.join;
-        l.draft.as_ref().map_or(String::new(), |s| format!("{:?}{:?}{:?}", s.places.iter().map(|p| &p.spot).collect::<Vec<_>>(), s.clear, s.cases.get(l.case)))
+        l.draft.as_ref().map_or(String::new(), |s| format!("{:?}{:?}{:?}", s.places.iter().map(|p| &p.spot).collect::<Vec<_>>(), s.clear, s.case(l.case)))
     }
 
     pub(super) fn join_report(&self) {
@@ -513,7 +539,7 @@ impl App {
             JoinSpot::Faces(f) => f.iter().any(|f| f.body == body && f.name == name),
             JoinSpot::Point { .. } => false,
         })?;
-        let a = s.cases.get(l.case).and_then(|c| c.acts.iter().find(|a| a.place == i));
+        let a = s.case(l.case).and_then(|c| c.acts.iter().find(|a| a.place == i));
         Some(colour_of(a))
     }
 }
@@ -595,7 +621,7 @@ fn point_ui(ui: &mut egui::Ui, at: &mut JoinPoint, pad: &mut Pad, corner: Option
 /// does not agree.
 pub(super) fn unsure(finer: Option<bool>) -> Option<&'static str> {
     match Verdict::new(true, finer) {
-        Verdict::Holds | Verdict::No => None,
+        Verdict::Holds | Verdict::Unknown | Verdict::No => None,
         Verdict::CoarseOnly => Some("It holds with coarse cells only: not with cells half as large"),
         Verdict::CoarseTried => Some("It holds with these cells; finer ones were not tried"),
     }
@@ -743,6 +769,81 @@ mod tests {
         assert!(r.a.sim.join.draft.as_ref().unwrap().places_too);
         let text = serde_json::to_string(r.a.sim.join.draft.as_ref().unwrap()).unwrap();
         assert!(text.contains("places_too") && !serde_json::to_string(&JoinStudy::default()).unwrap().contains("places_too"));
+    }
+
+    /// From nothing to a solid, by clicks, without a load: places, how it is made, how much, and one of what is suggested.
+    #[test]
+    fn a_sensible_connection_is_suggested() {
+        use super::super::logic::Run;
+        let mut r = Run::new();
+        r.size = egui::vec2(1800.0, 4200.0);
+        for x in ["0", "35"] {
+            let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "5".into(), y: "15".into(), z: "15".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: [x, "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+            r.a.apply(Command::AddFeature { name: None, kind, index: None });
+        }
+        r.shown();
+        let ids: Vec<BodyId> = r.a.scene.as_ref().unwrap().bodies.iter().map(|b| b.id).collect();
+        let click = |r: &mut Run, name: &str| {
+            (0..12).for_each(|_| r.frame(vec![]));
+            r.click(name);
+            r.frame(vec![]);
+        };
+        r.a.set_space(Space::Generative);
+        r.frame(vec![]);
+        r.a.sel = ids.iter().map(|b| Sel::Body(*b)).collect();
+        click(&mut r, "join-bodies");
+        click(&mut r, "join-unloaded");
+        let draft = |r: &Run| r.a.sim.join.draft.clone().unwrap();
+        assert!(draft(&r).places.len() == 2 && draft(&r).unloaded && draft(&r).wishes.fills == "15" && draft(&r).wishes.safety.is_empty());
+        // loads from before are kept, but neither shown nor asked for
+        let first = draft(&r).places[0].spot.clone();
+        let JoinSpot::Body(b) = first else { panic!("{first:?}") };
+        r.a.sim.join.draft.as_mut().unwrap().cases = vec![JoinLoads { name: "Old".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }], ..Default::default() }];
+        assert_eq!(r.a.join_face(b, ""), Some(colour_of(None)));
+        r.a.sim.join.draft.as_mut().unwrap().unloaded = false;
+        assert_eq!(r.a.join_face(b, ""), Some(super::super::sim::HELD));
+        r.a.sim.join.draft.as_mut().unwrap().unloaded = true;
+        r.forget();
+        (0..12).for_each(|_| r.frame(vec![]));
+        assert!(r.a.handle_rects.contains_key("light-way") && !r.a.handle_rects.contains_key("light-moves") && !r.a.handle_rects.contains_key("light-above"));
+        // no load is asked for, but how it is made is
+        let need = |r: &Run| missing(&draft(r), &|_| true, None, &|t, d| r.a.scene.as_ref()?.params.eval_field(t, d).ok()).iter().map(|m| m.0).collect::<Vec<_>>();
+        assert_eq!(need(&r), [7]);
+        click(&mut r, "light-way");
+        r.frame(vec![]);
+        r.click("light-way-3");
+        click(&mut r, "light-size");
+        r.frame(vec![egui::Event::Text("6 mm".into())]);
+        click(&mut r, "light-fills-2");
+        assert!(need(&r).is_empty() && draft(&r).wishes.fills == "30");
+        // (coarse and short, for the test)
+        r.a.sim.join.by_hand = true;
+        let d = r.a.sim.join.draft.as_mut().unwrap();
+        (d.cell, d.wishes.member, d.wishes.steps, d.tries.members, d.tries.fills) = ("5".into(), "8 mm".into(), 20, vec!["8 mm".into()], vec!["45".into(), "33".into()]);
+        click(&mut r, "sim-run");
+        assert!(r.a.sim.tries.busy());
+        let from = std::time::Instant::now();
+        while r.a.doc.outcomes.len() < 2 || r.a.sim.tries.busy() {
+            assert!(from.elapsed().as_secs() < 180, "{} came out", r.a.doc.outcomes.len());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            r.frame(vec![]);
+        }
+        let o = &r.a.doc.outcomes;
+        println!("{:?}", o.iter().map(|o| format!("{:.1} g {} {}", o.mass, o.asked(), o.failed)).collect::<Vec<_>>());
+        assert!(o.iter().all(|o| o.unloaded && o.worst().is_none() && o.verdict() == Verdict::Unknown) && o[1].mass < o[0].mass);
+        click(&mut r, "try-solid-0");
+        let from = std::time::Instant::now();
+        let n = r.a.doc.features.len();
+        while r.a.doc.features.len() == n {
+            assert!(from.elapsed().as_secs() < 180, "no solid came");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            r.frame(vec![]);
+        }
+        r.shown();
+        assert!(r.a.doc.features.iter().any(|f| f.name.contains("Joining part")) && r.a.scene.as_ref().unwrap().errors() == 0);
+        // and back: with loads a safety factor is asked for again
+        click(&mut r, "join-loaded");
+        assert!(!draft(&r).unloaded && draft(&r).wishes.safety == "2" && draft(&r).wishes.fills.is_empty() && need(&r).contains(&2));
     }
 
     /// The loads stay with their places when one before them goes.
