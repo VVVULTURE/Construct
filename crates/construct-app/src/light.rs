@@ -151,6 +151,8 @@ pub(super) fn made_ui(ui: &mut egui::Ui, m: &mut Made, key: &str) {
             });
             if across.trim().is_empty() {
                 ui.label(RichText::new("Not known: the safety is that of solid material. Prints are weaker between their layers, so pulled apart along the way up this one can break earlier.").color(NEED).small());
+            } else {
+                ui.label(RichText::new("It is made for that against being pulled apart along the way up. How layers slide on each other is not looked at.").weak().small());
             }
         }
         Made::Sheet { axis, cut } => {
@@ -307,7 +309,7 @@ pub(super) fn wishes_ui(ui: &mut egui::Ui, w: &mut Wishes, first: u8, missing: &
                 ui.data_mut(|d| d.insert_temp(egui::Id::unique("light-grams"), in_grams));
                 (w.weighs, w.fills) = (String::new(), String::new());
             }
-            ui.label(RichText::new("With all that has to stay. It gets the highest safety factor that was found for that weight, over all load cases; read below whether that is enough.").weak().small());
+            ui.label(RichText::new("With all that has to stay. It gets the highest safety factor that was found for that weight, over all load cases; read below whether that is enough. It is looked for in several ways, which takes about five times as long as the lightest. Stop gives the best so far.").weak().small());
         } else {
             ui.horizontal(|ui| {
                 ui.label("Safety factor");
@@ -415,6 +417,8 @@ impl<Q> Default for Work<Q> {
 struct Running {
     rx: Receiver<Result<Found, String>>,
     stop: Arc<AtomicBool>,
+    /// What was found until it was stopped is made ready all the same, unless this says no.
+    drop: Arc<AtomicBool>,
     progress: Growing,
 }
 
@@ -478,6 +482,7 @@ pub(super) fn next_shape() -> u64 {
 impl Drop for Running {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
+        self.drop.store(true, Relaxed);
     }
 }
 
@@ -486,7 +491,8 @@ fn start(doc: Document, ctx: egui::Context, work: impl FnOnce(&Scene, &Document)
     let (tx, rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));
     let progress = Growing::default();
-    let (halt, told) = (stop.clone(), progress.clone());
+    let drop = Arc::new(AtomicBool::new(false));
+    let (halt, told, no) = (stop.clone(), progress.clone(), drop.clone());
     std::thread::spawn(move || {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let sc = super::sim::fresh_scene(&doc);
@@ -496,13 +502,17 @@ fn start(doc: Document, ctx: egui::Context, work: impl FnOnce(&Scene, &Document)
                 ctx.request_repaint();
                 true
             })?;
-            let Finished { shape, said, unsure, measured } = shape(&mut light, &halt)?;
+            let early = light.outcome.why == Why::Stopped;
+            let Finished { shape, mut said, unsure, measured } = shape(&mut light, &no)?;
+            if early {
+                said = format!("You stopped it: this is the best that was found until then. {said}");
+            }
             Ok(Found { light, asked, shape, said, unsure, measured })
         }));
         let _ = tx.send(r.unwrap_or_else(|_| Err("the calculation failed; try another detail or thickness".into())));
         ctx.request_repaint();
     });
-    Running { rx, stop, progress }
+    Running { rx, stop, drop, progress }
 }
 
 impl<Q: Clone + PartialEq> Work<Q> {
@@ -520,7 +530,8 @@ impl<Q: Clone + PartialEq> Work<Q> {
     pub fn button(&self, ui: &mut egui::Ui, missing: &[(u8, &'static str)], label: &str) -> bool {
         let Some(r) = &self.run else { return run_button(ui, missing, false, label, None, None) };
         let (part, text) = match r.progress.last() {
-            _ if r.stop.load(Relaxed) => (1.0, "Stopping…".to_string()),
+            _ if r.drop.load(Relaxed) => (1.0, "Stopping…".to_string()),
+            _ if r.stop.load(Relaxed) => (1.0, "Finishing the best so far…".to_string()),
             Some((step, steps, _)) if step >= steps => (1.0, "Checking the finished shape…".to_string()),
             Some((step, steps, kept)) => (step as f32 / steps as f32, match r.progress.left() {
                 Some(s) => format!("Step {step} of {steps}, {} at most", super::tries::while_words(s)),
@@ -533,7 +544,10 @@ impl<Q: Clone + PartialEq> Work<Q> {
             let b = ui.add(egui::Button::new("Stop").min_size(egui::vec2(60.0, 32.0)));
             mark(ui, "sim-stop", &b);
             if b.clicked() {
-                r.stop.store(true, Relaxed);
+                // once ends the search, twice all of it
+                if r.stop.swap(true, Relaxed) {
+                    r.drop.store(true, Relaxed);
+                }
             }
             ui.add(egui::ProgressBar::new(part).desired_height(32.0).text(text));
         });

@@ -92,6 +92,10 @@ pub struct Lightest {
     pub unreached: usize,
     /// It is in more pieces than its room: something that stays, or a place, is not joined.
     pub apart: bool,
+    /// The same but for the safety and the weight.
+    pub rest: bool,
+    /// What it may weigh (g); endless where nothing was asked.
+    pub may: f64,
     /// Whether every case keeps the safety asked for, no place moves too far and it is one piece.
     pub holds: bool,
 }
@@ -171,7 +175,95 @@ pub fn lightest(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&
         }
     }
     let pool = rayon::ThreadPoolBuilder::new().num_threads(l.threads).build().map_err(|e| format!("no threads to work on: {e}"))?;
-    pool.install(|| run(p, l, stop, on))
+    pool.install(|| match l.weighs {
+        Some(most) => strongest(p, l, most, stop, on),
+        None => run(p, l, None, &mut None, stop, on),
+    })
+}
+
+/// The strongest design seen that weighs no more than it may, with what the optimiser had then.
+struct Champion {
+    most: Most,
+    best: Option<(Lightest, Vec<f64>)>,
+}
+
+impl Champion {
+    fn see(&mut self, found: &Lightest, full: f64, x: &[f64]) {
+        let fits = found.rest && found.mass <= self.most.grams(full) * (1.0 + 1e-9);
+        if fits && self.best.as_ref().is_none_or(|b| found.safety() > b.0.safety()) {
+            self.best = Some((found.clone(), x.to_vec()));
+        }
+    }
+}
+
+/// How often the lightest is looked for with another safety factor, and how often the best goes on from where it is.
+const AIMS: usize = 4;
+const ONWARD: usize = 4;
+
+/// The strongest for a weight. It is looked for directly first. That way and the one that takes away all a safety factor can
+/// spare find different designs, and often the second the better one: so the lightest is looked for as well, for a safety
+/// factor that is moved until it weighs what is allowed, and from the best of them all it goes on for as long as that helps.
+fn strongest(p: &Problem, l: &Light, most: Most, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Lightest, String> {
+    let all = l.steps * (1 + AIMS) + l.steps / 2 * ONWARD;
+    let mut done = 0;
+    let mut halted = false;
+    let mut champion = Some(Champion { most, best: None });
+    let mut go = |l: &Light, start: Option<&[f64]>, champion: &mut Option<Champion>, done: &mut usize, halted: &mut bool| {
+        let before = *done;
+        let r = run(p, l, start, champion, stop, &mut |g| {
+            *done = before + g.step;
+            let more = on(&Progress { step: before + g.step, steps: all, ..g.clone() });
+            *halted |= !more;
+            more
+        });
+        *halted |= stop.load(Relaxed);
+        r
+    };
+    let first = go(l, None, &mut champion, &mut done, &mut halted)?;
+    let safety = |c: &Option<Champion>| c.as_ref().and_then(|c| c.best.as_ref()).map(|b| b.0.safety());
+    let grams = first.may;
+    // the lightest for a safety factor, which is moved until the weight is right
+    let (mut low, mut high) = (0.0f64, f64::INFINITY);
+    let mut aim = safety(&champion).unwrap_or(first.safety()).clamp(1e-3, 1e6);
+    for _ in 0..AIMS {
+        if halted || !(high / low > 1.02) {
+            break;
+        }
+        let r = match go(&Light { weighs: None, safety: aim, ..l.clone() }, None, &mut champion, &mut done, &mut halted) {
+            Ok(r) => r,
+            Err(_) if halted || safety(&champion).is_some() => break,
+            Err(e) => return Err(e),
+        };
+        let light = r.holds && r.mass <= grams;
+        if light { low = low.max(aim) } else { high = high.min(aim) }
+        // as much stronger as it may be heavier, but between those tried
+        let next = aim * if r.holds { (grams / r.mass).clamp(0.7, 1.5) } else { 0.85 };
+        aim = if next > low * 1.01 && next < high * 0.99 { next } else if high.is_finite() { (low.max(0.5 * high) * high).sqrt() } else { low * 1.1 };
+    }
+    // a step that is too long is tried once more as a short one
+    let mut further = 1.06;
+    for _ in 0..ONWARD {
+        let Some((was, x)) = champion.as_ref().and_then(|c| c.best.as_ref()).map(|b| (b.0.safety(), b.1.clone())) else { break };
+        if halted {
+            break;
+        }
+        let more = Light { weighs: None, safety: further * was, steps: (l.steps / 2).max(1), ..l.clone() };
+        let went = go(&more, Some(&x), &mut champion, &mut done, &mut halted).is_ok() && safety(&champion).is_some_and(|s| s > 1.005 * was);
+        if !went {
+            if further < 1.05 {
+                break;
+            }
+            further = 1.025;
+        }
+    }
+    let mut out = match champion.and_then(|c| c.best) {
+        Some((r, _)) => r,
+        None => first,
+    };
+    out.holds = out.rest && out.mass <= grams * (1.0 + 1e-9) && out.safety() >= l.asks();
+    out.outcome.steps = done;
+    out.outcome.why = if halted { Why::Stopped } else { Why::Settled };
+    Ok(out)
 }
 
 fn middle_of(m: &TriMesh) -> DVec3 {
@@ -352,7 +444,9 @@ impl Model {
     }
 }
 
-fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Lightest, String> {
+/// `start` is a design to go on from, in the place of a room that is evenly half full. Every design that is checked is shown to
+/// `champion`.
+fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Champion>, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Lightest, String> {
     let s = Settings { keep: 1.0, member: l.member, steps: l.steps, threads: l.threads, aim: Aim::Sum };
     // the nodes a support on each place would hold; what they are on has to be there
     let spots: Vec<(SlidingSupport, f64)> = l.still.iter().map(|(p, most)| (SlidingSupport::new(p.clone(), true, true, true), *most)).chain(l.still_in.iter().map(|(b, most)| (SlidingSupport::within(b.clone(), HOLD_ALL), *most))).collect();
@@ -414,7 +508,10 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     {
         return Err(format!("what has to stay on places, supports and loads weighs {:.1} g already, and nothing is left of {w:.1} g to join it with: allow more", stays * full_mass));
     }
-    let mut x: Vec<f64> = m.design.iter().map(|d| if *d { 0.6 } else { 0.0 }).collect();
+    let mut x: Vec<f64> = match start {
+        Some(x) => x.to_vec(),
+        None => m.design.iter().map(|d| if *d { 0.6 } else { 0.0 }).collect(),
+    };
     // the weight comes down to what is asked while the design gets sharp: one that begins as thin as that is grey
     // everywhere, and finds poorer ways
     let first = stays + 0.6 * (1.0 - stays);
@@ -430,7 +527,7 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
     let mut lean = 1.0;
     let (mut last_safety, mut idle) = (0.0f64, 0);
     let (mut aim, mut fresh) = (vec![1.0; count], vec![1.0; count]);
-    let (mut sharp, mut steps, mut since) = (1.0f64, 0, 0);
+    let (mut sharp, mut steps, mut since) = (if start.is_some() { SOFTER } else { 1.0f64 }, 0, 0);
     let mut had: Vec<f64> = vec![];
     let mut best: Option<Lightest> = None;
     // the design a step ago with how far it was over its limits, and how much of a full step to go
@@ -520,6 +617,9 @@ fn run(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress)
             }
             if room.is_some() {
                 stress[count - 1] = if found.too_thick > 0 { 1.03 } else { 0.985 };
+            }
+            if let Some(c) = champion {
+                c.see(&found, full_mass, &x);
             }
             let holds = found.holds;
             let (heavy, safety) = (found.mass / grams.unwrap_or(f64::INFINITY), found.safety());
@@ -710,8 +810,10 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
     let unreached = l.making.mill.as_ref().map_or(0, |t| unreached(&o.solid, &o.part, o.dims, &t.from, t.radius / p.cell).len());
     let apart = o.pieces > pieces(&m.cells.iter().map(|c| *c != Cell::Off).collect::<Vec<_>>(), m.dims).1;
     let full = m.room as f64 * p.cell.powi(3) * p.material.density / 1000.0;
-    let holds = l.weighs.is_none_or(|w| mass <= w.grams(full) * (1.0 + 1e-9)) && !apart && too_thick == 0 && unreached == 0 && checked.iter().all(|c| c.safety >= l.asks() && c.still.iter().zip(still).all(|(a, s)| *a <= s.most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)));
-    Ok(Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, apart, holds })
+    let may = l.weighs.map_or(f64::INFINITY, |w| w.grams(full));
+    let rest = !apart && too_thick == 0 && unreached == 0 && checked.iter().all(|c| c.stress.is_finite() && c.still.iter().zip(still).all(|(a, s)| *a <= s.most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)));
+    let holds = rest && mass <= may * (1.0 + 1e-9) && checked.iter().all(|c| c.safety >= l.asks());
+    Ok(Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, apart, rest, may, holds })
 }
 
 #[cfg(test)]
@@ -1031,9 +1133,6 @@ mod tests {
         let r = lightest(&p, &strong(w, 5.0, 100), &AtomicBool::new(false), &mut |_| true).unwrap();
         println!("{:.2} of {w:.2} g, safety {:.3}, {:?} after {}", r.mass, r.safety(), r.outcome.why, r.outcome.steps);
         assert!(r.holds && r.mass <= w && r.mass > 0.95 * w && r.safety() > 3.4 && r.safety() < 5.0);
-        // the same weight as a share of the room, which is 50 by 20 by 20
-        let same = lightest(&p, &Light { weighs: Some(Most::Share(w / (50.0 * 400.0 * 7.85e-3))), ..strong(w, 5.0, 100) }, &AtomicBool::new(false), &mut |_| true).unwrap();
-        assert_eq!(same.outcome.solid, r.outcome.solid);
         // less than the plates weigh is no weight for a tie
         let no = |w: f64| lightest(&p, &strong(w, 5.0, 5), &AtomicBool::new(false), &mut |_| true).unwrap_err();
         assert!(no(30.0).contains("weighs") && no(0.0).contains("more than 0 g") && no(f64::NAN).contains("more than 0 g"));
@@ -1057,17 +1156,37 @@ mod tests {
         assert!(r.holds && r.mass <= w && r.safety() > 0.95 * best && r.safety() < 1.02 * best);
     }
 
-    /// Turned round: what the lightest for a safety factor weighs gives that factor again. The two go different ways, so
-    /// one may find what the other does not: from 12 % less to 28 % more was measured, mostly within 7 %.
+    /// Stopped while it looks for something better it still has the best until then, and says that it was stopped.
     #[test]
-    #[ignore = "three minutes optimised"]
+    fn the_strongest_so_far_is_kept() {
+        let p = tie(5.0);
+        let l = strong(90.0, 7.5, 20);
+        let whole = lightest(&p, &l, &AtomicBool::new(false), &mut |_| true).unwrap();
+        println!("{:.1} g {:.2} {} {:?}", whole.mass, whole.safety(), whole.outcome.steps, whole.outcome.why);
+        assert!(whole.holds && whole.outcome.steps > 40 && whole.outcome.why == Why::Settled);
+        // the same weight as a share of the room, which is 50 by 20 by 20
+        let same = lightest(&p, &Light { weighs: Some(Most::Share(90.0 / (50.0 * 400.0 * 7.85e-3))), ..l.clone() }, &AtomicBool::new(false), &mut |_| true).unwrap();
+        assert_eq!(same.outcome.solid, whole.outcome.solid);
+        // the steps are told as those of one run
+        let mut steps = vec![];
+        let r = lightest(&p, &l, &AtomicBool::new(false), &mut |g| { steps.push((g.step, g.steps)); g.step < 45 }).unwrap();
+        assert!(r.holds && r.outcome.why == Why::Stopped && r.safety() <= whole.safety() + 1e-9 && steps.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 == w[1].1), "{steps:?}");
+        assert_eq!(steps.last().unwrap().0, 45);
+        // before anything was found there is nothing
+        assert_eq!(lightest(&p, &l, &AtomicBool::new(false), &mut |g| g.step < 2).unwrap_err(), construct_fea::STOPPED);
+    }
+
+    /// Turned round: what the lightest for a safety factor weighs gives that factor again. From 4 % less to 28 % more was
+    /// measured, eight of nine no more than 3 % less; the lightest itself weighs 2 % more or less from one factor to the next.
+    #[test]
+    #[ignore = "four minutes optimised"]
     fn the_strongest_for_what_the_lightest_weighs() {
         for (name, p) in [("tie", tie(2.5)), ("cantilever", arm(v(60.0, 10.0, 30.0), 2.5, &[v(0.0, 0.0, -1000.0)])), ("two ways", arm(v(60.0, 10.0, 30.0), 2.5, &[v(0.0, 0.0, -1000.0), v(4000.0, 300.0, 0.0)]))] {
             for safety in [1.5, 2.5, 3.5] {
                 let l = lightest(&p, &safe(safety, 5.0, 150), &AtomicBool::new(false), &mut |_| true).unwrap();
                 let r = lightest(&p, &strong(l.mass, 5.0, 150), &AtomicBool::new(false), &mut |_| true).unwrap();
                 println!("{name} {safety}: lightest {:.1} g {:.3}; strongest {:.1} g {:.3}, {:.1} % {:?} {}", l.mass, l.safety(), r.mass, r.safety(), 100.0 * (r.safety() / l.safety() - 1.0), r.outcome.why, r.outcome.steps);
-                assert!(l.holds && r.holds && r.mass <= l.mass && r.safety() > 0.85 * l.safety());
+                assert!(l.holds && r.holds && r.mass <= l.mass && r.safety() > 0.95 * l.safety());
             }
         }
     }

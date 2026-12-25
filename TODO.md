@@ -66,8 +66,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 ## Requested 2026-12-24
 
 - [x] **Temperature in Lightest and in Join**, optional, beside forces, pressure and weight
-- [ ] **Strongest connection for a given weight**, beside "the lightest that holds", in both: there, but Lightest
-      still finds stronger parts of the same weight at times (3.02 against 2.37 on a test part); to be mended
+- [x] **Strongest connection for a given weight**, beside "the lightest that holds", in both
 - [x] **How it is made has to be chosen in every generative study**: CNC 2D, 3 axis or 4/5 axis (with the tool's
       diameter), 3D print (with the lowest overhang angle, so that it needs no supports), other machines, or
       unrestricted. The finished part is checked against it.

@@ -310,7 +310,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * The finished part is measured against the way it is made, and what misses is told with its size. Prints stand flat on the bed, and their strength across the layers can be given.
 * On the command line `--made` takes the place of `--mill`, `--print` and `--plate`.
 * Generative design and Lightest take a **temperature** as a load, if wanted, and say what it makes by itself.
-* Generative design and Lightest can look for the **strongest part for a weight**, not only for the lightest that holds.
+* Generative design and Lightest can look for the **strongest part for a weight**, not only for the lightest that holds. It is looked for in several ways, which takes about five times as long.
+* Stop in both gives the best design found so far; pressed twice it drops that too.
 * **Compare Scan**, under INSPECT, and `construct compare`: a scanned or printed part is laid onto its model by itself, painted where it has too much or too little, and measured.
 * **3D Print opens parts in your slicing programs**: choose each once, and it has a button from then on. Construct's own slicer is gone, with its supports, resin files, print profiles and sending to printers, and `construct slice`, `resin` and `send`.
 * Fixed: `--optimize` without `--member` left a temperature of the study out without a word; it refuses it now.

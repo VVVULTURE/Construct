@@ -338,8 +338,9 @@ The finished part is then measured by itself, and the answer says what misses th
 solid* rounds its surface a little: for a print the undersides can get too low by that, and it says so.
 
 Ask for the **Lightest that holds** with a safety factor, or for the **Strongest for its weight**: the highest safety
-factor that was found for so many grams, or for a share of the full room. It is a search: *Lightest* may now and then find a
-stronger one of that weight, or a weaker one. Below a safety of 1 it is said not to hold.
+factor that was found for so many grams, or for a share of the full room. It looks in several ways and takes about five
+times as long; Stop gives the best so far. It is a search, not a proof: now and then another run finds one a few percent
+stronger. Below a safety of 1 it is said not to hold.
 The same choice is in Simulation under *Lightest*. What that gives is smooth where material was taken
 away, and has the faces, edges and holes of your part everywhere else.
 
