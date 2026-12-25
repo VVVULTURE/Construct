@@ -800,6 +800,13 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
     if out.at.is_empty() {
         out.at = x;
     }
+    // (what a print has hanging there may be what holds something else up)
+    if l.making.print.is_none() && why != Why::Stopped {
+        for _ in 0..3 {
+            let Some(less) = without_ends(p, l, &m, &out, origin, &whole, &still)? else { break };
+            out = less;
+        }
+    }
     out.outcome.whole.truncate(p.cases.len());
     (out.outcome.why, out.outcome.steps, out.cramped) = (why, steps, cramped);
     Ok(out)
@@ -929,6 +936,52 @@ fn tidy(solid: &mut Vec<bool>, m: &Model, l: &Light, wide: f64) -> Vec<[DVec3; 2
         falls.iter().for_each(|e| solid[*e] = false);
     }
     posts
+}
+
+/// Cells with less than this share of the highest stress carry nothing worth having.
+const IDLE: f64 = 0.02;
+
+/// The design without what sticks out of it and carries nothing in any load case: limbs that end in the air, left over where the
+/// search did not come to an end. None where there are none, or where the shape would be any worse for it by a study of its own.
+fn without_ends(p: &Problem, l: &Light, m: &Model, out: &Lightest, origin: DVec3, whole: &[f64], still: &[Still]) -> Result<Option<Lightest>, String> {
+    let o = &out.outcome;
+    if out.checked.iter().any(|c| !c.stress.is_finite()) {
+        return Ok(None);
+    }
+    let mut busy = vec![false; o.solid.len()];
+    for c in &p.cases {
+        let mut study = construct_fea::Study::new(p.material, p.cell);
+        (study.fixed, study.sliding, study.loads) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone());
+        study.temperature = c.heat.as_ref().map(|h| o.rise_in(h));
+        let r = construct_fea::solve(&o.shape(), &study)?;
+        let first = ((r.origin - origin) / p.cell).round();
+        for (at, _) in r.elements.iter().zip(&r.von_mises).filter(|e| *e.1 > IDLE * r.max_von_mises) {
+            let q = [0, 1, 2].map(|a| at[a] + first[a] as usize);
+            busy[(q[2] * m.dims[1] + q[1]) * m.dims[0] + q[0]] = true;
+        }
+    }
+    // the skin and the core of what carries can be idle too: what is no further from it than half a member belongs to it
+    let round = near(&busy, m.dims, l.member / 2.0 / p.cell + 0.5, true);
+    let mut stays: Vec<bool> = (0..busy.len()).map(|e| busy[e] || round[e] || m.cells[e] == Cell::Kept).collect();
+    // what has to be alike goes together or not at all
+    if let Some(g) = &m.groups {
+        let held: std::collections::HashSet<_> = (0..stays.len()).filter(|e| o.solid[*e] && stays[*e]).map(|e| g[e]).collect();
+        (0..stays.len()).filter(|e| held.contains(&g[*e])).for_each(|e| stays[e] = true);
+    }
+    let mut solid: Vec<bool> = o.solid.iter().zip(&stays).map(|(s, k)| *s && *k).collect();
+    if solid == o.solid {
+        return Ok(None);
+    }
+    tidy(&mut solid, m, l, l.member / 2.0 / p.cell);
+    if solid.iter().filter(|s| **s).count() >= o.solid.iter().filter(|s| **s).count() {
+        return Ok(None);
+    }
+    let soft: Vec<f64> = o.field.iter().map(|v| f64::from(*v)).collect();
+    let (less, _) = look_at(p, l, m, &soft, &o.density, solid, 0.5, origin, whole, still, o.steps)?;
+    let as_good = |a: f64, b: f64| a <= b * (1.0 + 1e-3);
+    let good = less.checked.iter().zip(&out.checked).all(|(n, w)| as_good(w.safety, n.safety) && n.still.iter().zip(&w.still).zip(still).all(|((n, w), s)| as_good(*n, *w) || *n <= s.most) && (l.above.is_none() || as_good(w.frequency.unwrap_or(0.0), n.frequency.unwrap_or(0.0))));
+    let good = good && less.outcome.pieces <= o.pieces && less.too_thick <= out.too_thick && less.unreached <= out.unreached && (less.holds || !out.holds);
+    Ok(good.then(|| Lightest { at: out.at.clone(), before: out.before.clone(), missing: out.missing, ..less }))
 }
 
 /// Where the middle of a cell is, in cells from the middle of the first.
@@ -1259,6 +1312,38 @@ mod tests {
             assert_eq!(words.is_some(), 2.0 * cell / r.bent(&l) < 2.0, "{words:?}");
             r.holds = false;
             assert!(r.bent_words(&l).is_none());
+        }
+    }
+
+    /// A beam from a wall that carries all of its load, with a limb hanging from its middle and one lying against it: both go, and what
+    /// carries stays, cell for cell, no weaker than it was. Milled from any side it is the same.
+    #[test]
+    fn limbs_that_carry_nothing_are_cut_off() {
+        for mill in [None, Some(Milling { from: super::super::milling::all_round(), radius: 1.0 })] {
+            let mut p = arm(v(40.0, 8.0, 24.0), 1.0, &[]);
+            let end = flat(v(40.0, 0.0, 16.0), v(40.0, 8.0, 24.0));
+            p.cases = vec![Case { name: "a".into(), weight: 1.0, fixed: vec![flat(v(0.0, 0.0, 16.0), v(0.0, 8.0, 24.0))], sliding: vec![], loads: vec![Load::Force { patch: end, force: v(0.0, 0.0, -300.0) }], heat: None }];
+            let l = Light { making: Making { mill, ..Default::default() }, ..safe(2.0, 3.0, 10) };
+            let s = Settings { keep: 1.0, member: l.member, steps: 1, threads: 8, aim: Aim::Sum };
+            let (mut m, origin) = Model::with(&p, &s, &[]).unwrap();
+            m.make(&l.making, p.cell).unwrap();
+            let at = |e: usize| [e % 40, e / 40 % 8, e / 320];
+            let beam = |e: usize| at(e)[2] >= 16;
+            let hangs = |e: usize| { let [x, y, z] = at(e); (18..22).contains(&x) && (2..6).contains(&y) && (4..16).contains(&z) };
+            let foot = |e: usize| { let [x, y, z] = at(e); (18..34).contains(&x) && (2..6).contains(&y) && (4..8).contains(&z) };
+            let mut solid: Vec<bool> = (0..40 * 8 * 24).map(|e| beam(e) || hangs(e) || foot(e)).collect();
+            tidy(&mut solid, &m, &l, 1.5);
+            let limb = |e: usize| (hangs(e) || foot(e)) && m.cells[e] != Cell::Kept;
+            let soft: Vec<f64> = solid.iter().map(|s| *s as u8 as f64).collect();
+            let (was, _) = look_at(&p, &l, &m, &soft, &soft, solid.clone(), 0.5, origin, &[], &[], 1).unwrap();
+            let now = without_ends(&p, &l, &m, &was, origin, &[], &[]).unwrap().expect("something goes");
+            let left = (0..solid.len()).filter(|e| now.outcome.solid[*e] && limb(*e)).count();
+            println!("{:.2} g to {:.2}, safety {:.3} to {:.3}, {left} cells of the limb left", was.mass, now.mass, was.safety(), now.safety());
+            assert!((0..solid.len()).filter(|e| solid[*e] && !limb(*e)).all(|e| now.outcome.solid[e]));
+            // (a stub about as long as it is thick)
+            assert!(left <= 16 * 5 && now.safety() >= was.safety() * 0.999);
+            // nothing is left to go
+            assert!(without_ends(&p, &l, &m, &now, origin, &[], &[]).unwrap().is_none_or(|n| n.mass < now.mass));
         }
     }
 
