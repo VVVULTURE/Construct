@@ -142,10 +142,19 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', steps.v.outputs.version) }}
           target_commitish: ${{ github.sha }}
           name: Construct ${{ steps.v.outputs.version }}
-          make_latest: true
+          # builds do not end in the order they began in: the step after this marks the highest version
+          make_latest: false
           files: dist/*
           generate_release_notes: true
           body: |
             Windows 11: download `Construct-${{ steps.v.outputs.version }}-windows-x64-setup.exe` and run it (or the portable zip).
             Linux: the `.deb` (Debian/Ubuntu: `sudo apt install ./construct-cad_*.deb`), the AppImage (`chmod +x`, then run), or the tarball.
             Built from ${{ github.sha }}. Construct is early: see FEATURE_STATUS.md for what works.
+      - name: Mark the highest version as the latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          newest=$(gh release list -R "$REPO" -L 60 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' | grep -E '^v[0-9]+(\.[0-9]+)*$' | sort -V | tail -n 1)
+          echo "highest: $newest"
+          gh release edit "$newest" -R "$REPO" --latest
