@@ -334,7 +334,7 @@ same for other materials and thicknesses, and shows the outcomes side by side. C
 
 **Something is in the way?** Say so under *Stay clear of*, and the new part goes round it. **+ Bodies** takes bodies of the design, such
 as a shaft or a motor, each with a distance to keep. **+ Area** makes a box, a cylinder or a ball that is there for the study alone:
-type its middle and its size. Areas are red in the view, and nothing of the new part enters them. So to join the ends of two rods
+type its middle and its size, or drag its knobs in the view (a dot on another area takes that one in hand). Areas are red, and nothing of the new part enters them. So to join the ends of two rods
 past a third one between them: click the two end faces as places, hold one, push on the other, and choose the third rod under
 *Stay clear of*.
 

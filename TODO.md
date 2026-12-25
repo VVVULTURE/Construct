@@ -71,7 +71,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
         2 mm asked for and 2.8 mm measured on the finished part, safety 4.35 of 2
   - [x] that very case as a test in the suite, its gap measured by a way of its own
   - [x] make an area on the spot, a box, a cylinder or a ball, without modelling a body first; it is not part of the design's parts
-  - [ ] drag an area in the view, by its middle and its sides
+  - [x] drag an area in the view, by its middle and its sides
   - [x] a step in the guide
   - [ ] a finished part is rounded off at the rim of round faces it lies against: flush to 7 mm of 8, up to 0.5 mm off beyond (cells of 1.5 mm)
 - [ ] Topology faster without losing detail, strength or honesty
