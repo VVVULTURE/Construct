@@ -103,7 +103,9 @@ pub fn tell(r: &construct_generative::Lightest, l: &Light, measured: &[construct
             println!("    the place held to {most} mm moves {far:.4} mm");
         }
     }
-    println!("  thinnest member, measured to about a cell: {} mm of the {} asked for", (o.thinnest(l.member) * 100.0).round() / 100.0, l.member);
+    if !measured.iter().any(|m| m.thinnest.is_some()) {
+        println!("  thinnest member, measured to about a cell: {} mm of the {} asked for", (o.thinnest(l.member) * 100.0).round() / 100.0, l.member);
+    }
     for m in measured {
         println!("  {}", m.said);
     }

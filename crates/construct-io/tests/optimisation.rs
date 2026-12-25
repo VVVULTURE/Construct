@@ -1,5 +1,7 @@
 //! A shape optimisation from the studies and bodies of a document.
 
+mod cuts;
+
 use construct_model::command::{Command, History};
 use construct_model::engine::Engine;
 use construct_model::*;
@@ -168,8 +170,67 @@ fn a_bracket_is_printed_without_supports() {
     let said = construct_generative::measure_part(&p, &l, &r.outcome, &s.mesh);
     println!("{:.2} g, {:?}", s.mass, said.iter().map(|m| &m.said).collect::<Vec<_>>());
     assert!(s.holds && r.missing == 0.0 && said.iter().all(|m| !m.supports));
+    // nothing under the rim of the boss stands on a hair: half of what was asked for is the least, and it is told
+    let leg = cuts::thinnest_leg(&s.mesh, 0.5, 19.0, 3.0);
+    println!("thinnest leg {leg:?}");
+    assert!(leg.is_none_or(|l| l.0 > 1.5) && said.iter().any(|m| m.thinnest.is_some_and(|t| t > 1.5)));
     let flat = |on: &dyn Fn(glam::DVec3) -> bool| -> f64 { (0..s.mesh.triangle_count()).map(|t| s.mesh.tri(t)).filter(|t| t.iter().all(|p| on(*p))).map(|[a, b, c]| (b - a).cross(c - a).length() / 2.0).sum() };
     let (side, top) = (flat(&|p| (p.x - 40.0).abs() < 1e-3), flat(&|p| (p.z - 20.0).abs() < 1e-3));
     // (the top is a ring in the mesh, a little less than the round one)
     assert!((side - 170.0).abs() < 1.0 && (top - 84.3).abs() < 1.5, "{side} {top}");
+}
+
+/// A block held at one end and loaded on all of its top, printed: what is put beneath the top to hold it is as thick as members have to
+/// be, at any angle.
+fn a_loaded_top_stands_on_members(overhang: f64) {
+    let mut doc = Document::new("block");
+    let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "40".into(), y: "20".into(), z: "30".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let body = BodyId(History::new().apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0);
+    let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    construct_io::wire_engine(&mut e);
+    let scene = e.recompute(&doc);
+    let face = |n: &str| vec![FaceRef { body, name: format!("{}:{n}", body.0), hint: None }];
+    let study = StressStudy {
+        name: "press".into(),
+        body,
+        cell: "1 mm".into(),
+        material: "Steel".into(),
+        fixed: face("-x"),
+        sliding: vec![],
+        loads: vec![StudyLoad::Force { faces: face("+z"), force: ["0", "0", "-500"].map(String::from) }],
+        delta_t: String::new(),
+        thermal: None,
+        elements: Default::default(),
+        beyond: Default::default(), event: None,
+    };
+    let p = construct_io::optimisation(&scene, &doc, &[study], &[], &[]).unwrap();
+    let making = construct_generative::Making { print: Some(construct_generative::Build { axis: 2, down: false, overhang }), ..Default::default() };
+    let l = construct_generative::Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 150, threads: 0 };
+    let mut r = construct_generative::lightest(&p, &l, &Default::default(), &mut |_| true).unwrap();
+    r.only_all_there();
+    let s = construct_io::generative::smooth_part_if(&p, &l, &mut r, &Default::default(), &mut |_| true).unwrap().unwrap();
+    let said = construct_generative::measure_part(&p, &l, &r.outcome, &s.mesh);
+    let leg = cuts::thinnest_leg(&s.mesh, 0.5, 26.0, 4.0);
+    println!("{overhang}: {:.2} g, thinnest leg {leg:?}, {:?}", s.mass, said.iter().map(|m| &m.said).collect::<Vec<_>>());
+    assert!(r.missing == 0.0 && said.iter().all(|m| !m.supports));
+    // members lose up to a cell when they are made smooth
+    assert!(leg.is_none_or(|l| l.0 > 2.5) && said.iter().any(|m| m.thinnest.is_some_and(|t| t > 2.0)));
+}
+
+#[test]
+#[ignore = "a minute optimised"]
+fn a_loaded_top_stands_on_members_at_30_degrees() {
+    a_loaded_top_stands_on_members(60.0);
+}
+
+#[test]
+#[ignore = "a minute optimised"]
+fn a_loaded_top_stands_on_members_at_45_degrees() {
+    a_loaded_top_stands_on_members(45.0);
+}
+
+#[test]
+#[ignore = "two minutes optimised"]
+fn a_loaded_top_stands_on_members_at_60_degrees() {
+    a_loaded_top_stands_on_members(30.0);
 }

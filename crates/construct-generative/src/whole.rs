@@ -155,7 +155,7 @@ impl<'a> Shaper<'a> {
                 break;
             }
         }
-        let mut mesh = without_crumbs(&mesh, (0.5 / FINE as f64 * self.l.member).powi(3), self.o);
+        let mut mesh = without_films(without_crumbs(&mesh, (0.5 / FINE as f64 * self.l.member).powi(3), self.o));
         if let Some(b) = self.l.making.print {
             // the part's own faces stay where they are, and so does the underside of what stays and hangs: it is no arch
             let stays = |p: DVec3| self.stays[0].is_finite() && between(&self.stays, g, p).0 < 0.3 * cell;
@@ -261,6 +261,25 @@ fn without_crumbs(m: &TriMesh, least: f64, o: &Outcome) -> TriMesh {
         positions.push(m.positions[i]);
     }
     TriMesh { positions, indices: m.indices.chunks_exact(3).filter(|t| keep[t[0] as usize]).flatten().map(|i| to[*i as usize]).collect() }
+}
+
+/// The mesh without films: where members only just touch, two triangles can lie on each other back to back, with nothing between.
+fn without_films(mut m: TriMesh) -> TriMesh {
+    let at = |i: u32| m.positions[i as usize].map(|v| (v + 0.0).to_bits());
+    // a triangle from its least corner on, and the same one seen from behind
+    let from_least = |t: [[u32; 3]; 3]| { let k = (0..3).min_by_key(|k| t[*k]).unwrap_or(0); [t[k], t[(k + 1) % 3], t[(k + 2) % 3]] };
+    let mut there: std::collections::HashMap<[[u32; 3]; 3], Vec<usize>> = Default::default();
+    let mut gone = vec![false; m.indices.len() / 3];
+    for (n, t) in m.indices.chunks_exact(3).enumerate() {
+        let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+        if let Some(other) = there.get_mut(&from_least([c, b, a])).and_then(Vec::pop) {
+            (gone[n], gone[other]) = (true, true);
+        } else {
+            there.entry(from_least([a, b, c])).or_default().push(n);
+        }
+    }
+    m.indices = m.indices.chunks_exact(3).zip(gone).filter(|(_, g)| !g).flat_map(|(t, _)| t.iter().copied()).collect();
+    m
 }
 
 /// For each corner the piece it is of, and the volume within each; below 0 for a hollow.
@@ -505,6 +524,21 @@ mod tests {
         assert!(there > 0.97 * is && r.holds && s.holds);
         all(&s, 0, 40.0, 800.0);
         assert!(supports(&p, &print(false), &r, &s));
+    }
+
+    /// Two blocks with a film between them, of two triangles back to back: it goes, and the blocks stay as they are.
+    #[test]
+    fn a_film_without_anything_in_it_goes() {
+        let one = block(DVec3::ZERO, v(4.0, 4.0, 4.0));
+        let mut m = one.clone();
+        let n = m.positions.len() as u32;
+        m.positions.extend([[4.0, 0.0, 0.0], [4.0, 0.0, 4.0], [6.0, 0.0, 2.0]]);
+        m.indices.extend([n, n + 1, n + 2, n + 2, n + 1, n]);
+        assert!(!analyse(&m, 45.0).watertight() || m.triangle_count() == one.triangle_count() + 2);
+        let clean = without_films(m);
+        assert_eq!(clean.indices, one.indices);
+        assert!(analyse(&clean, 45.0).watertight());
+        assert_eq!(without_films(one.clone()).indices, one.indices);
     }
 
     /// A limit on the movement of a face counts for the smooth part as well.

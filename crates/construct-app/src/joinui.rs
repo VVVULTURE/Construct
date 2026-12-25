@@ -746,7 +746,8 @@ mod tests {
         let o = construct_io::generative::work_out(&sc, &r.a.doc, &r.a.doc.joins[0], 0, &Default::default(), &mut |_| true).unwrap();
         println!("{} | {} {:.1} g {:?}", o.asked(), o.failed, o.mass, o.cases);
         assert!(o.asked().starts_with("the strongest of no more than 35 g; Load case 1 50 K warmer, which alone makes ") && o.mass <= 35.0);
-        assert!(o.process.len() == 1 && o.process[0].contains("45° from the bed"), "{:?}", o.process);
+        // so few steps leave next to nothing between the places, and that is told as well
+        assert!(o.process.len() == 2 && o.process[0].contains("45° from the bed") && o.process[1].starts_with("TOO THIN"), "{:?}", o.process);
     }
 
     /// For a print, and for no other way of making, it can be asked that the places are printed as well.

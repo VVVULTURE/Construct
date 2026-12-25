@@ -656,7 +656,9 @@ impl<Q: Clone + PartialEq> Work<Q> {
                 rows.push((format!("{name}Swings at"), format!("{f:.0} Hz")));
             }
         }
-        rows.push(("Thinnest".into(), format!("{:.2} mm, measured to about a cell", o.thinnest(f.asked.member))));
+        if !f.measured.iter().any(|m| m.thinnest.is_some()) {
+            rows.push(("Thinnest".into(), format!("{:.2} mm, measured to about a cell", o.thinnest(f.asked.member))));
+        }
         rows.push(("Steps".into(), format!("{}{}", o.steps, if o.why == Why::Settled { "" } else { ", all it was allowed: a longer run may be lighter" })));
         egui::Grid::new("light-numbers").num_columns(2).show(ui, |ui| {
             for (a, b) in rows {

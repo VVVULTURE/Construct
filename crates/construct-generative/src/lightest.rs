@@ -829,11 +829,15 @@ pub(crate) fn safety_of(r: &construct_fea::Results, yields: f64, by: &Making) ->
 
 /// How often a finished design gets more cells round those with too much stress, and by how much heavier it may get by that.
 const MENDED: usize = 10;
+/// So often only the cells that touch those are added first, which is lighter where it does.
+const GENTLE: usize = 6;
 const HEAVIER: f64 = 1.35;
 
 /// Makes finished cells so that they can be made, as the way of making asks: no loose crumbs, nothing a printer cannot hold,
 /// nothing a tool does not reach.
-fn tidy(solid: &mut Vec<bool>, m: &Model, l: &Light) {
+/// Gives the posts that were put beneath what stays, from middle to middle in cells; `wide` is half a member in cells.
+fn tidy(solid: &mut Vec<bool>, m: &Model, l: &Light, wide: f64) -> Vec<[DVec3; 2]> {
+    let (mut posts, mut thick) = (Vec::new(), std::collections::HashSet::new());
     // what stays is there, whatever makes the part
     solid.iter_mut().zip(&m.cells).for_each(|(s, c)| *s |= *c == Cell::Kept);
     fill_edges(solid, m);
@@ -868,7 +872,25 @@ fn tidy(solid: &mut Vec<bool>, m: &Model, l: &Light) {
             let may: Vec<bool> = m.cells.iter().zip(&m.apart).map(|(c, a)| *c != Cell::Off && !a).collect();
             let was: Vec<bool> = solid.iter().zip(&m.apart).map(|(s, a)| *s && !a).collect();
             let mut made = was.clone();
-            printing::Holds::new(m.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).carry(&mut made, &kept, &may);
+            printing::Holds::new(m.dims, b.axis, if b.down { -1 } else { 1 }, b.overhang).carry(&mut made, &kept, &may, wide).into_iter().for_each(|p| posts.push(p.map(|e| middle(e, m.dims))));
+            // what the printer needs beneath can have made a member narrow where it begins: it gets its thickness back
+            let stays: Vec<bool> = m.cells.iter().map(|c| *c == Cell::Kept).collect();
+            for e in super::measure::thin_cells(&made, m.dims, 2.0 * wide, &stays) {
+                if !thick.contains(&e) {
+                    thick.insert(e);
+                    // where its middle lies between cells it goes to the side on which the least has to be added
+                    let even = (2.0 * wide).round() as usize % 2 == 0;
+                    let sides = (0..if even { 8 } else { 1 }).map(|s| middle(e, m.dims) + if even { DVec3::new((s % 2) as f64, (s / 2 % 2) as f64, (s / 4) as f64) - 0.5 } else { DVec3::ZERO });
+                    // but in from the edge of the room, with as little of it as can be where nothing may be
+                    let far = DVec3::from_array(m.dims.map(|n| n as f64)) - 0.5 - wide;
+                    let sides = sides.map(|at| at.min(far).max(DVec3::splat(wide - 0.5)));
+                    // (the eight cells round a corner are 0.87 from it)
+                    let r = if even { wide.max(0.87) } else { wide };
+                    let Some((_, at)) = sides.map(|at| ([ball(at, m.dims, r).filter(|q| !may[*q] && !made[*q]).count(), ball(at, m.dims, r).filter(|q| may[*q] && !made[*q]).count()], at)).reduce(|a, b| if b.0 < a.0 { b } else { a }) else { continue };
+                    posts.push([at, at]);
+                    ball(at, m.dims, r).filter(|q| may[*q]).for_each(|q| made[q] = true);
+                }
+            }
             if made == was {
                 break;
             }
@@ -877,6 +899,41 @@ fn tidy(solid: &mut Vec<bool>, m: &Model, l: &Light) {
         }
         falls.iter().for_each(|e| solid[*e] = false);
     }
+    posts
+}
+
+/// Where the middle of a cell is, in cells from the middle of the first.
+fn middle(e: usize, n: [usize; 3]) -> DVec3 {
+    DVec3::new((e % n[0]) as f64, (e / n[0] % n[1]) as f64, (e / n[0] / n[1]) as f64)
+}
+
+/// The cells whose middle is no further than `r` from `at`.
+fn ball(at: DVec3, n: [usize; 3], r: f64) -> impl Iterator<Item = usize> {
+    let (lo, hi) = ((at - r).ceil().max(DVec3::ZERO), (at + r).floor());
+    let range = move |a: usize| lo[a] as usize..((hi[a] + 1.0).max(0.0) as usize).min(n[a]);
+    range(2).flat_map(move |k| range(1).flat_map(move |j| range(0).map(move |i| (k * n[1] + j) * n[0] + i))).filter(move |e| middle(*e, n).distance_squared(at) <= r * r + 1e-9)
+}
+
+/// The filtered field with posts in it as thick as a member, so that they come out of it as thick as any other when it is made smooth.
+fn with_posts(soft: &[f64], posts: &[[DVec3; 2]], m: &Model, l: &Light, cell: f64, at: f64) -> Vec<f64> {
+    let mut out = soft.to_vec();
+    let n = m.dims;
+    let (half, over) = (l.member / 2.0 / cell, l.member / PLATE / cell);
+    for [p, q] in posts {
+        let (p, q) = (*p, *q);
+        let (lo, hi) = ((p.min(q) - half - 1.0).max(DVec3::ZERO), p.max(q) + half + 1.0);
+        for k in lo.z.ceil() as usize..=(hi.z as usize).min(n[2] - 1) {
+            for j in lo.y.ceil() as usize..=(hi.y as usize).min(n[1] - 1) {
+                for i in lo.x.ceil() as usize..=(hi.x as usize).min(n[0] - 1) {
+                    let c = DVec3::new(i as f64, j as f64, k as f64);
+                    let t = ((c - p).dot(q - p) / (q - p).length_squared().max(1e-9)).clamp(0.0, 1.0);
+                    let e = (k * n[1] + j) * n[0] + i;
+                    out[e] = out[e].max(at + (half - (c - p.lerp(q, t)).length()) / over);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The finished design in an ordinary study. Often it is only a few cells that have too much stress, and the search takes many
@@ -886,21 +943,29 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
     let soft = m.soft(x);
     let density = m.shaped_at(&soft, sharp, at, false).density;
     let mut solid: Vec<bool> = density.iter().map(|d| *d >= full).collect();
-    tidy(&mut solid, m, l);
-    let (first, mut hot) = look_at(p, l, m, &soft, &density, solid.clone(), at, origin, whole, still, steps)?;
+    let wide = l.member / 2.0 / p.cell;
+    let mut posts = tidy(&mut solid, m, l, wide);
+    let (first, mut hot) = look_at(p, l, m, &with_posts(&soft, &posts, m, l, p.cell, at), &density, solid.clone(), at, origin, whole, still, steps)?;
     if first.holds || l.weighs.is_some() || !first.rest {
         return Ok(first);
     }
     let mass = first.mass;
-    for _ in 0..MENDED {
+    let start = (solid.clone(), posts.clone(), hot.clone());
+    let mut round = 0;
+    while round < GENTLE + MENDED {
         let n = m.dims;
+        // a little round them first; where that does not do in a few times, all round them, from the start
+        if round == GENTLE {
+            (solid, posts, hot) = start.clone();
+        }
+        let near = |d: i64| round >= GENTLE || (d % 3 - 1).abs() + (d / 3 % 3 - 1).abs() + (d / 9 - 1).abs() < 2;
         let was = solid.clone();
         let mut groups = std::collections::HashSet::new();
         for e in &hot {
             let at = [e % n[0], e / n[0] % n[1], e / n[0] / n[1]].map(|v| v as i64);
             for d in 0..27i64 {
                 let q = [at[0] + d % 3 - 1, at[1] + d / 3 % 3 - 1, at[2] + d / 9 - 1];
-                if (0..3).all(|a| q[a] >= 0 && q[a] < n[a] as i64) {
+                if near(d) && (0..3).all(|a| q[a] >= 0 && q[a] < n[a] as i64) {
                     let e = ((q[2] as usize) * n[1] + q[1] as usize) * n[0] + q[0] as usize;
                     if m.cells[e] != Cell::Off {
                         solid[e] = true;
@@ -913,15 +978,24 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
         if let Some(g) = &m.groups {
             (0..solid.len()).filter(|e| m.cells[*e] != Cell::Off && groups.contains(&g[*e])).for_each(|e| solid[e] = true);
         }
-        tidy(&mut solid, m, l);
+        posts.extend(tidy(&mut solid, m, l, wide));
+        round += 1;
         if solid == was {
+            if round <= GENTLE {
+                round = GENTLE;
+                continue;
+            }
             break;
         }
-        let (found, more) = look_at(p, l, m, &soft, &density, solid.clone(), at, origin, whole, still, steps)?;
+        let (found, more) = look_at(p, l, m, &with_posts(&soft, &posts, m, l, p.cell, at), &density, solid.clone(), at, origin, whole, still, steps)?;
         if found.holds {
             return Ok(Lightest { before: Some(first.checked), ..found });
         }
         if !found.rest || found.mass > HEAVIER * mass || more.is_empty() {
+            if round <= GENTLE {
+                round = GENTLE;
+                continue;
+            }
             break;
         }
         hot = more;
@@ -1393,7 +1467,8 @@ mod tests {
             assert!(r.holds);
             (area, r)
         };
-        let (known, weak) = (of(0, Some(1.0)).0, of(0, Some(0.5)));
+        let (known, weak) = (of(0, Some(1.0)), of(0, Some(0.5)));
+        let known = known.0;
         assert!(known < 150.0 && weak.0 >= 160.0 && weak.0 < 260.0, "{known} {}", weak.0);
         // 125 MPa halved, and the safety is that across the layers
         let c = &weak.1.checked[0];

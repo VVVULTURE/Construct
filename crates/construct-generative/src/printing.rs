@@ -305,27 +305,76 @@ impl Holds {
         self.on_plate(e) || self.sides.iter().any(|s| self.way(e, *s, |q| solid[q]))
     }
 
-    /// Puts cells beneath those of `kept` that nothing holds, down to what is held or the plate, where `may` allows.
-    pub fn carry(&self, solid: &mut [bool], kept: &[bool], may: &[bool]) {
-        // from the top down: what is put beneath one has to be held as well
-        let layer = |e: usize| { let k = e / [1, self.n[0], self.n[0] * self.n[1]][self.axis] % self.n[self.axis]; if self.up > 0 { k } else { self.n[self.axis] - 1 - k } };
+    /// Puts posts beneath those of `kept` that nothing holds, where `may` allows: each goes the way that takes the least down to what
+    /// is there, leaning over to it as far as is allowed, or to the plate, and is `wide` cells to each side of its middle. Gives the
+    /// middles of the posts, from cell to cell.
+    pub fn carry(&self, solid: &mut [bool], kept: &[bool], may: &[bool], wide: f64) -> Vec<[usize; 2]> {
+        let step = [1, self.n[0], self.n[0] * self.n[1]][self.axis];
+        let layer = |e: usize| { let k = e / step % self.n[self.axis]; if self.up > 0 { k } else { self.n[self.axis] - 1 - k } };
         let mut can: Vec<bool> = vec![false; solid.len()];
         let mut order: Vec<usize> = (0..solid.len()).collect();
         order.sort_by_key(|e| layer(*e));
         for e in &order {
             can[*e] = kept[*e] || may[*e] && self.held(&can, *e);
         }
-        let mut wants = kept.to_vec();
-        for e in order.iter().rev() {
-            if !wants[*e] || self.held(solid, *e) {
+        let solid0 = solid.to_vec();
+        let r = wide.floor() as i64;
+        let disc: Vec<[i64; 2]> = (-r..=r).flat_map(|a| (-r..=r).map(move |b| [a, b])).filter(|[a, b]| ((a * a + b * b) as f64).sqrt() <= wide).collect();
+        let around = |e: usize, up: i64| {
+            let at = [(e % self.n[0]) as i64, (e / self.n[0] % self.n[1]) as i64, (e / self.n[0] / self.n[1]) as i64];
+            disc.iter().filter_map(move |d| {
+                let mut q = at;
+                q[self.axis] += self.up * up;
+                q[(self.axis + 1) % 3] += d[0];
+                q[(self.axis + 2) % 3] += d[1];
+                (0..3).all(|a| q[a] >= 0 && q[a] < self.n[a] as i64).then(|| ((q[2] as usize) * self.n[1] + q[1] as usize) * self.n[0] + q[0] as usize)
+            })
+        };
+        // how much of a post there would be cut off by where nothing may be
+        let cut = |e: usize| disc.len() - around(e, 0).filter(|q| may[*q] || solid0[*q]).count();
+        let mut posts = Vec::new();
+        // the lowest first: what is put beneath it may hold those over it
+        for start in order.iter().copied().filter(|e| kept[*e]) {
+            if self.held(solid, start) {
                 continue;
             }
-            if let Some(side) = self.sides.iter().find(|s| self.way(*e, **s, |q| solid[q] || can[q])) {
-                for q in (1..=if *side != [0, 0] { self.deep } else { 1 }).filter_map(|k| self.down(*e, *side, k)).filter(|q| q != e) {
-                    (solid[q], wants[q]) = (true, true);
+            // the least that has to be added, and then the shortest way
+            let mut best: std::collections::HashMap<usize, (usize, usize)> = [(start, (0, start))].into();
+            let mut todo = std::collections::BinaryHeap::from([std::cmp::Reverse((0usize, start))]);
+            let mut end = None;
+            while let Some(std::cmp::Reverse((cost, e))) = todo.pop() {
+                if cost > best[&e].0 {
+                    continue;
+                }
+                if e != start && solid[e] || self.held(solid, e) {
+                    end = Some(e);
+                    break;
+                }
+                for side in &self.sides {
+                    if !self.way(e, *side, |q| solid[q] || can[q]) {
+                        continue;
+                    }
+                    let cells: Vec<usize> = (1..=if *side != [0, 0] { self.deep } else { 1 }).filter_map(|k| self.down(e, *side, k)).filter(|q| *q != e).collect();
+                    let Some(last) = cells.last().copied() else { continue };
+                    let cost = cost + cut(last) * 32 / disc.len() + cells.iter().filter(|q| !solid[**q]).count() * 16 + (side[0].abs() + side[1].abs()) as usize;
+                    if best.get(&last).is_none_or(|b| cost < b.0) {
+                        best.insert(last, (cost, e));
+                        todo.push(std::cmp::Reverse((cost, last)));
+                    }
                 }
             }
+            let Some(mut e) = end else { continue };
+            while e != start {
+                let over = best[&e].1;
+                posts.push([over, e]);
+                // all layers from the one over it down to this, as wide as a post in each
+                for k in 0..(layer(over) - layer(e)) as i64 {
+                    around(e, k).for_each(|q| solid[q] |= may[q]);
+                }
+                e = over;
+            }
         }
+        posts
     }
 }
 
@@ -338,6 +387,41 @@ pub fn unheld(solid: &[bool], n: [usize; 3], axis: usize, up: i64, overhang: f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One held cell high in an empty room, at its edge: the post beneath is as wide as asked in every layer, leans in from the edge
+    /// to be so, and joins a bar that is there where that takes less than going down to the plate.
+    #[test]
+    fn a_post_is_as_thick_as_a_member() {
+        let n = [20, 20, 16];
+        let at = |x: usize, y: usize, z: usize| (z * n[1] + y) * n[0] + x;
+        let (mut kept, may) = (vec![false; 6400], vec![true; 6400]);
+        kept[at(0, 10, 15)] = true;
+        let layer = |s: &[bool], z: usize| (0..400).filter(|c| s[z * 400 + c]).count();
+        let mut solid = kept.clone();
+        let posts = Holds::new(n, 2, 1, 45.0).carry(&mut solid, &kept, &may, 2.0);
+        // 13 cells are no further than two from the middle one
+        assert!(posts.len() == 15 && (0..=11).all(|z| layer(&solid, z) == 13), "{:?}", (0..16).map(|z| layer(&solid, z)).collect::<Vec<_>>());
+        assert!(unheld(&solid, n, 2, 1, 45.0).iter().all(|e| !kept[*e]));
+        let mut solid = kept.clone();
+        (0..=12).for_each(|z| (4..8).for_each(|x| (8..12).for_each(|y| solid[at(x, y, z)] = true)));
+        Holds::new(n, 2, 1, 45.0).carry(&mut solid, &kept, &may, 2.0);
+        assert!((0..8).all(|z| layer(&solid, z) == 16), "{:?}", (0..16).map(|z| layer(&solid, z)).collect::<Vec<_>>());
+    }
+
+    /// Bars of one to four cells, where four are asked for: those of one and two are thin, wherever they go, and three may be what
+    /// is left of four.
+    #[test]
+    fn thin_members_are_found_in_cells() {
+        let n = [24; 3];
+        for (wide, thin) in [(1, true), (2, true), (3, false), (4, false)] {
+            for axis in 0..3 {
+                let solid: Vec<bool> = (0..13824).map(|e| { let at = [e % 24, e / 24 % 24, e / 576]; (0..3).all(|a| a == axis || (8..8 + wide).contains(&at[a])) }).collect();
+                let found = crate::measure::thin_cells(&solid, n, 4.0, &vec![false; 13824]);
+                assert!(found.is_empty() != thin && found.iter().all(|e| solid[*e]), "{wide} {axis}: {}", found.len());
+                assert!(crate::measure::thin_cells(&solid, n, 4.0, &solid).is_empty());
+            }
+        }
+    }
 
     /// A table: a post 2 wide under a top 10 wide. At 45° each layer may reach one cell further,
     /// so of the top only the post and one cell each side stay; on its head all of it stays.

@@ -1,5 +1,7 @@
 //! Studies that join places, saved in a design and worked out from it.
 
+mod cuts;
+
 use construct_model::command::{Command, History};
 use construct_model::engine::{Engine, Scene};
 use construct_model::generative::*;
@@ -591,9 +593,9 @@ fn every_way_of_making_is_asked_for_and_told() {
         // kept with the design
         assert_eq!(serde_json::from_str::<construct_model::generative::JoinOutcome>(&serde_json::to_string(&o).unwrap()).unwrap(), o);
     }
-    // without a machine nothing has to be said, not even a thickness: it is what the cells can tell
+    // without a machine nothing has to be said but how thick it came out, not even a thickness: it is what the cells can tell
     let o = run(&mut doc, Made::Unrestricted, "");
-    assert!(o.failed.is_empty() && o.process.is_empty(), "{}", o.failed);
+    assert!(o.failed.is_empty() && matches!(&o.process[..], [p] if p.starts_with("Its thinnest member is")), "{} {:?}", o.failed, o.process);
 }
 
 /// The volume of a mesh outside of boxes, in columns 0.2 mm apart along z.
@@ -646,7 +648,7 @@ fn what_is_outside_of_boxes_is_measured() {
 /// A print that has to climb 20 mm in 44: made smooth it is no heavier than its cells, and both it and the solid keep the angle,
 /// but for narrow strips where arches close. It came out at 298 g for 195 g of cells once, as all of it was made fuller for a few
 /// places with too much stress, and the search shot far over for the same reason.
-fn a_print_is_light(lowest: &str, most: f64) {
+fn a_print_is_light(lowest: &str, most: f64, places_too: bool) {
     let (mut doc, mut h) = (Document::new("p"), History::new());
     let a = add(&mut doc, &mut h, ["6", "20", "10"], ["0", "0", "0"]);
     let b = add(&mut doc, &mut h, ["6", "20", "10"], ["50", "0", "20"]);
@@ -657,6 +659,7 @@ fn a_print_is_light(lowest: &str, most: f64) {
         room: JoinRoom::Round("5".into()),
         cell: "2".into(),
         wishes: Wishes { made: construct_io::generative::made_of(&format!("print:z={lowest}")).unwrap(), member: "4 mm".into(), steps: 250, ..Default::default() },
+        places_too,
         ..Default::default()
     };
     doc.joins = vec![s.clone()];
@@ -683,6 +686,17 @@ fn a_print_is_light(lowest: &str, most: f64) {
     println!("   solid {:.1} g {:?}", p.form.mass, p.measured);
     // the solid keeps the angle; that its places, which are not printed with it, would hang as one with it is told, and nothing else
     let (places, part): (Vec<_>, Vec<_>) = p.measured.iter().partition(|m| m.said.contains("as one with its places"));
+    let (thin, part): (Vec<_>, Vec<_>) = part.into_iter().partition(|m| m.thinnest.is_some());
+    // what the smooth part and the solid stand on is as thick as members have to be, but for the cell that smoothing can take
+    let legs = [&mesh, &p.form.mesh].map(|m| cuts::thinnest_leg(m, -14.0, 28.0, 4.0));
+    println!("   thinnest leg of the smooth part and of the solid {legs:?}, measured {:.1} and {thin:?}", o.thinnest);
+    assert!(legs.iter().all(|l| l.is_none_or(|l| l.0 > 2.0)) && thin.len() == 1);
+    // and nowhere, at no slant, is it thinner than smoothing and the measuring itself may take
+    assert!(o.process.iter().any(|p| p.starts_with("Its thinnest member is")) && thin[0].keeps, "{} {thin:?}", o.thinnest);
+    if places_too {
+        assert!(places.iter().all(|m| !m.said.contains("hang in the air")), "{places:?}");
+        return;
+    }
     assert!(places.len() == 2 && places.iter().all(|m| m.supports));
     // (it is a cage of large faces and has no ridges: where arches close some patches of it are up to 3 mm wide, which is more than
     // counts as bridged. That is told as well)
@@ -693,19 +707,25 @@ fn a_print_is_light(lowest: &str, most: f64) {
 #[test]
 #[ignore = "a minute and a half optimised"]
 fn a_print_from_30_degrees_is_light() {
-    a_print_is_light("30", 80.0);
+    a_print_is_light("30", 80.0, false);
 }
 
 #[test]
 #[ignore = "three minutes optimised"]
 fn a_print_from_45_degrees_is_light() {
-    a_print_is_light("45", 100.0);
+    a_print_is_light("45", 100.0, false);
+}
+
+#[test]
+#[ignore = "three minutes optimised"]
+fn a_print_with_its_places_stands_on_members() {
+    a_print_is_light("45", 140.0, true);
 }
 
 #[test]
 #[ignore = "three minutes optimised"]
 fn a_print_from_60_degrees_is_light() {
-    a_print_is_light("60", 110.0);
+    a_print_is_light("60", 110.0, false);
 }
 
 /// Results of searches that were kept with the program of e41c093 (0.1.0.240) open with the shape they had, to which their figures

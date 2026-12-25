@@ -458,12 +458,14 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
             o.process_off = measured.iter().any(|m| !m.keeps);
             o.supports = measured.iter().any(|m| m.supports);
             o.smoothing = 1;
+            let thin = measured.iter().find_map(|m| m.thinnest);
             o.process = measured.into_iter().map(|m| m.said).collect();
             let a = &r.outcome;
             (o.holds, o.settled, o.steps, o.pieces) = (r.holds, a.why == Why::Settled, a.steps, a.pieces);
             o.volume = a.solid.iter().filter(|s| **s).count() as f64 * a.cell.powi(3);
             o.mass = o.volume * j.material.density / 1000.0;
-            o.thinnest = a.thinnest(j.member);
+            // of the finished surface; of the cells where there is none
+            o.thinnest = thin.unwrap_or_else(|| a.thinnest(j.member));
             o.hanging = construct_generative::unheld(&a.solid, a.dims, 2, 1, 45.0).len();
             // of made-up loads no figure is told
             o.cases = if s.unloaded { vec![] } else { figures(&j, &r.checked) };
@@ -544,7 +546,7 @@ pub fn outcome_solid(scene: &Scene, doc: &Document, o: &JoinOutcome, keep: bool,
     let (s, j, q, light, found) = again(scene, doc, o)?;
     let mut p = into_solid(scene, doc, (&s, &j, &q, &light), &found, keep, stop, look)?;
     if let Some(o) = older(scene, doc, o) {
-        p.measured.insert(0, construct_generative::Measured { said: o.said, off: 0.0, keeps: !o.useless, supports: false });
+        p.measured.insert(0, construct_generative::Measured { said: o.said, off: 0.0, keeps: !o.useless, supports: false, thinnest: None });
     }
     Ok(p)
 }

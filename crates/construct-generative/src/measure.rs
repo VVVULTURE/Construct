@@ -15,6 +15,8 @@ pub struct Measured {
     pub keeps: bool,
     /// Whether it says that a print needs supports.
     pub supports: bool,
+    /// What it says is how thick (mm) the thinnest place is.
+    pub thinnest: Option<f64>,
 }
 
 /// Walls that miss their angle by this together are as good as none (a share of all walls).
@@ -136,7 +138,7 @@ fn low_walls(m: &TriMesh, up: DVec3, over: f64, lowest: f64, held: &dyn Fn(DVec3
 
 fn keeps_or(off: f64, all: f64, fine: String, wrong: String) -> Measured {
     let keeps = off <= HARDLY * all;
-    Measured { said: if keeps { fine } else { wrong }, off, keeps, supports: false }
+    Measured { said: if keeps { fine } else { wrong }, off, keeps, supports: false, thinnest: None }
 }
 
 /// Those of `free` cells that are not bridged by a short way between two that are held, in the same layer of a print that goes up
@@ -208,7 +210,7 @@ fn hangs(o: &Outcome, l: &Light) -> Option<Measured> {
     let ways: Vec<String> = other_ways_up(o, l).iter().map(|(a, down)| format!("{}{}", if *down { '-' } else { '+' }, ["x", "y", "z"][*a])).collect();
     let help = if ways.is_empty() { "No other way up is without that".to_string() } else { format!("With {} up nothing of them would hang", ways.join(" or ")) };
     let said = format!("Printing: NEEDS SUPPORTS. {off:.0} mm² of what is held, loaded or has to stay hang in the air, with no room in the part to put something beneath: {}{more}. They are there, and in the figures. {help}.", places.join("; "));
-    Some(Measured { off, keeps: false, supports: true, said })
+    Some(Measured { off, keeps: false, supports: true, thinnest: None, said })
 }
 
 /// How much of each place that is a body hangs in the air when it is printed along with the new part, as one (mm²): the undersides
@@ -232,9 +234,9 @@ pub fn with_places(j: &Join, q: &Joined, l: &Light, o: &Outcome, one: bool) -> O
     let which = all.iter().map(|(n, a)| format!("{a:.0} mm² of {n}")).collect::<Vec<_>>().join(", ");
     Some(if one || j.along {
         let help = if j.along { "Nothing in the room can be put beneath that; another way up or more room may do." } else { "Choose to print the places too, and the new part is made to hold them up." };
-        Measured { off, keeps: false, supports: true, said: format!("Printing: NEEDS SUPPORTS as one with its places: {which} hang in the air. {help}") }
+        Measured { off, keeps: false, supports: true, thinnest: None, said: format!("Printing: NEEDS SUPPORTS as one with its places: {which} hang in the air. {help}") }
     } else {
-        Measured { off, keeps: true, supports: false, said: format!("Printing: this is for the new part by itself. Printed as one with its places it would need supports: {which} hang in the air. Choose to print the places too if you want it as one.") }
+        Measured { off, keeps: true, supports: false, thinnest: None, said: format!("Printing: this is for the new part by itself. Printed as one with its places it would need supports: {which} hang in the air. Choose to print the places too if you want it as one.") }
     })
 }
 
@@ -247,6 +249,7 @@ fn low_words(low: &[Low], whole: f64, lowest: f64, of: &str) -> Measured {
     let least = low.iter().filter(|s| s.wide > narrow || wide <= HARDLY * whole).map(|s| s.least).fold(90.0, f64::min);
     let widest = low.iter().map(|s| s.wide).fold(0.0, f64::max);
     Measured {
+        thinnest: None,
         off: wide,
         keeps: wide <= HARDLY * whole,
         supports: wide > HARDLY * whole,
@@ -258,6 +261,173 @@ fn low_words(low: &[Low], whole: f64, lowest: f64, of: &str) -> Measured {
             format!("Printing{of}: {wide:.0} mm² of its walls ({:.1} %) are lower than {lowest:.0}° from the bed, down to {least:.0}°, and up to {widest:.1} mm wide: they need supports. Another {:.0} mm² lie in strips narrower than {narrow:.1} mm.", 100.0 * wide / whole, off - wide)
         },
     }
+}
+
+/// The thinnest place of a finished shape, by cutting it along x, y and z: of every outline in every cut the largest ball that fits
+/// in the shape with its middle there. A member that goes on through the cuts for as long as `member` is as thick as the largest of
+/// these on its way; what ends before that is a rounded end. Gives how thick, how exact that is, and where. Members that go
+/// through a place of `not` are left out there: a held face may be as thin as it is. What is thinner than that is exact is found, but given as nothing.
+///
+/// Not seen are a neck shorter than `member`, and a thin place in the middle of a thick outline, as a fin beside a block, unless it
+/// stands out of it along an axis.
+pub fn thinnest_place(mesh: &TriMesh, member: f64, not: &(dyn Fn(DVec3) -> bool + Sync)) -> Option<(f64, f64, DVec3)> {
+    let (lo, hi) = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(p), b.max(p)));
+    let size = hi - lo;
+    if !(size.is_finite() && size.min_element() > 0.0 && member > 0.0) {
+        return None;
+    }
+    let h = (member / 20.0).max((size.x * size.y * size.z / 8e6).cbrt());
+    // (a little beside round numbers, on which corners like to lie)
+    let from = lo - DVec3::new(0.4637, 0.5291, 0.4913) * h;
+    let n = [0, 1, 2].map(|a| (size[a] / h) as usize + 3);
+    let mut full = vec![false; n[0] * n[1] * n[2]];
+    // where the surface goes through, so that nothing is lost between the places that are looked at
+    let mut skin = full.clone();
+    for t in 0..mesh.triangle_count() {
+        let [a, b, c] = mesh.tri(t).map(|p| (p - from) / h);
+        let parts = (2.0 * (b - a).length().max((c - a).length()).max((c - b).length())).ceil().max(1.0) as usize;
+        for i in 0..=parts {
+            for j in 0..=parts - i {
+                let p = a + (b - a) * (i as f64 / parts as f64) + (c - a) * (j as f64 / parts as f64);
+                let q = [0, 1, 2].map(|a| (p[a].round().max(0.0) as usize).min(n[a] - 1));
+                skin[(q[2] * n[1] + q[1]) * n[0] + q[0]] = true;
+            }
+        }
+    }
+    // where each column goes in and out
+    let mut turns: Vec<Vec<(f64, i32)>> = vec![vec![]; n[0] * n[1]];
+    for t in 0..mesh.triangle_count() {
+        let [a, b, c] = mesh.tri(t);
+        let side = |p: DVec3, q: DVec3, x: f64, y: f64| (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
+        let area = side(a, b, c.x, c.y);
+        if area == 0.0 {
+            continue;
+        }
+        let (l, u) = ((a.min(b).min(c) - from) / h, (a.max(b).max(c) - from) / h);
+        for j in l.y.ceil().max(0.0) as usize..=(u.y as usize).min(n[1] - 1) {
+            for i in l.x.ceil().max(0.0) as usize..=(u.x as usize).min(n[0] - 1) {
+                let (x, y) = (from.x + i as f64 * h, from.y + j as f64 * h);
+                let w = [side(b, c, x, y) / area, side(c, a, x, y) / area, side(a, b, x, y) / area];
+                if w.iter().all(|w| *w >= 0.0) {
+                    turns[j * n[0] + i].push(((w[0] * a.z + w[1] * b.z + w[2] * c.z - from.z) / h, if area > 0.0 { -1 } else { 1 }));
+                }
+            }
+        }
+    }
+    for (c, mut t) in turns.into_iter().enumerate() {
+        t.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut deep = 0;
+        for w in 0..t.len().saturating_sub(1) {
+            deep += t[w].1;
+            if deep > 0 {
+                (t[w].0.ceil().max(0.0) as usize..=(t[w + 1].0.floor() as usize).min(n[2] - 1)).for_each(|k| full[k * n[0] * n[1] + c] = true);
+            }
+        }
+    }
+    let there: Vec<bool> = full.iter().zip(&skin).map(|(a, b)| *a || *b).collect();
+    let place = |e: usize| from + DVec3::new((e % n[0]) as f64, (e / n[0] % n[1]) as f64, (e / n[0] / n[1]) as f64) * h;
+    let all = ways_through(&full, &there, n, member / h, &|e| not(place(e)));
+    let (d, e) = all.into_iter().reduce(|a, b| if b.0 < a.0 { b } else { a })?;
+    Some((d * h, h, place(e)))
+}
+
+/// The cells in the middle of members that are thinner than `member` (in cells) by more than one, or than two where
+/// `member` is that. Members that go through one of
+/// `not` are left out there: a held face may be as thin as it is.
+pub(crate) fn thin_cells(solid: &[bool], n: [usize; 3], member: f64, not: &[bool]) -> Vec<usize> {
+    // each cell as eight, so that a width of two cells and one of three are told apart
+    let fine = n.map(|n| 2 * n);
+    let of = |e: usize| { let at = [e % fine[0] / 2, e / fine[0] % fine[1] / 2, e / fine[0] / fine[1] / 2]; (at[2] * n[1] + at[1]) * n[0] + at[0] };
+    let full: Vec<bool> = (0..8 * solid.len()).map(|e| solid[of(e)]).collect();
+    let mut out: Vec<usize> = ways_through(&full, &full, fine, 2.0 * member, &|e| not[of(e)]).into_iter().filter(|(d, _)| (d + 1.0) / 2.0 < (member - 1.0).max(member.min(2.0)) - 1e-9).map(|(_, e)| of(e)).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Of every outline in every cut along x, y and z that goes on for `member` cells: how thick it is at its thickest on that way, in
+/// cells, and the middle of the largest ball in it here. `there` are the cells an outline is made of, `full` those a ball may lie in.
+fn ways_through(full: &[bool], there: &[bool], n: [usize; 3], member: f64, not: &(dyn Fn(usize) -> bool + Sync)) -> Vec<(f64, usize)> {
+    let far = (0.75 * member).ceil() as i64;
+    let long = (member).round().max(1.0) as usize;
+    let step = [1, n[0], n[0] * n[1]];
+    // how far it is to the nearest empty place, squared, as far as matters: along x, then with y, then with z
+    let mut deep: Vec<i64> = full.iter().map(|f| if *f { far * far } else { 0 }).collect();
+    for a in 0..3 {
+        deep = (0..full.len())
+            .into_par_iter()
+            .map(|e| {
+                let at = (e / step[a] % n[a]) as i64;
+                if deep[e] == 0 { 0 } else { (-far..=far).map(|d| d * d + if at + d < 0 || at + d >= n[a] as i64 { 0 } else { deep[(e as i64 + d * step[a] as i64) as usize] }).min().unwrap_or(0) }
+            })
+            .collect();
+    }
+    let mut out = Vec::new();
+    for axis in 0..3 {
+        let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+        let count = n[u] * n[w];
+        // of each cut: which outline each place is in, and how wide each is and where
+        let cuts: Vec<(Vec<u32>, Vec<(f64, usize)>)> = (0..n[axis])
+            .into_par_iter()
+            .map(|k| {
+                let of_all = |c: usize| k * step[axis] + c % n[u] * step[u] + c / n[u] * step[w];
+                let is = |c: usize| there[of_all(c)];
+                let mut of = vec![0u32; count];
+                let mut all = vec![];
+                for c in 0..count {
+                    if of[c] != 0 || !is(c) {
+                        continue;
+                    }
+                    let (mut todo, mut most, mut skip) = (vec![c], (0.0f64, c), false);
+                    of[c] = all.len() as u32 + 1;
+                    while let Some(c) = todo.pop() {
+                        let (x, y) = (c % n[u], c / n[u]);
+                        let near = deep[of_all(c)];
+                        skip |= not(of_all(c));
+                        if (near as f64) > most.0 {
+                            most = (near as f64, c);
+                        }
+                        for q in [(x > 0).then(|| c - 1), (x + 1 < n[u]).then(|| c + 1), (y > 0).then(|| c - n[u]), (y + 1 < n[w]).then(|| c + n[u])].into_iter().flatten() {
+                            if of[q] == 0 && is(q) {
+                                of[q] = of[c];
+                                todo.push(q);
+                            }
+                        }
+                    }
+                    // from the middle of its places to the first empty one is half a place more than to its rim
+                    all.push((if skip { f64::INFINITY } else { (2.0 * most.0.sqrt() - 1.0).max(0.0) }, most.1));
+                }
+                (of, all)
+            })
+            .collect();
+        // which outlines of two cuts, one after the other, are over each other
+        let on: Vec<Vec<Vec<u32>>> = cuts
+            .par_windows(2)
+            .map(|p| {
+                let mut on: Vec<Vec<u32>> = vec![vec![]; p[0].1.len()];
+                for (a, b) in p[0].0.iter().zip(&p[1].0).filter(|(a, b)| **a != 0 && **b != 0) {
+                    let to = &mut on[*a as usize - 1];
+                    if !to.contains(b) {
+                        to.push(*b);
+                    }
+                }
+                on
+            })
+            .collect();
+        // the least that a member going on from here is at its thickest, one cut more each time
+        let mut now: Vec<Vec<f64>> = cuts.iter().map(|c| c.1.iter().map(|o| o.0).collect()).collect();
+        for _ in 1..long {
+            now = (0..cuts.len()).map(|k| cuts[k].1.iter().enumerate().map(|(o, c)| on.get(k).and_then(|on| on[o].iter().map(|q| now[k + 1][*q as usize - 1]).reduce(f64::min)).map_or(f64::INFINITY, |next| next.max(c.0))).collect()).collect();
+        }
+        for (k, c) in cuts.iter().enumerate() {
+            for (o, (_, at)) in c.1.iter().enumerate() {
+                if now[k][o].is_finite() {
+                    out.push((now[k][o], k * step[axis] + at % n[u] * step[u] + at / n[u] * step[w]));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A finished body with its places in it, as it will be printed: all of its walls, whoever made them.
@@ -272,6 +442,20 @@ pub fn measure_one(mesh: &TriMesh, l: &Light, cell: f64) -> Option<Measured> {
     let bed = one.positions.iter().map(|p| DVec3::from(p.map(f64::from)).dot(up)).fold(f64::INFINITY, f64::min);
     let low = low_walls(&one, up, bed + 0.05 * cell, 90.0 - b.overhang, &|_, _| false);
     Some(low_words(&low, sides(&one).iter().map(|s| s.area).sum(), 90.0 - b.overhang, " as one with its places"))
+}
+
+/// How thick the thinnest place of a finished shape is, in words. Making it smooth and measuring it take up to a cell off.
+fn thin_words(mesh: &TriMesh, l: &Light, cell: f64, not: &(dyn Fn(DVec3) -> bool + Sync)) -> Option<Measured> {
+    let (d, exact, at) = thinnest_place(mesh, l.member, not)?;
+    let is = if d < exact { format!("less than {exact:.1} mm") } else { format!("{d:.1} mm") };
+    let keeps = d + exact >= l.member - cell;
+    let said = if keeps {
+        format!("Its thinnest member is {is} thick, measured on the finished surface to {exact:.1} mm.")
+    } else {
+        let what = if d < 0.5 * l.member { "TOO THIN" } else { "Thinner than asked for" };
+        format!("{what}: a member of it is {is} thick near ({:.0}, {:.0}, {:.0}), where {} mm were asked for, measured on the finished surface. A finer detail or a larger smallest thickness helps.", at.x, at.y, at.z, l.member)
+    };
+    Some(Measured { said, off: (l.member - d).max(0.0), keeps, supports: false, thinnest: Some(d) })
 }
 
 /// A smooth part or a solid's surface between its places.
@@ -313,6 +497,7 @@ pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> 
         let (c, solid, _) = filled(j, q, o, mesh, parts);
         out.push(reached(&solid, c.dims, m, c.cell));
     }
+    out.extend(thin_words(mesh, l, o.cell, &|p| placed(p, 0.0)));
     out
 }
 
@@ -367,6 +552,31 @@ mod tests {
     use super::super::smooth::tests::*;
     use super::*;
     use crate::tests::*;
+
+    /// Bars, a plate and a ball by hand: as thick as they are, wherever they lie; a hair beside a thick bar is found, and where it is.
+    #[test]
+    fn the_thinnest_place_is_found_by_cutting() {
+        let bar = |x: f64, y: f64, d: f64| block(v(x, y, 0.0), v(x + d, y + d, 30.0));
+        let join = |all: &[TriMesh]| { let mut m = TriMesh::default(); for a in all { let n = m.positions.len() as u32; m.positions.extend(&a.positions); m.indices.extend(a.indices.iter().map(|i| i + n)); } m };
+        let of = |m: &TriMesh| { let (d, h, p) = thinnest_place(m, 4.0, &|_| false).unwrap(); println!("{d:.2} to {h:.2} at {p}"); (d, h, p) };
+        let near = |m: &TriMesh, is: f64| { let (d, h, _) = of(m); assert!((d - is).abs() < 1.6 * h, "{d} {is}") };
+        near(&bar(0.0, 0.0, 4.0), 4.0);
+        near(&block(v(0.0, 0.0, 0.0), v(40.0, 30.0, 3.0)), 3.0);
+        // leaning by 40 degrees it is cut askew, and is as thick as it is across
+        let mut lean = bar(0.0, 0.0, 4.0);
+        lean.positions.iter_mut().for_each(|p| p[0] += p[2] * 40f32.to_radians().tan());
+        near(&lean, 4.0 * 40f64.to_radians().cos());
+        // a leg of 0.7 beside two of 5 and 8 under a plate of 5
+        let table = join(&[bar(0.0, 0.0, 5.0), bar(20.0, 0.0, 8.0), bar(12.0, 12.0, 0.7), block(v(0.0, 0.0, 30.0), v(28.0, 14.0, 35.0))]);
+        let (d, h, p) = of(&table);
+        assert!((d - 0.7).abs() < 1.6 * h && (p.x - 12.3).abs() < 1.0 && (p.y - 12.3).abs() < 1.0 && p.z < 30.0, "{d} {p}");
+        // a hair of 0.05 is not lost between the places that are looked at
+        assert!(of(&join(&[bar(0.0, 0.0, 5.0), bar(20.0, 0.0, 8.0), bar(12.0, 12.0, 0.05), block(v(0.0, 0.0, 30.0), v(28.0, 14.0, 35.0))])).0 < 0.5);
+        // a ball is thin at its poles, but that is where it ends
+        let c = super::super::join::Cells { origin: v(-8.0, -8.0, -8.0), cell: 0.25, dims: [64; 3] };
+        let ball: Vec<bool> = (0..c.count()).map(|e| c.middle(c.at(e)).length() < 5.0).collect();
+        assert!(of(&shape_of(c.origin, c.cell, c.dims, &ball)).0 > 5.0);
+    }
 
     /// The largest circle in a patch: of a strip its width, of a square its side, of a strip with a wider place in it that.
     #[test]
@@ -441,7 +651,8 @@ mod tests {
             println!("free: {}", m[0].said);
             assert!(!m[0].keeps && m[0].off > 20.0);
         }
-        assert!(measure(&j, &q, &l, &r.outcome, &s.mesh).is_empty());
+        // of one without any there is nothing to say but how thick it is
+        assert!(matches!(&measure(&j, &q, &l, &r.outcome, &s.mesh)[..], [m] if m.thinnest.is_some()));
     }
 
     /// A block of 30 by 16 by 20 with a passage through it whose roof is two sides at 45° that meet 13.3 over the bed: on samples 1
