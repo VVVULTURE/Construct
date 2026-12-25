@@ -24,6 +24,8 @@ pub(super) struct JoinUi {
     which: usize,
     /// The load case on show.
     pub(super) case: usize,
+    /// The area to keep out of that has its knobs in the view.
+    pub(super) area: usize,
     /// The tool of the toolbar that was pressed.
     pressed: Option<&'static str>,
     adding: Option<Adding>,
@@ -472,6 +474,7 @@ impl App {
             mark(ui, "join-area", &r);
             if r.clicked() {
                 let (lo, hi) = between.unwrap_or((DVec3::splat(-10.0), DVec3::splat(10.0)));
+                l.area = s.areas.len();
                 s.areas.push(new_area(&s, lo, hi));
             }
         });
