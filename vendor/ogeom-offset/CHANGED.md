@@ -118,3 +118,10 @@ took minutes on a small solid with rounds. The test is `a_draft_on_a_rounded_bod
 
 Of the flat faces only what is nearer than the offset counts there: a corner that stays sharp is farther off, and right
 offsets were refused for it. The test is `a_corner_that_stays_sharp_is_no_fault`.
+
+A sweep that grows along a line that runs on into an arc (`adopted_image` in `src/sweep/skin.rs`): the border two walls share
+is read off the second wall place by place, each search starting where the last one ended, and such a search could come to
+rest far away. The border was then said to be loose by up to 13 mm, and sewing with that much slack lost whole walls: mostly
+nothing was made ("the cornered loft did not close"), and once a body with two of its six faces missing. Where a search ends
+further away than the border is known to lie, the whole wall is searched. The test is
+`a_sweep_grows_along_a_line_and_an_arc` in `construct-model/tests/lofts.rs`.

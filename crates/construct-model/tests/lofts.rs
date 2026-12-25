@@ -364,6 +364,25 @@ fn a_loft_has_ends_a_centreline_and_goes_round() {
     assert!(names.iter().all(|n| !n.contains("start") && !n.contains("end")), "{names:?}");
 }
 
+/// The middle of the profile runs on the path, so that the body holds the profile's area times the way, whatever it is turned
+/// by, and grown evenly to `scale` a third of (1 + scale + scale^2) of that. Most of these were refused, and one was made
+/// with two of its faces missing.
+#[test]
+fn a_sweep_grows_along_a_line_and_an_arc() {
+    for (twist, scale) in [(0.0, 1.8f64), (-69.7, 1.8), (-20.0, 1.8), (69.7, 1.8), (0.0, 0.5), (200.0, 1.7)] {
+        let mut p = Part::new();
+        let mut s = Sketch2d::default();
+        s.add_polygon(&[[-3.3, -2.0], [3.3, -2.0], [3.3, 2.0], [-3.3, 2.0]]);
+        let profile = p.up(0.0, s);
+        let (line, r, turn) = (23.9, 16.15, 0.6);
+        let path = p.path(OriginPlane::XZ, |s| { s.add_line_xy([0.0, 0.0], [0.0, line]); s.add_arc([r, line], r, PI - turn, PI); });
+        let way = SweepWay { twist: format!("{twist} deg"), scale: scale.to_string(), ..Default::default() };
+        let (v, body) = p.swept(profile, path, way).unwrap_or_else(|e| panic!("{twist} {scale}: {e}"));
+        near(Ok(v), 26.4 * (line + r * turn) * (1.0 + scale + scale * scale) / 3.0, 1e-5, &format!("turned by {twist}, grown to {scale}"));
+        assert_eq!(p.scene().body(body).unwrap().face_names.len(), 6);
+    }
+}
+
 #[test]
 fn a_sweep_turns_grows_and_stops() {
     let up = |p: &mut Part| p.path(OriginPlane::XZ, |s| { s.add_line_xy([0.0, 0.0], [0.0, 10.0]); });

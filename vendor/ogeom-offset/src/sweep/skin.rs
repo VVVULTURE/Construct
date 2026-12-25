@@ -973,14 +973,33 @@ fn adopted_image(
     let (curve, range) = spine_curve_of(model, edge)?;
     let mut params = Vec::with_capacity(SAMPLES as usize + 1);
     let mut image = Vec::with_capacity(SAMPLES as usize + 1);
+    // Construct: `adopt_border` has measured how far the border lies from the surface, and the edge states it.
+    let stated = model
+        .node(edge)
+        .and_then(|n| n.data().as_edge())
+        .map_or(0.0, |d| d.tolerance.get())
+        .max(tol.confusion());
     let mut guess: Option<(f64, f64)> = None;
     for step in 0..=SAMPLES {
         let t = range.0 + (range.1 - range.0) * f64::from(step) / f64::from(SAMPLES);
         let p = curve.point_at(t, tol)?;
-        let foot = match guess {
+        let mut foot = match guess {
             Some(g) => ogeom_algo::project_on_surface_from(surface, p, g, tol)?,
             None => ogeom_algo::project_on_surface(surface, p, 16, tol)?,
         };
+        // Construct: a search from the last foot can come to rest far from the nearest place. The whole surface is
+        // asked then.
+        if foot.distance > stated {
+            for around in [16, 64] {
+                let whole = ogeom_algo::project_on_surface(surface, p, around, tol)?;
+                if whole.distance < foot.distance {
+                    foot = whole;
+                }
+                if foot.distance <= stated {
+                    break;
+                }
+            }
+        }
         guess = Some(foot.parameters);
         params.push(t);
         image.push(Point2::new(foot.parameters.0, foot.parameters.1));
