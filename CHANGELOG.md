@@ -342,7 +342,8 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * Places can be joined **without giving loads**: choose "I do not know: just connect them sensibly" and take one of four shapes. Nobody knows how strong such a part is, and it says so. **Early:** it takes a quarter of an hour or more for each shape, the shapes are often rough, with coarse cells only two of the four come out, and for 3D prints the lighter ones can have pillars that end in the air: look at them before you take one.
 * Delete Face, and rounds beside free-form faces, no longer go on for minutes where a curve cannot be fitted any closer.
 * Draft on bodies with round or free-form faces is many times as fast: single steps on small bodies could take over a minute.
-* Fixed: in Simulation and Generative a text box lost the cursor after the first digit.
+* Fixed: in Simulation and Generative a text box lost the cursor after the first digit. The same with a size on the model.
+* The same search gives the same part on every computer. Before, Windows, Linux and different processors rounded a last digit differently, and a search could end at another design, as strong but not the same.
 * Construct looks for a newer version on GitHub when it starts, and downloads it into your Downloads folder **if you say so**. Its checksum has to match. It can be switched off under Edit > Preferences, and asked for under Help.
 * Fixed: Lightest left pieces floating beside the part, above all for a CNC tool. Whatever no support, load or region that has to stay is on is left out.
 * "Checking the finished shape" took minutes on one core. Strength studies of cells are now solved with coarser and coarser grids on all cores, to the same accuracy, and where a tool reaches is worked out faster, with the same result.

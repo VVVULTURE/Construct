@@ -742,7 +742,8 @@ fn kept_results_open_as_they_were() {
     let o = &doc.outcomes[0];
     assert!(o.smoothing == 0 && (o.mass - 91.54).abs() < 0.01 && construct_io::generative::stamp_now(&sc, &doc, o).as_ref() == Some(&o.stamp));
     let was = construct_io::generative::outcome_mesh(&sc, &doc, o).unwrap();
-    assert!((sizes(&was).0 - 5252.9).abs() < 0.1 && (sizes(&was).1 - 4013.5).abs() < 0.1 && was.triangle_count() == 22186, "{:?} {}", sizes(&was), was.triangle_count());
+    // (how it is cut into triangles is up to the last bits of the bodies' corners, which each system rounds its own way)
+    assert!((sizes(&was).0 - 5252.9).abs() < 0.1 && (sizes(&was).1 - 4013.5).abs() < 0.1 && (was.triangle_count() as f64 / 22186.0 - 1.0).abs() < 0.01, "{:?} {}", sizes(&was), was.triangle_count());
     // its places are bodies: they are whole in the finished part, and no cells of them are kept to count
     assert_eq!(construct_io::generative::older(&sc, &doc, o), None);
     // marked as new, it is made the new way, and stays so when it is saved
