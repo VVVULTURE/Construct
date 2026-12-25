@@ -281,7 +281,7 @@ pub fn nest_gcode(parts: &[NestPart], n: &Nest, cut: &cam::CutSettings) -> Resul
     o += "G21 G90 G17 G94\n";
     let mut len = 0.0;
     for pl in &n.placements {
-        let _ = writeln!(o, "({} #{})", parts[pl.part].name.replace(['(', ')'], ""), pl.copy + 1);
+        let _ = writeln!(o, "({} #{})", mill::plain(&parts[pl.part].name), pl.copy + 1);
         for l in &loops_of[pl.part] {
             let pts: Vec<DVec2> = l.iter().map(|q| pl.apply(*q)).collect();
             let _ = writeln!(o, "G0 X{:.3} Y{:.3}\nM3 S{:.0}\nG4 P{:.2}", pts[0].x, pts[0].y, cut.power, cut.pierce);

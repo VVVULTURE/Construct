@@ -63,6 +63,7 @@ fn steps<'a>(code: &'a str, known: &[f64]) -> Result<Vec<Step<'a>>, String> {
             at = to;
         }
     }
+    cam::turns(code)?;
     Ok(out)
 }
 

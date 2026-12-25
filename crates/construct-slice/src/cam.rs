@@ -94,6 +94,8 @@ pub struct Toolpath {
     pub stock_max: DVec3,
     /// Holes found for drilling: centre, diameter, bottom z.
     pub holes: Vec<(DVec2, f64, f64)>,
+    /// How many more there are that are narrower than the tool, and so are left alone.
+    pub narrow: usize,
     /// The top of all there is, clamps and the like too: rapid moves go over it.
     pub over: f64,
 }
@@ -121,6 +123,12 @@ impl MillStats {
         self.ops[kind as usize].length += length;
         self.ops[kind as usize].time_min += time;
     }
+}
+
+/// Whether a drill of `tool` goes into a hole of `hole` across: a hole of the drill's own size may measure a little less
+/// in the mesh.
+pub(crate) fn drills(tool: f64, hole: f64) -> bool {
+    hole >= tool - 0.02 * tool - 0.1
 }
 
 /// Vertical round holes: inner loops of a section that are circles, whose centre and size are
@@ -307,6 +315,8 @@ pub(crate) struct Room<'a> {
 
 /// How far the cutter stays away from what holds the part, beside it and over it (mm).
 pub(crate) const CLEAR: f64 = 1.0;
+/// How far over all there is rapid moves have to go at the least (mm).
+pub(crate) const OVER: f64 = 0.5;
 
 /// The passes that clear one height with an even load.
 #[allow(clippy::too_many_arguments)]
@@ -335,6 +345,9 @@ pub fn plan(mesh: &TriMesh, s: &MillSettings) -> Result<Toolpath, String> {
     if mesh.indices.is_empty() {
         return Err("nothing to machine".into());
     }
+    if !(s.stock_margin >= 0.0 && s.stock_top >= 0.0 && s.stock_margin.is_finite() && s.stock_top.is_finite()) {
+        return Err("the stock cannot be smaller than the part".into());
+    }
     let (lo, hi) = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(a, b), p| (a.min(p), b.max(p)));
     let (bottom, m) = (s.bottom.unwrap_or(lo.z), s.stock_margin);
     let room = Room {
@@ -358,6 +371,15 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
     let t = &s.tool;
     if !(t.diameter > 0.0 && s.stepdown > 0.0 && s.stepover > 0.0 && s.stepover <= 1.0) {
         return Err("tool diameter and stepdown must be positive and stepover between 0 and 1".into());
+    }
+    if !(s.clearance >= OVER && s.clearance.is_finite()) {
+        return Err(format!("rapid moves have to go at least {OVER} mm over all there is, not {} mm", s.clearance));
+    }
+    if !(s.spindle_rpm >= 0.5 && s.feed >= 0.5 && s.plunge_feed >= 0.5 && [s.spindle_rpm, s.feed, s.plunge_feed].iter().all(|v| v.is_finite())) {
+        return Err("the spindle's speed and the feeds have to be at least 1, or the cutter is driven in standing still".into());
+    }
+    if !(t.flute_length > 0.0 && s.allowance >= 0.0 && s.allowance.is_finite()) {
+        return Err("the length of the flutes has to be positive, and what is left on walls not negative".into());
     }
     let pos: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let (lo, hi) = pos.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(a, b), p| (a.min(*p), b.max(*p)));
@@ -526,15 +548,21 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
     let (rough, walls): (Vec<_>, Vec<_>) = per_level.into_iter().unzip();
     let mut passes: Vec<Pass> = rough.into_iter().chain(walls).flatten().collect();
     let mut holes = Vec::new();
+    let mut narrow = 0;
     if room.drill {
         let low = section_at(lo.z + 1e-3);
         let high = section_at(hi.z - 1e-3);
         holes = find_holes(&g, &low, &high, bottom, s.drill_max_diameter);
+        let all = holes.len();
+        holes.retain(|h| drills(t.diameter, h.1));
+        narrow = all - holes.len();
         if let Some(h) = &held {
-            // no hole under a clamp
+            // no hole under a clamp, nor so near that the drill's side would touch it
+            let n = (r / g.cell).ceil() as isize;
             holes.retain(|(c, _, _)| {
                 let at = ((*c - g.o) / g.cell).floor();
-                h[g.idx((at.x as usize).min(g.nx - 1), (at.y as usize).min(g.ny - 1))] < bottom
+                let near = |i: isize, j: isize| g.idx((at.x as isize + i).clamp(0, g.nx as isize - 1) as usize, (at.y as isize + j).clamp(0, g.ny as isize - 1) as usize);
+                (-n..=n).all(|j| (-n..=n).filter(|i| i * i + j * j <= n * n).all(|i| h[near(i, j)] < bottom))
             });
         }
         for (c, _, zb) in &holes {
@@ -542,7 +570,7 @@ pub(crate) fn plan_in(mesh: &TriMesh, s: &MillSettings, room: &Room) -> Result<T
         }
     }
     let over = room.fixtures.iter().flat_map(|f| &f.positions).map(|p| p[2] as f64).fold(top, f64::max);
-    Ok(Toolpath { passes, settings: s.clone(), stock_min, stock_max, holes, over })
+    Ok(Toolpath { passes, settings: s.clone(), stock_min, stock_max, holes, narrow, over })
 }
 
 /// Where the tool's centre has been, and how deep: at such a place nothing is left in its way.
@@ -711,6 +739,12 @@ pub(crate) fn cut_section(mesh: &TriMesh, s: &CutSettings) -> Vec<(DVec2, DVec2)
 pub fn profile_cut(mesh: &TriMesh, s: &CutSettings) -> Result<(Vec<Vec<DVec2>>, String, f64), String> {
     if mesh.indices.is_empty() {
         return Err("nothing to cut".into());
+    }
+    if !(s.kerf >= 0.0 && s.kerf.is_finite() && s.pierce >= 0.0 && s.pierce.is_finite()) {
+        return Err("the cut's width and the time to pierce cannot be negative".into());
+    }
+    if !(s.feed >= 0.5 && s.power >= 0.5 && s.feed.is_finite() && s.power.is_finite()) {
+        return Err("the feed and the power have to be at least 1: without a feed the beam stands still and burns".into());
     }
     let pos: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let (lo, hi) = pos.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(a, b), p| (a.min(*p), b.max(*p)));
@@ -1014,6 +1048,50 @@ impl Field {
     }
 }
 
+/// Looks that a program never cuts with a spindle that stands still or turns the wrong way (a beam without power), nor
+/// with no feed: that is no matter of the way, which is followed elsewhere, but it breaks the cutter or burns the
+/// sheet all the same. By the numbers as they are written: a speed of 0.4 is written as S0.
+pub(crate) fn turns(code: &str) -> Result<(), String> {
+    let (mut on, mut speed, mut feed, mut rapid) = (false, 0.0f64, 0.0f64, true);
+    for (n, text) in code.lines().enumerate() {
+        let words = text.split(['(', ';']).next().unwrap_or("").trim();
+        if words.starts_with(['%', 'O']) {
+            continue;
+        }
+        let bad = |why: &str| Err(format!("line {} ({}) {why}", n + 1, text.trim()));
+        let (mut moves, mut cycle) = (false, false);
+        for w in words.split_whitespace() {
+            let v: f64 = match w.get(1..).and_then(|v| v.parse().ok()) {
+                Some(v) if f64::is_finite(v) => v,
+                _ => return bad("cannot be read"),
+            };
+            match w.as_bytes()[0] {
+                b'G' if v <= 3.0 => rapid = v == 0.0,
+                b'G' if (81.0..=89.0).contains(&v) => cycle = true,
+                b'M' if v == 3.0 => on = true,
+                b'M' if v == 4.0 => return bad("turns the cutter the wrong way round"),
+                b'M' if v == 5.0 => on = false,
+                b'S' => speed = v,
+                b'F' => feed = v,
+                b'X' | b'Y' | b'Z' => moves = true,
+                _ => {}
+            }
+        }
+        if on && speed <= 0.0 {
+            return bad("starts the spindle, or the beam, with nothing: the speed has to be above 0");
+        }
+        if moves && (cycle || !rapid) {
+            if !on {
+                return bad("cuts while the spindle stands still");
+            }
+            if feed <= 0.0 {
+                return bad("cuts without a feed: that has to be above 0");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Where the machine is, from line to line.
 pub(crate) struct Machine {
     pub at: DVec3,
@@ -1137,11 +1215,12 @@ pub fn read_back(mesh: &TriMesh, tp: &Toolpath, code: &str, cell: f64, side_tole
     let mut machine = Machine { at: DVec3::new(tp.stock_min.x, tp.stock_min.y, f64::INFINITY), rapid: true };
     let mut crashes = Vec::new();
     let flat = |r: f64| Shape { r, ball: false };
-    // a hole is taken to be drilled with a drill of its size
-    let hole = |p: DVec2| tp.holes.iter().find(|h| (h.0 - p).length() < 2e-3).map(|h| flat(h.1 / 2.0));
+    // a drill of the hole's size may measure a hair more or less than it in the mesh; any other cutter counts as it is
+    let hole = |p: DVec2| tp.holes.iter().find(|h| (h.0 - p).length() < 2e-3 && drills(2.0 * r_tool, h.1) && drills(h.1, 2.0 * r_tool)).map(|h| flat(h.1 / 2.0));
     for (n, text) in code.lines().enumerate() {
         machine.line(&mut field, n as u32 + 1, text, flat(r_tool), &hole, &mut by, &mut crashes)?;
     }
+    turns(code)?;
     let stock = field.z;
     let checked = shrunk(&part, nx, ny, side_tolerance / cell);
     let area = cell * cell;
@@ -1430,5 +1509,63 @@ mod tests {
         let expect = 120.0 + std::f64::consts::TAU * 0.2 + std::f64::consts::TAU * 2.3;
         assert!((len - expect).abs() < 0.5, "cut length {len} vs {expect}");
         assert_eq!(g.matches("M3 S").count(), 2);
+    }
+
+    /// Each of these was written once, and would have broken the cutter, the part or the machine.
+    #[test]
+    fn nothing_is_cut_standing_still() {
+        let good = "G21 G90 G17 G94\nG0 Z5\nM3 S12000\nG4 P2\nG0 X0 Y0\nG1 Z-1 F200\nG1 X9 F800\nG83 X1 Y1 Z-3 R1 Q1 F100\nG80\nG0 Z5\nM5\nM30\n";
+        assert_eq!(turns(good), Ok(()));
+        for (from, to, why) in [
+            ("S12000", "S0", "above 0"), ("S12000", "S-500", "above 0"), ("S12000", "SNaN", "cannot be read"), ("M3 S12000", "", "stands still"), ("M3 ", "M4 ", "wrong way"),
+            ("F200", "F0", "without a feed"), ("F200", "", "without a feed"), ("F800", "F-800", "without a feed"), ("F100", "F0", "without a feed"), ("F800", "Finf", "cannot be read"), ("G4 P2", "M5", "stands still"),
+        ] {
+            let bad = good.replacen(from, to, 1);
+            assert!(turns(&bad).is_err_and(|e| e.contains(why)), "{from} -> {to}: {:?}", turns(&bad));
+        }
+        let part = mill::block(DVec3::ZERO, DVec3::new(20.0, 20.0, 5.0));
+        let s = MillSettings::default();
+        assert!(plan(&part, &s).is_ok());
+        for bad in [
+            MillSettings { spindle_rpm: 0.0, ..s.clone() }, MillSettings { spindle_rpm: -500.0, ..s.clone() }, MillSettings { spindle_rpm: f64::NAN, ..s.clone() }, MillSettings { spindle_rpm: 0.4, ..s.clone() },
+            MillSettings { feed: 0.0, ..s.clone() }, MillSettings { feed: -800.0, ..s.clone() }, MillSettings { feed: f64::INFINITY, ..s.clone() }, MillSettings { plunge_feed: 0.0, ..s.clone() },
+            MillSettings { clearance: 0.0, ..s.clone() }, MillSettings { clearance: -10.0, ..s.clone() }, MillSettings { stock_top: -2.0, ..s.clone() }, MillSettings { stock_margin: -1.0, ..s.clone() },
+            MillSettings { allowance: f64::NAN, ..s.clone() }, MillSettings { tool: Tool { flute_length: f64::NAN, ..s.tool.clone() }, ..s.clone() },
+        ] {
+            assert!(plan(&part, &bad).is_err(), "{bad:?}");
+        }
+        let c = CutSettings::default();
+        for bad in [CutSettings { feed: 0.0, ..c.clone() }, CutSettings { feed: -1.0, ..c.clone() }, CutSettings { power: 0.0, ..c.clone() }, CutSettings { power: f64::NAN, ..c.clone() }, CutSettings { kerf: -0.1, ..c.clone() }, CutSettings { kerf: f64::NAN, ..c.clone() }, CutSettings { pierce: -1.0, ..c.clone() }] {
+            assert!(profile_cut(&part, &bad).is_err(), "{bad:?}");
+        }
+        assert!(profile_cut(&part, &c).is_ok());
+    }
+
+    /// A 6 mm cutter was once sent into a hole of 3, and the check took it for a drill of 3.
+    #[test]
+    fn no_cutter_goes_into_a_narrower_hole() {
+        let ring = |r: f64, n: u32| (0..n).map(move |k| DVec2::from_angle(k as f64 / n as f64 * 2.0 * PI) * r + DVec2::splat(20.0));
+        // a round plate with a hole of 3
+        let n = 64;
+        let mut m = TriMesh::default();
+        for z in [0.0f32, 5.0] { for r in [15.0, 1.5] { ring(r, n).for_each(|p| m.positions.push([p.x as f32, p.y as f32, z])); } }
+        for k in 0..n {
+            let (a, b) = (k, (k + 1) % n);
+            let mut four = |a: u32, b: u32, c: u32, d: u32| m.indices.extend([a, b, c, a, c, d]);
+            four(a, b, b + 2 * n, a + 2 * n);
+            four(b + n, a + n, a + 3 * n, b + 3 * n);
+            four(b, a, a + n, b + n);
+            four(a + 2 * n, b + 2 * n, b + 3 * n, a + 3 * n);
+        }
+        let with = |d: f64| plan(&m, &MillSettings { tool: Tool { diameter: d, ..MillSettings::default().tool }, drill_max_diameter: 5.0, ..Default::default() }).unwrap();
+        let big = with(6.0);
+        assert!(big.holes.is_empty() && big.narrow == 1 && !mill_gcode(&big).0.contains("G83"));
+        let fits = with(3.0);
+        assert!(fits.holes.len() == 1 && fits.narrow == 0 && check(&m, &fits, &mill_gcode(&fits).0).unwrap().fault().is_none());
+        // and if such a program came along all the same, it is found out
+        let mut wrong = big.clone();
+        wrong.holes = fits.holes.clone();
+        wrong.passes.push(Pass { kind: MoveKind::Drill, z: 0.0, pts: vec![fits.holes[0].0], closed: false, from: None, open: false, helix: None });
+        assert!(check(&m, &wrong, &mill_gcode(&wrong).0).unwrap().fault().is_some_and(|e| e.contains("into the part")));
     }
 }

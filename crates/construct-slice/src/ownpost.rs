@@ -207,6 +207,10 @@ fn keeps(block: &str, at: At, base: Post, number: u32) -> Result<(), String> {
                     if !all.iter().any(|w| "PXU".contains(w.0) && w.1 > 0.0) {
                         return bad("G4 needs how long, as in G4 P2");
                     }
+                    // without a point P counts thousandths of a second there: the cutter would go in before it turns
+                    if base == Post::Fanuc && value('P').is_some_and(|p| p < 100.0) {
+                        return bad("P counts thousandths of a second on such machines: G4 P2000 waits for two seconds");
+                    }
                 }
                 ('G', 9.0 | 61.0) => {}
                 // the way round corners: without P LinuxCNC cuts them as far as it likes, and the program was followed exactly
@@ -441,7 +445,7 @@ mod tests {
             base: Post::Fanuc,
             start: "(FOR {design})\nG28 G91 Z0\nG90".into(),
             change: "M5\nT{number}\nM0 (put in {name}, {diameter} mm)\nG43 H{number}".into(),
-            spindle_on: "G4 P2\nM8".into(),
+            spindle_on: "G4 P2000\nM8".into(),
             spindle_off: "M9".into(),
             end: "G53 G0 Z0\nM30".into(),
             comments: Comments::Semicolon,
@@ -449,7 +453,7 @@ mod tests {
             ending: "tap".into(),
         };
         let t = p.write(PROGRAM, "Plate <1>", &cutters()).unwrap();
-        let want = "%\nO0001 ; CONSTRUCT\n; generated\nN5 G21 G90 G17 G94\nN10 G54\n; FOR Plate <1>\nN15 G28 G91 Z0\nN20 G90\n; Clear: T3 6 mm\nN25 M5\nN30 T3\nN35 M0 ; put in 6 mm _long_, 6 mm\nN40 G43 H3\nN45 G0 Z10.000\nN50 M3 S12000\nN55 G4 P2\nN60 M8\nN65 G0 X1.000 Y2.000\nN70 G1 Z-1.000 F200 ; plunge\nN75 M9\nN80 M5\n; Walls: T4 3 mm\nN85 M5\nN90 T4\nN95 M0 ; put in 3 mm, 3 mm\nN100 G43 H4\nN105 G0 Z10.000\nN110 M3 S9000\nN115 G4 P2\nN120 M8\nN125 G1 X5.000 F300\nN130 M9\nN135 M5\nN140 G53 G0 Z0\nN145 M30\n%\n";
+        let want = "%\nO0001 ; CONSTRUCT\n; generated\nN5 G21 G90 G17 G94\nN10 G54\n; FOR Plate <1>\nN15 G28 G91 Z0\nN20 G90\n; Clear: T3 6 mm\nN25 M5\nN30 T3\nN35 M0 ; put in 6 mm _long_, 6 mm\nN40 G43 H3\nN45 G0 Z10.000\nN50 M3 S12000\nN55 G4 P2000\nN60 M8\nN65 G0 X1.000 Y2.000\nN70 G1 Z-1.000 F200 ; plunge\nN75 M9\nN80 M5\n; Walls: T4 3 mm\nN85 M5\nN90 T4\nN95 M0 ; put in 3 mm, 3 mm\nN100 G43 H4\nN105 G0 Z10.000\nN110 M3 S9000\nN115 G4 P2000\nN120 M8\nN125 G1 X5.000 F300\nN130 M9\nN135 M5\nN140 G53 G0 Z0\nN145 M30\n%\n";
         assert_eq!(t, want);
         // without comments, and what the program does is as it was
         let bare = OwnPost { comments: Comments::None, numbers: 0, ..p.clone() }.write(PROGRAM, "Plate", &cutters()).unwrap();
@@ -476,12 +480,12 @@ mod tests {
         let all = Post::ALL;
         for (at, bases, text) in [
             (At::Start, &all[..], "G28 G91 Z0\nG90"), (At::Start, &all, "G91 G28 Z0\nG28 X0 Y0\nG90"), (At::Start, &all, "G91 G30 Z0\nG90"),
-            (At::Start, &all, "G53 G0 Z0\nG53 G0 X-300 Y-20"), (At::Start, &all, "g4 x2"), (At::Start, &all, "G4 P0.5"), (At::Start, &all, "G90G40G49G80"),
+            (At::Start, &all, "G53 G0 Z0\nG53 G0 X-300 Y-20"), (At::Start, &all, "g4 x2"), (At::Start, &all[..3], "G4 P0.5"), (At::Start, &[Post::Fanuc], "G4 P500"), (At::Start, &all, "G90G40G49G80"),
             (At::Start, &all, "(only words)"), (At::Start, &all, "M8 ; coolant"), (At::Start, &all, ""), (At::Start, &all, "G64 P0.01"), (At::Start, &all, "G61"), (At::Start, &all, "M0"),
             (At::Start, &[Post::LinuxCnc, Post::Grbl], "G91 G28 Z0\nG28\nG90"), (At::Start, &[Post::Fanuc, Post::Generic], "G64"),
             (At::Change, &all, "T{number} M6\nG43 H{number}"), (At::Change, &all, "M5\nT{number}\nM0 (put in {name}, {diameter} mm)\nG43 H{number}"),
             (At::Change, &all, "M9\nG49\nG91 G28 Z0\nG90\nT{number}\nM6\nG43 H{number}\nM8"), (At::Change, &all, "T{number} M6\nG91 G28 Z0\nG90\nG43 H{number}"),
-            (At::Spindle, &all, "G4 P2\nM8"), (At::Spindle, &all, "M9"), (At::Spindle, &all, "M7\nG4 P1.5"),
+            (At::Spindle, &all[..3], "G4 P2\nM8"), (At::Spindle, &all, "G4 P2000\nM8"), (At::Spindle, &all, "G4 X2"), (At::Spindle, &all, "M9"), (At::Spindle, &all[..3], "M7\nG4 P1.5"),
             (At::End, &all, "M9\nG49\nG53 G0 Z0\nM30"), (At::End, &all, "G91 G28 Z0\nG28 X0 Y0\nM30"), (At::End, &all, "M5\nM2"), (At::End, &all, "M30 (done)"),
         ] {
             for base in bases {
@@ -521,7 +525,7 @@ mod tests {
             // how the rest is read
             (Start, Post::Generic, "G91", "G90"), (Start, Post::Generic, "G28 G91 Z0", "G90"), (Start, Post::Generic, "G90 G91", "cannot both"), (Start, Post::Generic, "G20", "G20"), (Start, Post::Generic, "G55", "G55"),
             (Start, Post::Generic, "G18", "G18"), (Start, Post::Generic, "G95", "G95"), (Start, Post::Generic, "G99", "G99"), (Start, Post::Generic, "G41 D1", "G41"), (Start, Post::Generic, "G61.1", "G61.1"), (Start, Post::Generic, "G28.1", "G28.1"),
-            (Start, Post::LinuxCnc, "G64", "how far"), (Start, Post::LinuxCnc, "G64 P1", "how far"), (Start, Post::Generic, "G4", "how long"),
+            (Start, Post::LinuxCnc, "G64", "how far"), (Start, Post::LinuxCnc, "G64 P1", "how far"), (Start, Post::Generic, "G4", "how long"), (Spindle, Post::Fanuc, "G4 P2", "thousandths"),
             // what is not known, and other programs
             (Start, Post::Generic, "M98 P100", "another program"), (Start, Post::Generic, "M97 P100", "another program"), (Spindle, Post::Generic, "M99", "another program"), (Start, Post::Generic, "O100", "another program"),
             (Start, Post::Generic, "M19", "M19"), (Start, Post::Generic, "M48", "M48"), (Start, Post::Generic, "P5", "P is not"), (Start, Post::Generic, "N10 M8", "line numbers"), (Start, Post::Generic, "Q1", "Q is not"),

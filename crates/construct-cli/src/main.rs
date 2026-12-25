@@ -1752,6 +1752,9 @@ fn main() -> ExitCode {
                 st.cutting_length,
                 st.time_min
             );
+            if tp.narrow > 0 {
+                eprintln!("warning: {} hole{} narrower than the {} mm tool: not drilled", tp.narrow, if tp.narrow == 1 { " is" } else { "s are" }, m.tool.diameter);
+            }
             if let Some(h) = sheet {
                 // a cutter changed by hand is no longer the library's
                 let own = ["--tool", "--flute"].iter().any(|f| opt(&args, f).is_some());

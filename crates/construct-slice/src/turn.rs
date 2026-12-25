@@ -167,6 +167,12 @@ pub fn plan(mesh: &TriMesh, s: &TurnSettings) -> Result<TurnPath, String> {
     if !(s.nose_radius >= 0.0 && s.nose_radius.is_finite()) {
         return Err("the nose radius cannot be negative".into());
     }
+    if !(s.spindle_rpm >= 0.5 && s.spindle_rpm.is_finite() && s.rough_feed >= 0.0005 && s.finish_feed >= 0.0005 && s.rough_feed.is_finite() && s.finish_feed.is_finite()) {
+        return Err("the spindle's speed and the feeds have to be above 0, or the tool is driven in standing still".into());
+    }
+    if !(s.stock_diameter >= 0.0 && s.stock_diameter.is_finite() && s.face_stock.is_finite()) {
+        return Err("the stock's diameter cannot be negative; 0 takes the part's and 2 mm".into());
+    }
     if !(s.max_plunge_angle > 0.0 && s.max_plunge_angle <= 90.0) {
         return Err("the plunge angle must be in (0, 90] degrees".into());
     }
@@ -306,9 +312,15 @@ pub fn gcode(t: &TurnPath) -> String {
     if s.nose_radius > 0.0 {
         let _ = writeln!(o, "(tool nose radius {} mm is in the path: run it without G41/G42, tool measured at its lowest and foremost points)", s.nose_radius);
     }
+    // what the machine cannot know, and the one who stands at it has to
+    let deepest = t.finish.iter().chain(t.rough.iter().flatten()).map(|p| p.x).fold(f64::INFINITY, f64::min);
+    let _ = writeln!(o, "(Z0 is the model's origin: the part goes from Z{:.3} to Z{:.3}, the stock has to end at Z{:.3})", t.zs[0], t.zs[t.zs.len() - 1], t.z_end);
+    let _ = writeln!(o, "(the tool goes down to Z{deepest:.3}: chuck and jaws have to stay below that)");
+    o += "(written for LinuxCNC: where G7, G90 or G95 mean something else, as on many Fanuc lathes, it must not be run)\n";
     o += "G18 G21 G90 G95 G7 (XZ plane, mm, absolute, feed per rev, diameter mode)\n";
     let _ = writeln!(o, "G97 S{:.0} M3", s.spindle_rpm);
-    let _ = writeln!(o, "G0 X{safe_x:.3} Z{safe_z:.3}");
+    // away from the chuck first, then in: not slantwise from wherever it stands
+    let _ = writeln!(o, "G0 Z{safe_z:.3}\nG0 X{safe_x:.3}");
     if !t.facing.is_empty() {
         o += "(face)\n";
         for c in t.facing.chunks_exact(2) {

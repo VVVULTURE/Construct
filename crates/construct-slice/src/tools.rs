@@ -195,6 +195,10 @@ pub(crate) fn rewrite(line: &str, post: Post, o: &mut String) {
                 let _ = writeln!(o, "G1 Z{depth:.3} F{f:.0}\nG0 Z{r:.3}");
             }
         }
+    } else if let (Post::Fanuc, Some(s)) = (post, t.strip_prefix("G4 P").and_then(|s| s.parse::<f64>().ok())) {
+        // P is in thousandths of a second there and takes no decimal point: G04 P1000 waits for one second
+        // (mfgrobots.com, Fanuc G04 dwell)
+        let _ = writeln!(o, "G4 P{:.0}", s * 1000.0);
     } else if post == Post::Grbl && t == "G80" {
         // no canned cycle to cancel
     } else {
@@ -279,5 +283,9 @@ mod tests {
         assert!(fanuc.starts_with("%\nO0001") && fanuc.trim_end().ends_with('%'));
         assert!(fanuc.contains("T3 M6\nG43 H3") && fanuc.contains("G1 X1 Y2"));
         assert_eq!(post_process(g, Post::Generic, 1), g);
+        // two seconds for the spindle to come up to its speed: in thousandths for Fanuc
+        let waits = "G21 G90 G17 G94\nM3 S9000\nG4 P2\nM30\n";
+        assert!(post_process(waits, Post::Fanuc, 1).contains("\nG4 P2000\n"));
+        assert!([Post::Generic, Post::Grbl, Post::LinuxCnc].iter().all(|p| post_process(waits, *p, 1).contains("\nG4 P2\n")));
     }
 }

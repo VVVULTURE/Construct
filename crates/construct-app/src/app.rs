@@ -8677,7 +8677,7 @@ impl App {
                 match construct_slice::cam::plan(&construct_io::print_mesh(s), &self.mill_settings) {
                     Ok(tp) => {
                         let (_, st) = construct_slice::cam::mill_gcode(&tp);
-                        self.info(format!("{} passes, {} holes, about {:.1} min", tp.passes.len(), tp.holes.len(), st.time_min));
+                        self.info(format!("{} passes, {} holes, about {:.1} min{}", tp.passes.len(), tp.holes.len(), st.time_min, if tp.narrow > 0 { format!("; not drilled, as narrower than the tool: {}", tp.narrow) } else { String::new() }));
                         self.cam_rev += 1;
                         self.cam_preview = Some(tp);
                     }

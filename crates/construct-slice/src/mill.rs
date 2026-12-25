@@ -255,7 +255,7 @@ fn too_short(op: &Operation, deep: f64) -> Vec<String> {
 
 /// What goes into a comment of a program: brackets would end it, and controllers read plain
 /// letters only.
-fn plain(t: &str) -> String {
+pub(crate) fn plain(t: &str) -> String {
     t.chars().map(|c| if c.is_ascii() && !c.is_ascii_control() && !"()%;".contains(c) { c } else { '_' }).take(100).collect()
 }
 
@@ -329,7 +329,7 @@ fn plan_one(held: &Held, o: &Operation, stock: [DVec3; 2], part: [DVec3; 2], the
     };
     let tp: Toolpath = cam::plan_in(&held.part, &s, &room)?;
     // a hole narrower than the drill is none for it
-    let fits = |d: f64| d >= c.diameter - 0.02 * c.diameter - 0.1;
+    let fits = |d: f64| cam::drills(c.diameter, d);
     let holes: Vec<(DVec2, f64)> = tp.holes.iter().filter(|h| fits(h.1)).map(|h| (h.0, h.1)).collect();
     let mut tp = tp;
     tp.passes.retain(|p| p.kind != MoveKind::Drill || holes.iter().any(|h| h.0 == p.pts[0]));
@@ -390,6 +390,9 @@ pub fn work(held: &Held, ops: &[Operation], wcs: u8, post: Post, head: &[String]
     }
     if ops.is_empty() {
         return Err("there is nothing to do: no operation is on".into());
+    }
+    if !(held.clearance >= cam::OVER && held.clearance.is_finite()) {
+        return Err(format!("rapid moves have to go at least {} mm over all there is, not {} mm", cam::OVER, held.clearance));
     }
     if !(54..=59).contains(&wcs) {
         return Err(format!("the machine's coordinate systems are G54 to G59, not G{wcs}"));
@@ -693,20 +696,23 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
             }
             // heights are written to a thousandth; a finish keeps to its own tolerance
             let deep = 6e-4 + if let Kind::Finish { tolerance, .. } = o.kind { tolerance + 0.01 } else { 0.0 };
-            let worst = |what: &[f64]| {
+            let worst = |what: &[f64], hair: bool| {
                 let holes = &drilled[op.unwrap_or(from[0].1)];
                 (0..nx * ny)
                     .filter(|c| what[*c] > f64::NEG_INFINITY && what[*c] - field.z[*c] > deep)
                     .filter(|c| {
-                        // a drill in a hole of its size may take a hair off the wall
+                        // a drill in a hole of its size may take a hair off the wall, but off a clamp nothing
+                        if !hair {
+                            return true;
+                        }
                         let p = lo + DVec2::new(((c % nx) as f64 + 0.5) * cell, ((c / nx) as f64 + 0.5) * cell);
                         !holes.iter().any(|h| (h.0 - p).length() <= h.1.max(o.cutter.diameter) / 2.0 + 0.1)
                     })
                     .map(|c| (what[c] - field.z[c], c))
                     .max_by(|a, b| a.0.total_cmp(&b.0))
             };
-            for (what, into) in [(Some(&kept), "the part"), (gripped.as_ref(), "what holds it")] {
-                if let Some((d, c)) = what.and_then(|w| worst(w)) {
+            for (what, into, hair) in [(Some(&kept), "the part", true), (gripped.as_ref(), "what holds it", false)] {
+                if let Some((d, c)) = what.and_then(|w| worst(w, hair)) {
                     let at = by[c] as usize;
                     return Err(format!("{name}: {file}line {at} ({}) cuts {d:.2} mm into {into}", lines.get(at.wrapping_sub(1)).unwrap_or(&"").trim()));
                 }
@@ -717,6 +723,9 @@ fn follow(held: &Held, ops: &[Operation], drilled: &[Vec<(DVec2, f64)>], texts: 
                 part.iter_mut().zip(&field.z).for_each(|(p, z)| *p = p.min(*z));
             }
         }
+    }
+    for (n, (text, _)) in texts.iter().enumerate() {
+        cam::turns(text).map_err(|e| if texts.len() > 1 { format!("program {}, {e}", n + 1) } else { e })?;
     }
     let thinnest = ops.iter().filter(|o| matches!(o.kind, Kind::Clear { .. })).map(|o| o.cutter.diameter / 2.0).fold(f64::INFINITY, f64::min);
     let mut uncut = None;
@@ -1291,5 +1300,37 @@ mod tests {
         assert!(why(work(&held(step(), block(v(0.0, 0.0, 0.0), v(30.0, 30.0, 13.0))), &[clear(6.0, 1)], 54, Post::Generic, &[])).contains("not inside the stock"));
         let w = work(&h, &[short(clear(6.0, 1), 20.0, 10.0)], 54, Post::Generic, &[]).unwrap();
         assert!(w.done[0].notes.iter().any(|n| n.contains("10.0 mm out of its holder")), "{:?}", w.done[0].notes);
+    }
+
+    /// A clamp that is lower than the stock, on a ledge of the part: a drill whose middle clears it, but not its side, is
+    /// not sent down there, and if it is, that is found out.
+    #[test]
+    fn a_drill_keeps_its_side_off_a_clamp() {
+        // a ledge 5 high with a hole of 8 through it, beside a block 12 high
+        let (hole, n) = (DVec2::new(10.0, 15.0), 48u32);
+        let mut ledge = TriMesh::default();
+        let rim = |k: u32| hole + DVec2::from_angle(k as f64 / n as f64 * 2.0 * PI) * 4.0;
+        let out = |k: u32| { let d = DVec2::from_angle(k as f64 / n as f64 * 2.0 * PI); let t = (10.0 / d.x.abs().max(1e-9)).min(15.0 / d.y.abs().max(1e-9)); hole + d * t };
+        for z in [0.0f32, 5.0] { for f in [&out as &dyn Fn(u32) -> DVec2, &rim] { (0..n).for_each(|k| { let p = f(k); ledge.positions.push([p.x as f32, p.y as f32, z]) }); } }
+        for k in 0..n {
+            let (a, b) = (k, (k + 1) % n);
+            let mut four = |a: u32, b: u32, c: u32, d: u32| ledge.indices.extend([a, b, c, a, c, d]);
+            four(a, b, b + 2 * n, a + 2 * n);
+            four(b + n, a + n, a + 3 * n, b + 3 * n);
+            four(b, a, a + n, b + n);
+            four(a + 2 * n, b + 2 * n, b + 3 * n, a + 3 * n);
+        }
+        let part = all(&[ledge, block(v(20.0, 0.0, 0.0), v(40.0, 30.0, 12.0))]);
+        // the clamp holds the ledge, 9 high, so many mm from the hole's middle
+        let on = |far: f64| Held { fixtures: Some(block(v(0.0, 15.0 + far, 5.0), v(12.0, 30.0, 9.0))), stock: part.clone(), ..held(part.clone(), part.clone()) };
+        let drill = op("Drill", cutter(CutterKind::Drill, 8.0, 5), Kind::Drill { largest: None, peck: 2.0 });
+        assert_eq!(work(&on(6.0), &[drill.clone()], 54, Post::Generic, &[]).unwrap().done[0].holes, 1);
+        let near = work(&on(2.5), &[drill.clone()], 54, Post::Generic, &[]);
+        assert!(near.as_ref().is_err_and(|e| e.contains("no upright round hole")), "{:?}", near.map(|w| w.done[0].holes));
+        // the program for the clamp that is far enough, run with the near one
+        let w = work(&on(6.0), &[drill.clone()], 54, Post::Generic, &[]).unwrap();
+        let texts = vec![(w.programs[0].text.clone(), vec![(w.programs[0].text.lines().position(|l| l.starts_with("(Drill")).unwrap() + 1, 0)])];
+        let r = follow(&on(2.5), &[drill], &[vec![(hole, 8.0)]], &texts, bounds(&part), &AtomicBool::new(false));
+        assert!(r.as_ref().is_err_and(|e| e.contains("what holds it")), "{:?}", r.map(|_| ()));
     }
 }

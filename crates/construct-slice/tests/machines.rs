@@ -408,3 +408,33 @@ fn a_spoiled_program_is_refused_by_its_line() {
     let small = NestSettings { sheet: [100.0, 100.0], ..ns };
     refused(check::nested(&parts, &n, &small, &c, &code), "line ", "edge of the sheet");
 }
+
+/// Each of these was written once: a tool driven in while nothing turns, or rapid moves at the part's own height.
+#[test]
+fn turning_and_finishing_need_a_speed_and_a_feed() {
+    let shaft = turned(&[(0.0, 20.0), (15.0, 20.0), (15.0, 14.0), (50.0, 14.0)]);
+    let zero: [fn(&mut TurnSettings); 9] = [
+        |s| s.spindle_rpm = 0.0, |s| s.spindle_rpm = -500.0, |s| s.spindle_rpm = f64::NAN, |s| s.rough_feed = 0.0, |s| s.finish_feed = -0.1, |s| s.finish_feed = f64::INFINITY,
+        |s| s.stock_diameter = -5.0, |s| s.stock_diameter = f64::NAN, |s| s.face_stock = f64::NAN,
+    ];
+    for (k, f) in zero.iter().enumerate() {
+        let mut s = TurnSettings::default();
+        f(&mut s);
+        assert!(turn::plan(&shaft, &s).is_err(), "turning {k}");
+    }
+    let code = turn::gcode(&turn::plan(&shaft, &TurnSettings::default()).unwrap());
+    // the first move is away from the chuck, and in only after that
+    let mut moves = code.lines().filter(|l| l.starts_with("G0 "));
+    let (first, second) = (moves.next().unwrap(), moves.next().unwrap());
+    assert!(first.contains('Z') && !first.contains('X') && second.contains('X') && !second.contains('Z'), "{first} / {second}");
+
+    let step = blocks(&[0.0, 10.0, 20.0], &[0.0, 10.0, 20.0], &[0.0, 5.0, 10.0], |i, j, k| k == 0 || (i == 1 && j == 1));
+    let zero: [fn(&mut Finish3d); 7] = [
+        |s| s.spindle_rpm = 0.0, |s| s.spindle_rpm = f64::NAN, |s| s.feed = 0.0, |s| s.feed = -100.0, |s| s.plunge_feed = 0.0, |s| s.clearance = 0.0, |s| s.clearance = -20.0,
+    ];
+    for (k, f) in zero.iter().enumerate() {
+        let mut s = Finish3d { stepover: 2.0, ..Default::default() };
+        f(&mut s);
+        assert!(finish(&step, &s).is_err(), "finishing {k}");
+    }
+}

@@ -149,7 +149,7 @@ impl App {
                 for (key, label, tip, text) in [
                     ("start", "Start", "after the units and the zero are set, such as G91 G28 Z0 and in the next line G90", &mut p.start),
                     ("change", "Cutter change", "in place of the program's own: T{number} M6, or M0 to do it by hand, then G43 H{number}. Not used on GRBL, whose programs have one cutter each", &mut p.change),
-                    ("on", "Spindle on", "after the spindle starts: M8 for coolant, G4 P2 to wait", &mut p.spindle_on),
+                    ("on", "Spindle on", "after the spindle starts: M8 for coolant, G4 P2 to wait for two seconds (on Fanuc G4 P2000)", &mut p.spindle_on),
                     ("off", "Spindle off", "before it stops: M9", &mut p.spindle_off),
                     ("end", "End", "in place of M30", &mut p.end),
                 ] {
