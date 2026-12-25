@@ -466,6 +466,8 @@ fn look(m: &mut Model, x: &[f64], sharp: f64, allowed: &[f64], aim: &mut [f64], 
     Ok(Round { kept, value: value.ln(), slope, limits, compliance, solves })
 }
 
+/// How little the weight may change in six steps for a design to be done.
+const CALM: f64 = 0.02;
 /// How often the search goes back to a design it could still study.
 const BACK: usize = 8;
 
@@ -727,6 +729,14 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
                 }
                 last_safety = last_safety.max(if holds { safety } else { 0.0 });
                 lean *= (0.995 / heavy).clamp(0.9, 1.1);
+            }
+            // One that holds while its weight still swings, as it does after something was asked anew, is not the lightest yet: it is
+            // kept, and the search goes on from here with nothing asked anew
+            let calm = steady || had.len() > 5 && (had[had.len() - 6] / w.value - 1.0).abs() < CALM;
+            if share.is_none() && holds && !calm && round < ROUNDS && l.steps - steps >= wait {
+                since = 0;
+                x = next;
+                continue;
             }
             // one that misses goes on as long as there are steps
             if share.is_none() && holds && worst > 0.97 || round >= ROUNDS && best.as_ref().is_some_and(|b| b.holds) {
