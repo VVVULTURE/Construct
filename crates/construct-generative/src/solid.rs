@@ -4,7 +4,7 @@
 //! between a sample inside and one outside: four cells meet there, so all its faces have four sides.
 //! Its points are then spread evenly on the surface, and moved so that the form goes through them.
 
-use super::smooth::{Exact, FINE, FINER, FULLER, Grid, Near, crossings, filled, keeps, shaper, study};
+use super::smooth::{Exact, FINE, FINER, Grid, Near, Thicker, crossings, keeps, shaper, strengthen, study, volume_with};
 use super::*;
 use construct_form::Cage;
 
@@ -375,12 +375,9 @@ pub fn solid(j: &Join, q: &Joined, l: &Light, o: &Outcome, not: usize, stop: &At
         let at = ((p - o.origin) / o.cell).floor();
         (0..3).all(|a| at[a] >= 0.0 && at[a] < o.dims[a] as f64) && places[((at.z as usize) * o.dims[1] + at.y as usize) * o.dims[0] + at.x as usize]
     };
-    let mut last = None;
-    for by in FULLER {
-        if stop.load(Relaxed) {
-            return Err(construct_fea::STOPPED.into());
-        }
-        let s = shape(by * o.cell)?.mesh;
+    let volume_of = |mesh: &TriMesh| volume_with(j, mesh, o.cell / 10.0);
+    let make = |fuller: f64, thicker: &[Thicker]| -> Result<Formed, String> {
+        let s = shape(fuller, thicker)?.mesh;
         let model = Model::new(&s, &g, &exact, o.cell, &placed);
         let mut form = model.best(not)?;
         // a form cuts corners: it runs as much further out as its volume then lacks
@@ -403,19 +400,13 @@ pub fn solid(j: &Join, q: &Joined, l: &Light, o: &Outcome, not: usize, stop: &At
         if !form.sound() {
             return Err("no form without faults was found for this shape: use its mesh, or take a finer detail".into());
         }
-        let checked = study(j, q, l, o, &form.mesh, 1)?;
-        let holds = keeps(l, &checked);
-        last = Some((form, by * o.cell, checked, holds));
-        if holds {
-            break;
-        }
-    }
-    let (form, fuller, checked, holds) = last.ok_or("nothing is left of the part")?;
+        Ok(form)
+    };
+    let made = strengthen(j, q, l, o, &make, &|f| (&f.mesh, volume_of(&f.mesh)), stop)?;
+    let (form, fuller, checked, holds) = (made.part, made.fuller, made.checked, made.holds);
     let Formed { cage, mesh, into, off, .. } = form;
     let finer = if o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(j, q, l, o, &mesh, 2)?) } else { None };
-    let (_, all, bodies) = filled(j, q, o, &mesh, 2);
-    let new = all.iter().zip(&bodies).filter(|(a, b)| **a && !**b).count() as f64 * (o.cell / 2.0).powi(3);
-    let volume = new + j.places.iter().map(|p| if let Spot::Body(m) = &p.spot { construct_mesh::analyse(m, 45.0).volume } else { 0.0 }).sum::<f64>();
+    let volume = volume_of(&mesh);
     Ok(Solid { cage, fuller, volume, mass: volume * j.material.density / 1000.0, off, into, mesh, checked, finer_holds: finer.as_ref().map(|f| keeps(l, f)), finer, holds })
 }
 

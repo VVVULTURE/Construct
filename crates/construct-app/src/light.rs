@@ -372,6 +372,9 @@ pub(super) struct Finished {
 /// A smooth part in the place of its cells, with its own figures.
 pub(super) fn finished(r: &mut Lightest, s: construct_generative::Smooth, measured: Vec<Measured>) -> Finished {
     let mut said = format!("The shape is smooth, and the figures are those of a stress study of it with the cells it was found with. Its surface is up to {:.2} mm from theirs.", s.off);
+    if !s.thicker.is_empty() {
+        said += &format!(" It was made thicker in {} place{} where the stress was too high.", s.thicker.len(), if s.thicker.len() == 1 { "" } else { "s" });
+    }
     if s.fuller > 0.0 {
         said += &format!(" It was made {:.2} mm fuller than they are{}", s.fuller, if s.holds { ", to keep the limits." } else { ", and still does not keep the limits." });
     }
@@ -835,7 +838,7 @@ impl App {
                 let of = p.clone();
                 Ok((p, w.light, Box::new(move |r: &mut Lightest, stop: &AtomicBool| {
                     r.only_all_there();
-                    let Some(s) = construct_io::generative::smooth_part_if(&of, &asked, r, stop)? else {
+                    let Some(s) = construct_io::generative::smooth_part_if(&of, &asked, r, stop, &mut |_| true)? else {
                         return Ok(Finished { shape: r.outcome.shape(), said: format!("{STEPS} Made smooth it would not keep the limits here."), unsure: None, measured: construct_generative::measure_cells(&r.outcome, &asked) });
                     };
                     let measured = construct_generative::measure_part(&of, &asked, &r.outcome, &s.mesh);

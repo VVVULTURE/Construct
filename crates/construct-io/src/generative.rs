@@ -326,35 +326,66 @@ pub fn least_safety(s: &Smooth) -> Option<f64> {
     s.finer.as_ref()?.iter().map(|c| c.safety).reduce(f64::min)
 }
 
-/// The smooth part, with figures of its own; none where the cells keep the limits and it would not,
-/// or where there is no part that carries. An error only when stopped.
-pub fn smooth_if(j: &Join, q: &Joined, l: &Light, r: &Lightest, stop: &AtomicBool) -> Result<Option<Smooth>, String> {
-    if r.checked.iter().any(|c| !c.stress.is_finite()) {
-        return Ok(None);
-    }
-    match construct_generative::smooth(j, q, l, &r.outcome, stop) {
-        Err(e) if e == construct_fea::STOPPED => Err(e),
-        Err(_) => Ok(None),
-        Ok(s) => Ok(as_cells_say(s, r)),
-    }
+/// How often a design goes on that comes out a little too weak when it is made smooth.
+const STRONGER: usize = 3;
+
+/// The smooth part of a join, with figures of its own, see [`smooth_or_stronger`].
+pub fn smooth_if(j: &Join, q: &Joined, l: &Light, r: &mut Lightest, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Option<Smooth>, String> {
+    smooth_or_stronger(&q.problem, l, r, &|r| {
+        // as it will be read from the file, so that the shape made from that is the one looked at here
+        let a = &r.outcome;
+        let field = CellShape::new(a.origin.to_array(), a.cell, a.dims, &q.new_cells(a)).with_field(&a.field).field().ok_or("its shape cannot be kept")?;
+        r.outcome.field = field;
+        construct_generative::smooth(j, q, l, &r.outcome, stop)
+    }, stop, on)
 }
 
 /// The same for a part that material was taken from.
-pub fn smooth_part_if(p: &construct_generative::Problem, l: &Light, r: &Lightest, stop: &AtomicBool) -> Result<Option<Smooth>, String> {
-    if r.checked.iter().any(|c| !c.stress.is_finite()) {
-        return Ok(None);
-    }
-    match construct_generative::smooth_part(p, l, &r.outcome, stop) {
-        Err(e) if e == construct_fea::STOPPED => Err(e),
-        Err(_) => Ok(None),
-        Ok(mut s) => {
-            // (what is missing in the cells is missing in the smooth part as well)
-            if r.too_much_missing() {
-                (s.holds, s.finer_holds) = (false, s.finer_holds.map(|_| false));
+pub fn smooth_part_if(p: &construct_generative::Problem, l: &Light, r: &mut Lightest, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Option<Smooth>, String> {
+    smooth_or_stronger(p, l, r, &|r| construct_generative::smooth_part(p, l, &r.outcome, stop), stop, on)
+}
+
+/// Makes a design smooth; none where the cells keep the limits and it would not, or where there is no part that carries. An
+/// error only when stopped.
+///
+/// Smooth it can lack a few percent of strength in a place where it cannot get thicker. To make all of it fuller for that takes
+/// far more than a design that is as much stronger, so the search goes on for one, and `r` is that design then.
+#[allow(clippy::type_complexity)]
+fn smooth_or_stronger(p: &construct_generative::Problem, l: &Light, r: &mut Lightest, make: &dyn Fn(&mut Lightest) -> Result<Smooth, String>, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Option<Smooth>, String> {
+    let mut best: Option<(Lightest, Smooth)> = None;
+    let mut asks = l.safety;
+    for n in 0..=STRONGER {
+        if r.checked.iter().any(|c| !c.stress.is_finite()) {
+            break;
+        }
+        let mut s = match make(r) {
+            Err(e) if e == construct_fea::STOPPED => return Err(e),
+            Err(_) => break,
+            Ok(s) => s,
+        };
+        // (what is missing in the cells is missing in the smooth part as well)
+        if r.too_much_missing() {
+            (s.holds, s.finer_holds) = (false, s.finer_holds.map(|_| false));
+        }
+        let again = s.short.filter(|s| n < STRONGER && l.weighs.is_none() && *s > 0.7 * l.safety);
+        if best.as_ref().is_none_or(|b| (s.holds, -s.mass) > (b.1.holds, -b.1.mass)) {
+            best = Some((r.clone(), s));
+        }
+        let Some(short) = again else { break };
+        asks *= (l.safety / short * 1.01).clamp(1.01, 1.3);
+        match construct_generative::onward(p, &Light { safety: asks, ..l.clone() }, r, stop, on) {
+            Ok(mut next) if next.holds => {
+                next.only_all_there();
+                *r = next;
             }
-            Ok(as_cells_say(s, r))
+            Err(e) if e == construct_fea::STOPPED => return Err(e),
+            _ => break,
         }
     }
+    Ok(best.and_then(|(found, s)| {
+        *r = found;
+        as_cells_say(s, r)
+    }))
 }
 
 /// What only the cells were asked for the smooth part has from them: one piece, nothing too thick, and
@@ -382,16 +413,9 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
         let (j, q, light) = join_study(scene, doc, s)?;
         let light = Light { threads, ..light };
         let mut r = construct_generative::lightest(&q.problem, &light, stop, on)?;
-        // as it will be read from the file, so that the shape made from that is the one looked at here
+        let smooth = smooth_if(&j, &q, &light, &mut r, stop, on)?;
         let a = &r.outcome;
         let shape = CellShape::new(a.origin.to_array(), a.cell, a.dims, &q.new_cells(a)).with_field(&a.field);
-        let smooth = match shape.field() {
-            Some(f) => {
-                r.outcome.field = f;
-                smooth_if(&j, &q, &light, &r, stop)?
-            }
-            None => None,
-        };
         let measured = match &smooth {
             Some(m) => construct_generative::measure(&j, &q, &light, &r.outcome, &m.mesh),
             None => construct_generative::measure_cells(&r.outcome, &light),
@@ -416,7 +440,7 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
             o.shape = Some(shape);
             if let Some(s) = smooth {
                 (o.mass, o.volume, o.holds, o.cases) = (s.mass, s.volume, s.holds, figures(&j, &s.checked));
-                o.smooth = Some(Smoothed { fuller: s.fuller, off: s.off, finer: least_safety(&s), finer_holds: s.finer_holds });
+                o.smooth = Some(Smoothed { fuller: s.fuller, thicker: s.thicker.iter().map(|t| [t.at.x, t.at.y, t.at.z, t.by]).collect(), off: s.off, finer: least_safety(&s), finer_holds: s.finer_holds });
             }
         }
     }
@@ -446,7 +470,7 @@ pub fn time_a_step(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize,
 pub fn outcome_mesh(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<TriMesh, String> {
     let Some(how) = &o.smooth else { return outcome_cells(o).ok_or_else(|| "its shape cannot be read".into()) };
     let (_, j, q, light, found) = again(scene, doc, o)?;
-    construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller)
+    construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller, &how.thicker.iter().map(|t| construct_generative::Thicker { at: DVec3::new(t[0], t[1], t[2]), by: t[3] }).collect::<Vec<_>>())
 }
 
 /// The stress in an outcome's new part `m`, see [`construct_generative::stress_of`].

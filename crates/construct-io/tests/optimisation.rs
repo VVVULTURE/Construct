@@ -106,7 +106,7 @@ fn a_print_that_lacks_its_loaded_face_does_not_hold() {
         let l = construct_generative::Light { safety: 2.0, weighs: None, still: vec![], still_in: vec![], above: None, making, member: 4.0, thickest: None, steps: 40, threads: 4 };
         let mut r = construct_generative::lightest(&p, &l, &Default::default(), &mut |_| true).unwrap();
         r.only_all_there();
-        let s = construct_io::generative::smooth_part_if(&p, &l, &r, &Default::default()).unwrap();
+        let s = construct_io::generative::smooth_part_if(&p, &l, &mut r, &Default::default(), &mut |_| true).unwrap();
         println!("{print:?}: missing {:.3}, safety {:.2}, holds {}, smooth {:?}", r.missing, r.safety(), r.holds, s.as_ref().map(|s| s.holds));
         (r, s)
     };
@@ -127,7 +127,7 @@ fn a_print_that_lacks_its_loaded_face_does_not_hold() {
     (lost.holds, lost.checked[0].safety) = (true, 9.0);
     lost.only_all_there();
     assert!(lost.missing > 0.3 && !lost.holds && lost.missing_words().unwrap().contains("NOT those of your part"), "{}", lost.missing);
-    let s = construct_io::generative::smooth_part_if(&p, &l, &lost, &Default::default()).unwrap();
+    let s = construct_io::generative::smooth_part_if(&p, &l, &mut lost, &Default::default(), &mut |_| true).unwrap();
     assert!(s.is_none_or(|s| !s.holds && s.finer_holds != Some(true)));
     let (r, _) = found(None);
     assert!(r.missing == 0.0 && r.holds && r.missing_words().is_none());

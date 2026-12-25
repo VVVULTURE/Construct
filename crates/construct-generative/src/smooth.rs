@@ -9,6 +9,7 @@ use super::join::Cells;
 use super::*;
 use construct_mesh::cut::plane_cut;
 use construct_mesh::lattice::{depth, from_field};
+use glam::DVec2;
 
 /// The new part, smooth.
 #[derive(Debug, Clone)]
@@ -18,6 +19,8 @@ pub struct Smooth {
     /// How much fuller than the cells it had to be made to keep the limits (mm); at 0 the new part has
     /// the volume of its cells.
     pub fuller: f64,
+    /// Where it was made thicker because the stress was too high there.
+    pub thicker: Vec<Thicker>,
     /// Of the new part with the places (mm³, g).
     pub volume: f64,
     pub mass: f64,
@@ -35,6 +38,8 @@ pub struct Smooth {
     pub holds: bool,
     /// Whether the finer study keeps the limits as well.
     pub finer_holds: Option<bool>,
+    /// The safety it had before all of it had to be made fuller: a design a little stronger is much lighter than that.
+    pub short: Option<f64>,
 }
 
 /// Samples for each cell, along an edge.
@@ -45,6 +50,115 @@ pub(crate) const THINNER: [f64; 5] = [0.0, -0.05, -0.1, -0.2, -0.3];
 const FOOT: usize = 1;
 /// The first sample within the room, see [`Grid::round`].
 const ROOM: usize = 2 * FINE;
+/// A place where a part is made thicker: by so much (mm) in its middle, and less round it, to nothing [`ROUND`] cells away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thicker {
+    pub at: DVec3,
+    pub by: f64,
+}
+
+/// How far a thicker place reaches (cells).
+const ROUND: f64 = 2.5;
+
+impl Thicker {
+    fn at(&self, p: DVec3, cell: f64) -> f64 {
+        let r = (p - self.at).length_squared() / (ROUND * cell).powi(2);
+        if r < 1.0 { self.by * (1.0 - r).powi(2) } else { 0.0 }
+    }
+}
+
+/// How much thicker a part is made at a place (mm).
+pub(crate) fn more_at(thicker: &[Thicker], p: DVec3, cell: f64) -> f64 {
+    thicker.iter().map(|t| t.at(p, cell)).fold(0.0, f64::max)
+}
+
+/// So often places with too much stress are made thicker, one after the other, and by how much each time at least (cells). At
+/// most so many at once, and none by more than this.
+const TIMES: usize = 10;
+const EACH: f64 = 0.12;
+const MANY_PLACES: usize = 40;
+const THICKEST: f64 = 1.0;
+
+/// A part that was made as strong as asked, and what that took.
+pub(crate) struct Strengthened<T> {
+    pub part: T,
+    pub fuller: f64,
+    pub thicker: Vec<Thicker>,
+    pub checked: Vec<Checked>,
+    pub holds: bool,
+    /// The best safety there was before all of it was made fuller, if it had to be.
+    pub short: Option<f64>,
+}
+
+/// Makes a part, looks at it in a study, and makes it again until it keeps its limits. Where only the stress is too high, only
+/// the places where it is get thicker: often they are few, and to make all of it fuller for them can double its weight. That
+/// is done where nothing else helps. `look` gives the mesh of what was made, and its volume with its places.
+#[allow(clippy::type_complexity)]
+pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: &dyn Fn(f64, &[Thicker]) -> Result<T, String>, look: &dyn Fn(&T) -> (&TriMesh, f64), stop: &AtomicBool) -> Result<Strengthened<T>, String> {
+    let full = o.part.iter().filter(|p| **p).count() as f64 * o.cell.powi(3);
+    let fits = |volume: f64| l.weighs.is_none_or(|w| volume <= w.grams(full) * if matches!(w, Most::Grams(_)) { 1000.0 / j.material.density } else { 1.0 });
+    let halt = || if stop.load(Relaxed) { Err(construct_fea::STOPPED.to_string()) } else { Ok(()) };
+    let mut short: Option<f64> = None;
+    if l.weighs.is_none() {
+        let mut thicker: Vec<Thicker> = vec![];
+        let safety = |c: &[Checked]| c.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min);
+        for _ in 0..TIMES {
+            halt()?;
+            // (what cannot be made with these places is made fuller below)
+            let Ok(part) = make(0.0, &thicker) else { break };
+            let mut hot = vec![];
+            let checked = study_where(j, q, l, o, look(&part).0, 1, &mut hot)?;
+            if keeps(l, &checked) {
+                return Ok(Strengthened { part, fuller: 0.0, thicker, checked, holds: true, short: None });
+            }
+            // it has to be the stress alone that is wrong, and in a part that is whole
+            let other = Light { safety: 0.0, ..l.clone() };
+            if keeps(&other, &checked) {
+                short = Some(short.unwrap_or(0.0f64).max(safety(&checked)));
+            }
+            if !keeps(&other, &checked) || checked.iter().any(|c| !c.stress.is_finite()) || hot.is_empty() {
+                break;
+            }
+            hot.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.x.total_cmp(&b.0.x)).then(a.0.y.total_cmp(&b.0.y)).then(a.0.z.total_cmp(&b.0.z)));
+            let mut chosen: Vec<(DVec3, f64)> = vec![];
+            for h in hot {
+                if chosen.len() < MANY_PLACES && chosen.iter().all(|c| c.0.distance(h.0) > 1.2 * o.cell) {
+                    chosen.push(h);
+                }
+            }
+            let mut more = false;
+            for (at, over) in chosen {
+                let by = EACH * o.cell * (1.0 + 10.0 * (over - 1.0)).clamp(1.0, 3.0);
+                match thicker.iter_mut().find(|t| t.at.distance(at) < 1.2 * o.cell) {
+                    Some(t) if t.by < THICKEST * o.cell => (t.by, more) = ((t.by + by).min(THICKEST * o.cell), true),
+                    Some(_) => {}
+                    None => {
+                        thicker.push(Thicker { at, by });
+                        more = true;
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+    let mut last = None;
+    let ways: &[f64] = if l.weighs.is_some() { &THINNER } else { &FULLER };
+    for by in ways {
+        halt()?;
+        let part = make(by * o.cell, &[])?;
+        let (mesh, volume) = look(&part);
+        let checked = study(j, q, l, o, mesh, 1)?;
+        let holds = keeps(l, &checked) && fits(volume);
+        last = Some(Strengthened { part, fuller: by * o.cell, thicker: vec![], checked, holds, short });
+        if holds {
+            break;
+        }
+    }
+    last.ok_or_else(|| "nothing is left of the part".into())
+}
+
 /// How much fuller it is made, one after the other, while it misses a limit (cells).
 pub(crate) const FULLER: [f64; 7] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.45];
 /// An edge between corners on a round surface may be this far off it (mm).
@@ -129,8 +243,8 @@ fn pad_distance(s: &Spot, p: DVec3) -> Option<f64> {
 }
 
 /// The smooth surface of what [`lightest`] found for a [`join`], made so many mm fuller than its cells.
-pub fn smooth_mesh(j: &Join, q: &Joined, l: &Light, o: &Outcome, fuller: f64) -> Result<TriMesh, String> {
-    Ok(shaper(j, q, l, o, true)?(fuller)?.mesh)
+pub fn smooth_mesh(j: &Join, q: &Joined, l: &Light, o: &Outcome, fuller: f64, thicker: &[Thicker]) -> Result<TriMesh, String> {
+    Ok(shaper(j, q, l, o, true)?(fuller, thicker)?.mesh)
 }
 
 /// The surface as it was found.
@@ -139,7 +253,7 @@ pub(crate) struct Shape {
     pub hollows: usize,
 }
 
-pub(crate) type Shaper<'a> = Box<dyn Fn(f64) -> Result<Shape, String> + 'a>;
+pub(crate) type Shaper<'a> = Box<dyn Fn(f64, &[Thicker]) -> Result<Shape, String> + 'a>;
 
 /// Makes the smooth surface for any fullness in mm, with the pads of points in it or without them: then
 /// it reaches into them as it does into bodies.
@@ -206,13 +320,14 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
     let own = (lo + hi) / 2.0;
     let pads: Vec<f32> = (0..g.count()).into_par_iter().map(|e| exact.pad(c.middle(c.at(e))) as f32).collect();
     drop(counts);
-    Ok(Box::new(move |fuller| {
+    Ok(Box::new(move |fuller, thicker| {
         let level = own + fuller as f32;
+        let there: Vec<f32> = (0..g.count()).into_par_iter().map(|e| { let p = c.middle(c.at(e)); level + more_at(thicker, p, o.cell) as f32 }).collect();
         // left out they are in the way of a tool and hold up all the same, as bodies do
         let (none, both) = if with_pads { (vec![], vec![]) } else { (vec![f32::INFINITY; g.count()], bodies.iter().zip(&pads).map(|(a, b)| a.min(*b)).collect::<Vec<f32>>()) };
         let (pads, bodies) = if with_pads { (&pads, &bodies) } else { (&none, &both) };
         let make = |exact: &Exact, hold: &[f32]| {
-            let mut field: Vec<f32> = (0..g.count()).into_par_iter().map(|e| (free[e] - level).min(pads[e]).max(hold[e])).collect();
+            let mut field: Vec<f32> = (0..g.count()).into_par_iter().map(|e| (free[e] - there[e]).min(pads[e]).max(hold[e])).collect();
             made(&mut field, l, &g, bodies, pads, hold);
             let (raw, _, hollows) = from_field(&field, g.o, g.step, g.n);
             // where corners put right would fold the surface, in the crease beside a pad, they are only
@@ -223,6 +338,9 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
                 exact.correct(&mut mesh, g.step, &folds, with_pads);
                 let found = crossings(&mesh, g.step);
                 if found.is_empty() || folds.len() > 1000 || found.iter().all(|p| folds.contains(p)) {
+                    if let (Some(b), true) = (l.making.print, found.is_empty()) {
+                        ridges(&mut mesh, &Leans::new(b, o, &|p| placed_near(q, o, p)), o.cell, g.step);
+                    }
                     return Shape { mesh, hollows };
                 }
                 folds.extend(found);
@@ -248,38 +366,85 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
     }))
 }
 
+/// The volume of a new part with its places: a body counts by its exact shape, of `mesh` what is beside the bodies, and of
+/// pads what is beside both. In columns `step` apart, along which it is exact.
+///
+/// Counting cells as wide as the grid the mesh was made on says up to 5 % too much, as its walls keep to that grid.
+pub(crate) fn volume_with(j: &Join, mesh: &TriMesh, step: f64) -> f64 {
+    let bodies: Vec<&TriMesh> = j.places.iter().filter_map(|p| if let Spot::Body(m) = &p.spot { Some(m) } else { None }).collect();
+    let own: f64 = bodies.iter().map(|m| construct_mesh::analyse(m, 45.0).volume).sum();
+    let pads: Vec<(&Spot, DVec3, DVec3)> = j.places.iter().filter(|p| pad_distance(&p.spot, DVec3::ZERO).is_some()).filter_map(|p| if let [a, b] = extent_of(&p.spot)[..] { Some((&p.spot, a, b)) } else { None }).collect();
+    let (lo, hi) = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).chain(pads.iter().flat_map(|p| [p.1, p.2])).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(p), b.max(p)));
+    if !(hi - lo).is_finite() {
+        return own;
+    }
+    // (a little beside the middle, as corners like to be on round numbers)
+    let from = lo.truncate() + DVec2::new(0.4637, 0.5291) * step;
+    let [nx, ny] = [hi.x - from.x, hi.y - from.y].map(|d| (d / step).floor().max(0.0) as usize + 1);
+    // where each column goes in and out: of the part, and of any body
+    let mut turns: Vec<Vec<(f64, i32, i32)>> = vec![vec![]; nx * ny];
+    for (m, body) in std::iter::once((mesh, false)).chain(bodies.iter().map(|m| (*m, true))) {
+        for t in m.indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| DVec3::from(m.positions[t[k] as usize].map(f64::from)));
+            let side = |p: DVec3, q: DVec3, at: DVec2| (q.truncate() - p.truncate()).perp_dot(at - p.truncate());
+            let area = side(a, b, c.truncate());
+            if area == 0.0 {
+                continue;
+            }
+            let (l, h) = (a.min(b).min(c), a.max(b).max(c));
+            let range = |l: f64, h: f64, from: f64, n: usize| (((l - from) / step).ceil().max(0.0) as usize)..(((h - from) / step).floor() + 1.0).clamp(0.0, n as f64) as usize;
+            for y in range(l.y, h.y, from.y, ny) {
+                for x in range(l.x, h.x, from.x, nx) {
+                    let at = from + DVec2::new(x as f64, y as f64) * step;
+                    let w = [side(b, c, at) / area, side(c, a, at) / area, side(a, b, at) / area];
+                    if w.iter().all(|w| *w >= 0.0) {
+                        let way = if area > 0.0 { -1 } else { 1 };
+                        turns[y * nx + x].push((w[0] * a.z + w[1] * b.z + w[2] * c.z, if body { 0 } else { way }, if body { way } else { 0 }));
+                    }
+                }
+            }
+        }
+    }
+    let mut long = 0.0;
+    for (k, t) in turns.iter_mut().enumerate() {
+        t.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut part, mut body) = (0, 0);
+        for w in 0..t.len().saturating_sub(1) {
+            (part, body) = (part + t[w].1, body + t[w].2);
+            if part > 0 && body <= 0 {
+                long += t[w + 1].0 - t[w].0;
+            }
+        }
+        // the pads are in the mesh, or belong to it all the same
+        let at = from + DVec2::new((k % nx) as f64, (k / nx) as f64) * step;
+        for (n, (_, l, h)) in pads.iter().enumerate().filter(|(_, p)| at.x >= p.1.x && at.y >= p.1.y && at.x <= p.2.x && at.y <= p.2.y) {
+            for i in 0..((h.z - l.z) / step).ceil() as usize {
+                let z = l.z + (i as f64 + 0.5) * step;
+                let of = |p: &Spot| pad_distance(p, at.extend(z)).is_some_and(|d| d < 0.0);
+                let (part, body) = t.iter().take_while(|t| t.0 < z).fold((0, 0), |s, t| (s.0 + t.1, s.1 + t.2));
+                if of(pads[n].0) && part <= 0 && body <= 0 && !pads[..n].iter().any(|p| of(p.0)) {
+                    long += step;
+                }
+            }
+        }
+    }
+    own + long * step * step
+}
+
 /// Smooths what [`lightest`] found for a [`join`], and works its figures out again.
 pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -> Result<Smooth, String> {
     let shape = shaper(j, q, l, o, true)?;
     let placed: Vec<bool> = (0..o.solid.len()).map(|e| q.places.iter().any(|p| p[e])).collect();
-    // what is a body counts by its exact shape, of the new part what is beside that
-    let exactly: f64 = j.places.iter().map(|p| if let Spot::Body(m) = &p.spot { construct_mesh::analyse(m, 45.0).volume } else { 0.0 }).sum();
-    let volume_of = |mesh: &TriMesh| {
-        let (_, all, bodies) = filled(j, q, o, mesh, 2);
-        exactly + all.iter().zip(&bodies).filter(|(a, b)| **a && !**b).count() as f64 * (o.cell / 2.0).powi(3)
-    };
-    let mut last = None;
-    let ways: &[f64] = if l.weighs.is_some() { &THINNER } else { &FULLER };
-    for by in ways {
-        if stop.load(Relaxed) {
-            return Err(construct_fea::STOPPED.into());
-        }
-        let Shape { mesh, hollows, .. } = shape(by * o.cell)?;
-        let checked = study(j, q, l, o, &mesh, 1)?;
-        let holds = keeps(l, &checked) && l.weighs.is_none_or(|w| volume_of(&mesh) <= w.grams(o.part.iter().filter(|p| **p).count() as f64 * o.cell.powi(3)) * if matches!(w, Most::Grams(_)) { 1000.0 / j.material.density } else { 1.0 });
-        last = Some((mesh, by * o.cell, hollows, checked, holds));
-        if holds {
-            break;
-        }
-    }
-    let (mesh, fuller, hollows, checked, holds) = last.ok_or("nothing is left of the part")?;
+    let volume_of = |mesh: &TriMesh| volume_with(j, mesh, o.cell / 10.0);
+    let made = strengthen(j, q, l, o, &shape, &|s| (&s.mesh, volume_of(&s.mesh)), stop)?;
+    let (Shape { mesh, hollows, .. }, fuller, thicker, checked, holds, short) = (made.part, made.fuller, made.thicker, made.checked, made.holds, made.short);
     if stop.load(Relaxed) {
         return Err(construct_fea::STOPPED.into());
     }
     let crossings = crossings(&mesh, o.cell / FINE as f64).len();
     let finer = if o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(j, q, l, o, &mesh, 2)?) } else { None };
     let volume = volume_of(&mesh);
-    Ok(Smooth { off: furthest(&mesh, o, &placed), mesh, fuller, volume, mass: volume * j.material.density / 1000.0, hollows, crossings, checked, finer_holds: finer.as_ref().map(|f| keeps(l, f)), finer, holds })
+    Ok(Smooth { off: furthest(&mesh, o, &placed), mesh, fuller, thicker, volume, mass: volume * j.material.density / 1000.0, hollows, crossings, checked, finer_holds: finer.as_ref().map(|f| keeps(l, f)), finer, holds, short })
 }
 
 /// The cells of places the new part only reaches into: bodies, and without pads in it also those of points.
@@ -392,13 +557,30 @@ pub(crate) fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads:
                 field[e(k[0])] = field[e(k[0])].min(field[e(k[1])]).max(hold[e(k[0])]);
             }
         }
+        // a layer between its samples
+        let between = |of: &dyn Fn(usize) -> f32, k: usize, x: f32, y: f32| {
+            let (x, y) = (x.clamp(0.0, g.n[u] as f32 - 1.001), y.clamp(0.0, g.n[w] as f32 - 1.001));
+            let (i, j, s, t) = (x as usize, y as usize, x.fract(), y.fract());
+            let at = |i: usize, j: usize| of(k * step[b.axis] + i * step[u] + j * step[w]);
+            (at(i, j) * (1.0 - s) + at(i + 1, j) * s) * (1.0 - t) + (at(i, j + 1) * (1.0 - s) + at(i + 1, j + 1) * s) * t
+        };
+        // A leaning side comes out wavy, and all over a place that is a little too low would fall. So from the top down each
+        // layer first gets beneath it what is further in than it may reach out: that fills those places, and ends by itself.
+        for k in layers[bed..].windows(2).rev() {
+            let under: Vec<f32> = (0..g.n[u] * g.n[w])
+                .into_par_iter()
+                .map(|i| {
+                    let (x, y) = ((i % g.n[u]) as f32, (i / g.n[u]) as f32);
+                    around.iter().map(|(a, c)| between(&|e| field[e], k[1], x + a, y + c)).fold(f32::NEG_INFINITY, f32::max)
+                })
+                .collect();
+            for (i, v) in under.into_iter().enumerate() {
+                let e = k[0] * step[b.axis] + i % g.n[u] * step[u] + i / g.n[u] * step[w];
+                field[e] = field[e].min(v.max(hold[e]));
+            }
+        }
         for k in layers.windows(2).skip(bed) {
-            let below = |x: f32, y: f32| {
-                let (x, y) = (x.clamp(0.0, g.n[u] as f32 - 1.001), y.clamp(0.0, g.n[w] as f32 - 1.001));
-                let (i, j, s, t) = (x as usize, y as usize, x.fract(), y.fract());
-                let at = |i: usize, j: usize| { let e = k[0] * step[b.axis] + i * step[u] + j * step[w]; field[e].min(bodies[e]) };
-                (at(i, j) * (1.0 - s) + at(i + 1, j) * s) * (1.0 - t) + (at(i, j + 1) * (1.0 - s) + at(i + 1, j + 1) * s) * t
-            };
+            let below = |x: f32, y: f32| between(&|e| field[e].min(bodies[e]), k[0], x, y);
             let new: Vec<f32> = (0..g.n[u] * g.n[w])
                 .into_par_iter()
                 .map(|i| {
@@ -422,6 +604,114 @@ pub(crate) fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads:
             }
         }
     }
+}
+
+/// The height of a print's bed along its way up.
+pub(crate) fn bed_of(b: Build, o: &Outcome) -> f64 {
+    if b.down { -(o.origin[b.axis] + o.dims[b.axis] as f64 * o.cell) } else { o.origin[b.axis] }
+}
+
+/// Whether a place lies within a cell of what stands for a place of the join.
+pub(crate) fn placed_near(q: &Joined, o: &Outcome, p: DVec3) -> bool {
+    let c = ((p - o.origin) / o.cell).floor();
+    (-1..=1).any(|k| (-1..=1).any(|m| (-1..=1).any(|i| {
+        let at = [c.x as i64 + i, c.y as i64 + m, c.z as i64 + k];
+        (0..3).all(|a| at[a] >= 0 && at[a] < o.dims[a] as i64) && { let e = ((at[2] as usize) * o.dims[1] + at[1] as usize) * o.dims[0] + at[0] as usize; q.places.iter().any(|p| p[e]) }
+    })))
+}
+
+/// What a print's walls have to keep to: which way is up, how low its walls may be, and over which height that counts.
+pub(crate) struct Leans<'a> {
+    pub up: DVec3,
+    /// The cosine of a wall's lowest angle from the bed.
+    flat: f64,
+    /// How steep that is: up over along.
+    slope: f64,
+    pub over: f64,
+    /// Places that hold up what lies on them.
+    pub fixed: &'a (dyn Fn(DVec3) -> bool + Sync),
+}
+
+impl<'a> Leans<'a> {
+    pub fn new(b: Build, o: &Outcome, fixed: &'a (dyn Fn(DVec3) -> bool + Sync)) -> Leans<'a> {
+        let up = if b.down { -DVec3::AXES[b.axis] } else { DVec3::AXES[b.axis] };
+        // (a little steeper, as what is stored is rounded; and upright walls can be so only to within a little)
+        Leans { up, flat: ((90.0 - b.overhang).min(85.0) + 0.2).to_radians().cos(), slope: (90.0 - b.overhang).min(85.0).to_radians().tan(), over: bed_of(b, o) + 0.02 * o.cell, fixed }
+    }
+
+    /// Whether a triangle is too low, over the height from which that counts.
+    pub fn low(&self, p: [DVec3; 3]) -> bool {
+        // a normal's lean from straight down is the wall's angle from the bed
+        let n = (p[1] - p[0]).cross(p[2] - p[0]);
+        -n.dot(self.up) > self.flat * n.length() && (p[0] + p[1] + p[2]).dot(self.up) / 3.0 > self.over
+    }
+
+    /// Of a triangle that is too low the corner that is to go up, of those that `may`, and how far, if `most` is enough.
+    pub fn lift(&self, p: [DVec3; 3], may: [bool; 3], most: f64) -> Option<(usize, f64)> {
+        if !self.low(p) {
+            return None;
+        }
+        let k = (0..3).filter(|k| may[*k]).max_by(|a, b| p[*a].dot(self.up).total_cmp(&p[*b].dot(self.up)).then(a.cmp(b)))?;
+        let with = |h: f64| { let mut p = p; p[k] += self.up * h; p };
+        let (mut lo, mut hi) = (0.0, most);
+        if self.low(with(hi)) {
+            return None;
+        }
+        for _ in 0..20 {
+            let mid = 0.5 * (lo + hi);
+            if self.low(with(mid)) { lo = mid } else { hi = mid }
+        }
+        Some((k, hi))
+    }
+}
+
+/// How often the undersides of a print are looked at for walls that are too low, and how far a corner may go up at most (cells).
+const LIFTS: usize = 60;
+const LIFTED: f64 = 0.8;
+
+/// Lets the arches of a print close in a ridge: where two leaning sides meet, a surface made on a grid has a flat strip as wide
+/// as the grid is fine. Of every triangle that is too low its highest corner goes up until it is not, over and over, as that
+/// changes those beside it. Corners at places stay, and so does all round a spot where the surface would go through itself.
+pub(crate) fn ridges(mesh: &mut TriMesh, l: &Leans, cell: f64, step: f64) {
+    let up = l.up;
+    // a strip is no wider than the samples are apart, so one of its sides comes up no further than the slope over that
+    let most_up = (1.1 * step * l.slope).min(LIFTED * cell);
+    let was = mesh.positions.clone();
+    let mut held: Vec<bool> = was.iter().map(|p| { let p = DVec3::from(p.map(f64::from)); p.dot(up) <= l.over || (l.fixed)(p) }).collect();
+    for _ in 0..6 {
+        let mut at: Vec<DVec3> = was.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+        let start = at.clone();
+        for _ in 0..LIFTS {
+            let mut lift = vec![0.0f64; at.len()];
+            for t in mesh.indices.chunks_exact(3) {
+                let v = [0, 1, 2].map(|k| t[k] as usize);
+                if let Some((k, h)) = l.lift(v.map(|v| at[v]), v.map(|v| !held[v]), most_up) {
+                    lift[v[k]] = lift[v[k]].max(h);
+                }
+            }
+            let mut moved = false;
+            for (e, h) in lift.into_iter().enumerate().filter(|h| h.1 > 0.0) {
+                let most = most_up - (at[e] - start[e]).dot(up);
+                if h.min(most) > 1e-4 * cell {
+                    at[e] += up * h.min(most);
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        mesh.positions = at.iter().map(|p| p.as_vec3().to_array()).collect();
+        let bad = crossings(mesh, step);
+        if bad.is_empty() {
+            return;
+        }
+        // there it stays as it was
+        for (e, p) in start.iter().enumerate() {
+            held[e] |= bad.iter().any(|b| b.distance(*p) < 3.0 * cell);
+        }
+    }
+    mesh.positions = was;
 }
 
 /// What the new part may not cross, in mm, negative where it may be.
@@ -853,6 +1143,11 @@ pub fn stress_of(j: &Join, q: &Joined, o: &Outcome, mesh: &TriMesh) -> Result<co
 
 /// A study of the new part `mesh` with its places, in cells `parts` times as fine as the design's.
 pub(crate) fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh, parts: usize) -> Result<Vec<Checked>, String> {
+    study_where(j, q, l, o, mesh, parts, &mut vec![])
+}
+
+/// The same, with the places where the stress is more than allowed, and how many times as high.
+fn study_where(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh, parts: usize, hot: &mut Vec<(DVec3, f64)>) -> Result<Vec<Checked>, String> {
     let (cells, all, _) = filled(j, q, o, mesh, parts);
     let shape = shape_of(cells.origin, cells.cell, cells.dims, &all);
     // the corners of cells each face with a limit on its movement has
@@ -876,6 +1171,15 @@ pub(crate) fn study(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh
             continue;
         };
         let (safety, across) = super::lightest::safety_of(&r, c.yields(&j.material), &l.making);
+        let allowed = c.yields(&j.material) / l.asks().max(1e-9);
+        for (e, at) in r.elements.iter().enumerate() {
+            let pull = l.making.print.zip(l.making.across).map_or(0.0, |(b, share)| r.stress[e][b.axis] / share);
+            let over = r.von_mises[e].max(pull) / allowed;
+            // (a little before it is too much, or what is mended here comes back beside it)
+            if over > 0.99 {
+                hot.push((r.origin + (DVec3::from_array(at.map(|v| v as f64)) + 0.5) * r.cell, over));
+            }
+        }
         let heat_alone = match &study.temperature {
             Some(_) => construct_fea::solve(&shape, &construct_fea::Study { loads: vec![], ..study }).ok().map(|r| r.max_von_mises),
             None => None,
@@ -934,6 +1238,28 @@ pub(crate) mod tests {
         assert_eq!(crossings(&s.mesh, 1.5).len(), 0);
         assert!(r.holds && s.holds, "{:?}", s.checked);
         (q, r.outcome, s)
+    }
+
+    /// Weights by theory: a bar into a body, whose end in it does not count twice, and a pad half out of it.
+    #[test]
+    fn a_part_weighs_what_it_is() {
+        // a body of 10 x 20 x 20, and a slanted bar of 2 x 3 that goes 4 mm into it
+        let place = |spot| Place { name: "p".into(), spot };
+        let j = |places| Join { places, ..join_of(vec![], v(0.0, 0.0, -1.0)) };
+        let body = block(DVec3::ZERO, v(10.0, 20.0, 20.0));
+        let mut bar = block(v(6.0, 5.0, 5.0), v(40.0, 7.0, 8.0));
+        let straight = volume_with(&j(vec![place(Spot::Body(body.clone()))]), &bar, 0.2);
+        assert!((straight - 4000.0 - 30.0 * 6.0).abs() < 0.05 * 180.0, "{straight}");
+        // sheared along z by x its volume is the same, and what is beyond x = 10 too
+        bar.positions.iter_mut().for_each(|p| p[2] += 0.31 * p[0]);
+        let slanted = volume_with(&j(vec![place(Spot::Body(body.clone()))]), &bar, 0.05);
+        assert!((slanted - 4000.0 - 180.0).abs() < 0.02 * 180.0, "{slanted}");
+        // a ball of 5 alone, and one with half of it in the body
+        let ball = |x: f64| j(vec![place(Spot::Body(body.clone())), place(Spot::Ball { at: v(x, 10.0, 10.0), radius: 5.0 })]);
+        let whole = 4.0 / 3.0 * std::f64::consts::PI * 125.0;
+        let none = TriMesh::default();
+        assert!((volume_with(&ball(30.0), &none, 0.2) - 4000.0 - whole).abs() < 0.01 * whole);
+        assert!((volume_with(&ball(10.0), &none, 0.2) - 4000.0 - whole / 2.0).abs() < 0.02 * whole);
     }
 
     /// A ball in cells: its area and volume, with an error that falls as the square of the cells.

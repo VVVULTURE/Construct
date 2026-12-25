@@ -5,7 +5,7 @@
 //! point is then put on the surfaces near it: on one, on the edge between two, or in a corner of three.
 
 use super::join::{Cells, Join, Joined, Room};
-use super::smooth::{FINE, FINER, FULLER, Grid, Smooth, THINNER, crossings, furthest, keeps, made, struts, study};
+use super::smooth::{FINE, FINER, Grid, Leans, Smooth, Thicker, crossings, furthest, keeps, made, more_at, ridges, strengthen, struts, study};
 use super::solid::{between, faces_round, onto};
 use super::*;
 use construct_mesh::compare::Surface;
@@ -118,10 +118,12 @@ impl<'a> Shaper<'a> {
         Ok(Shaper { l, o, skins: Skins::new(p)?, g, free, hold, stays, own: (lo + hi) / 2.0 })
     }
 
-    fn shape(&self, fuller: f64) -> Result<TriMesh, String> {
+    fn shape(&self, fuller: f64, thicker: &[Thicker]) -> Result<TriMesh, String> {
         let g = &self.g;
         let level = self.own + fuller as f32;
-        let before: Vec<f32> = self.free.iter().map(|v| v - level).collect();
+        let c = g.cells();
+        let cell = FINE as f64 * g.step;
+        let before: Vec<f32> = self.free.par_iter().enumerate().map(|(e, v)| v - level - if thicker.is_empty() { 0.0 } else { more_at(thicker, c.middle(c.at(e)), cell) as f32 }).collect();
         // what stays is there in full, whether anything is beneath it or not
         let mut field: Vec<f32> = before.iter().zip(&self.stays).zip(&self.hold).map(|((a, s), b)| a.min(*s).max(*b)).collect();
         let none = vec![f32::INFINITY; g.count()];
@@ -153,7 +155,12 @@ impl<'a> Shaper<'a> {
                 break;
             }
         }
-        Ok(without_crumbs(&mesh, (0.5 / FINE as f64 * self.l.member).powi(3), self.o))
+        let mut mesh = without_crumbs(&mesh, (0.5 / FINE as f64 * self.l.member).powi(3), self.o);
+        if let Some(b) = self.l.making.print {
+            // the part's own faces stay where they are
+            ridges(&mut mesh, &Leans::new(b, self.o, &|p| self.skins.at(p, 0.3 * g.step).is_some()), cell, g.step);
+        }
+        Ok(mesh)
     }
 
     /// A point of the net on the edge or corner it is at, and on the nearest surface alone.
@@ -291,26 +298,14 @@ fn alone(p: &Problem, l: &Light, o: &Outcome) -> (Join, Joined) {
 pub fn smooth_part(p: &Problem, l: &Light, o: &Outcome, stop: &AtomicBool) -> Result<Smooth, String> {
     let shaper = Shaper::new(p, l, o)?;
     let (j, q) = alone(p, l, o);
-    let full = o.part.iter().filter(|p| **p).count() as f64 * o.cell.powi(3) * p.material.density / 1000.0;
     let volume_of = |m: &TriMesh| pieces(m).1.values().sum::<f64>();
-    let mut last = None;
-    for by in if l.weighs.is_some() { &THINNER[..] } else { &FULLER[..] } {
-        if stop.load(Relaxed) {
-            return Err(construct_fea::STOPPED.into());
-        }
-        let mesh = shaper.shape(by * o.cell)?;
-        let checked = study(&j, &q, l, o, &mesh, 1)?;
-        let mass = volume_of(&mesh) * p.material.density / 1000.0;
-        let holds = keeps(l, &checked) && l.weighs.is_none_or(|w| mass <= w.grams(full) * (1.0 + 1e-9));
-        last = Some((mesh, by * o.cell, checked, holds));
-        if holds {
-            break;
-        }
-    }
-    let (mesh, fuller, checked, holds) = last.ok_or("nothing is left of the part")?;
+    let made = strengthen(&j, &q, l, o, &|fuller, thicker| shaper.shape(fuller, thicker), &|m| (m, volume_of(m)), stop)?;
+    let (mesh, fuller, checked, holds) = (made.part, made.fuller, made.checked, made.holds);
     let finer = if o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(&j, &q, l, o, &mesh, 2)?) } else { None };
     let volume = volume_of(&mesh);
     Ok(Smooth {
+        thicker: made.thicker,
+        short: made.short,
         off: furthest(&mesh, o, &vec![false; o.solid.len()]),
         fuller,
         volume,

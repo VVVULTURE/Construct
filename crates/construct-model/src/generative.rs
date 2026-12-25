@@ -497,6 +497,9 @@ impl CellShape {
 pub struct Smoothed {
     /// How much fuller than its cells (mm).
     pub fuller: f64,
+    /// Where the stress was too high: places (mm) that were made thicker, and by how much (mm).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thicker: Vec<[f64; 4]>,
     /// The furthest its surface is from theirs (mm).
     pub off: f64,
     /// The least safety by a study with cells half as large.

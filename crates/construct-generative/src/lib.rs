@@ -29,12 +29,12 @@ pub use making::{Build, Making, Milling};
 pub use measure::{Measured, hanging, measure, measure_cells, other_ways_up};
 pub use milling::{all_round, round, unreached};
 pub use printing::unheld;
-pub use smooth::{Smooth, smooth, smooth_mesh, stress_of};
+pub use smooth::{Smooth, Thicker, smooth, smooth_mesh, stress_of};
 pub use whole::{measure_part, smooth_part};
 pub use organic::{ACROSS, Organic, organic};
 pub use solid::{OTHERS, Solid, solid};
 pub use join::{Clear, Join, JoinCase, Joined, Place, Push, Room, Spot, extent_of, join};
-pub use lightest::{Checked, Light, Lightest, Most, lightest};
+pub use lightest::{Checked, Light, Lightest, Most, lightest, onward};
 
 use construct_fea::{GridCase, HOLD_ALL, Load, Material, Patch, SlidingSupport, TemperatureField, TopologyResult};
 use construct_mesh::TriMesh;

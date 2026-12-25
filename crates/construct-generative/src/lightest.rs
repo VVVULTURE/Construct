@@ -100,6 +100,10 @@ pub struct Lightest {
     pub holds: bool,
     /// The share of a held or loaded place that is not there, at the one that lacks most, once [`Lightest::only_all_there`] has looked.
     pub missing: f64,
+    /// What the optimiser had then, to go on from.
+    pub(crate) at: Vec<f64>,
+    /// The figures before cells were put where the stress was too high, if some were.
+    pub(crate) before: Option<Vec<Checked>>,
 }
 
 impl Lightest {
@@ -222,6 +226,13 @@ pub fn lightest(p: &Problem, l: &Light, stop: &AtomicBool, on: &mut (dyn FnMut(&
     })
 }
 
+/// Goes on from a design that was found, with other limits: in half the steps of a new search.
+pub fn onward(p: &Problem, l: &Light, from: &Lightest, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Lightest, String> {
+    let l = Light { steps: (l.steps / 2).max(1), ..l.clone() };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(l.threads).build().map_err(|e| format!("no threads to work on: {e}"))?;
+    pool.install(|| run(p, &l, Some(&from.at), &mut None, stop, on))
+}
+
 /// The strongest design seen that weighs no more than it may, with what the optimiser had then.
 struct Champion {
     most: Most,
@@ -231,6 +242,7 @@ struct Champion {
 impl Champion {
     fn see(&mut self, found: &Lightest, full: f64, x: &[f64]) {
         let fits = found.rest && found.mass <= self.most.grams(full) * (1.0 + 1e-9);
+        let found = &Lightest { at: x.to_vec(), ..found.clone() };
         if fits && self.best.as_ref().is_none_or(|b| found.safety() > b.0.safety()) {
             self.best = Some((found.clone(), x.to_vec()));
         }
@@ -677,14 +689,16 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
             let found = check(p, l, &m, &x, sharp, (EVEN, 0.5), origin, &whole, &still, steps)?;
             // in the order of `fresh`: the stresses, each case's movements, the frequencies, the thickness
             let mut stress = vec![0.0; count];
-            for (n, c) in found.checked.iter().enumerate() {
+            // the search goes by its own design, not by the mended one
+            let own = found.before.clone().unwrap_or_else(|| found.checked.clone());
+            for (n, c) in own.iter().enumerate() {
                 stress[n] = if share.is_some() { 0.985 } else { c.stress / allowed[n] };
                 c.still.iter().zip(&still).enumerate().for_each(|(q, (a, s))| stress[m.cases.len() + n * still.len() + q] = a / s.most);
             }
             let first = m.cases.len() * (1 + still.len());
             if let Some((_, allowed)) = &across {
                 let at = count - room.is_some() as usize - p.cases.len();
-                found.checked.iter().enumerate().for_each(|(n, c)| stress[at + n] = if share.is_some() { 0.985 } else { c.across.unwrap_or(0.0) / allowed[n] });
+                own.iter().enumerate().for_each(|(n, c)| stress[at + n] = if share.is_some() { 0.985 } else { c.across.unwrap_or(0.0) / allowed[n] });
             }
             if let Some(a) = &above {
                 a.on.iter().enumerate().for_each(|(q, (n, _))| stress[first + q] = (a.asked / found.checked[*n].frequency.unwrap_or(0.0).max(0.1 * a.asked)).powi(2));
@@ -695,11 +709,12 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
             if let Some(c) = champion {
                 c.see(&found, full_mass, &x);
             }
-            let holds = found.holds;
+            let holds = found.holds && found.before.is_none();
+            let keeps = found.holds;
             let (heavy, safety) = (found.mass / grams.unwrap_or(f64::INFINITY), found.safety());
-            let better = best.as_ref().is_none_or(|b| if share.is_some() { (holds, safety) > (b.holds, b.safety()) } else { (holds, -found.mass) > (b.holds, -b.mass) });
+            let better = best.as_ref().is_none_or(|b| if share.is_some() { (keeps, safety) > (b.holds, b.safety()) } else { (keeps, -found.mass) > (b.holds, -b.mass) });
             if better {
-                best = Some(found);
+                best = Some(Lightest { at: x.clone(), ..found });
             }
             round += 1;
             let worst = stress.iter().copied().fold(0.0, f64::max);
@@ -753,6 +768,9 @@ fn run(p: &Problem, l: &Light, start: Option<&[f64]>, champion: &mut Option<Cham
             }
         }
     }
+    if out.at.is_empty() {
+        out.at = x;
+    }
     out.outcome.whole.truncate(p.cases.len());
     (out.outcome.why, out.outcome.steps, out.cramped) = (why, steps, cramped);
     Ok(out)
@@ -797,19 +815,23 @@ pub(crate) fn safety_of(r: &construct_fea::Results, yields: f64, by: &Making) ->
     }
 }
 
-fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (f64, f64), origin: DVec3, whole: &[f64], still: &[Still], steps: usize) -> Result<Lightest, String> {
-    let soft = m.soft(x);
-    let density = m.shaped_at(&soft, sharp, at, false).density;
+/// How often a finished design gets more cells round those with too much stress, and by how much heavier it may get by that.
+const MENDED: usize = 10;
+const HEAVIER: f64 = 1.35;
+
+/// Makes finished cells so that they can be made, as the way of making asks: no loose crumbs, nothing a printer cannot hold,
+/// nothing a tool does not reach.
+fn tidy(solid: &mut Vec<bool>, m: &Model, l: &Light) {
     // what stays is there, whatever makes the part
-    let mut solid: Vec<bool> = density.iter().zip(&m.cells).map(|(d, c)| *d >= full || *c == Cell::Kept).collect();
-    fill_edges(&mut solid, m);
+    solid.iter_mut().zip(&m.cells).for_each(|(s, c)| *s |= *c == Cell::Kept);
+    fill_edges(solid, m);
     if l.making.mill.is_some() {
         // what no tool reaches stays; that can make new edges, and filling those new pockets
         loop {
-            let left: Vec<bool> = m.leave(&solid).unwrap_or_default().iter().zip(&m.cells).map(|(s, c)| *s && *c != Cell::Off || *c == Cell::Kept).collect();
-            let done = left == solid;
-            solid = left;
-            fill_edges(&mut solid, m);
+            let left: Vec<bool> = m.leave(solid).unwrap_or_default().iter().zip(&m.cells).map(|(s, c)| *s && *c != Cell::Off || *c == Cell::Kept).collect();
+            let done = left == *solid;
+            *solid = left;
+            fill_edges(solid, m);
             if done {
                 break;
             }
@@ -817,7 +839,7 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
     }
     loop {
         // crumbs that hang on nothing that has to stay carry nothing
-        let (piece, count) = pieces(&solid, m.dims);
+        let (piece, count) = pieces(solid, m.dims);
         let mut stays = vec![false; count];
         (0..solid.len()).filter(|e| solid[*e] && m.cells[*e] == Cell::Kept).for_each(|e| stays[piece[e] as usize] = true);
         // (one that a tool cut all round falls off, whether or not a tool would reach into it)
@@ -839,10 +861,66 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
                 break;
             }
             solid.iter_mut().zip(made).for_each(|(s, m)| *s |= m);
-            fill_edges(&mut solid, m);
+            fill_edges(solid, m);
         }
         falls.iter().for_each(|e| solid[*e] = false);
     }
+}
+
+/// The finished design in an ordinary study. Often it is only a few cells that have too much stress, and the search takes many
+/// steps to give them more, and gives it to all others as well. So cells are put round them here, for as long as that helps. The
+/// search goes on from what there was [`Lightest::before`].
+fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (f64, f64), origin: DVec3, whole: &[f64], still: &[Still], steps: usize) -> Result<Lightest, String> {
+    let soft = m.soft(x);
+    let density = m.shaped_at(&soft, sharp, at, false).density;
+    let mut solid: Vec<bool> = density.iter().map(|d| *d >= full).collect();
+    tidy(&mut solid, m, l);
+    let (first, mut hot) = look_at(p, l, m, &soft, &density, solid.clone(), at, origin, whole, still, steps)?;
+    if first.holds || l.weighs.is_some() || !first.rest {
+        return Ok(first);
+    }
+    let mass = first.mass;
+    for _ in 0..MENDED {
+        let n = m.dims;
+        let was = solid.clone();
+        let mut groups = std::collections::HashSet::new();
+        for e in &hot {
+            let at = [e % n[0], e / n[0] % n[1], e / n[0] / n[1]].map(|v| v as i64);
+            for d in 0..27i64 {
+                let q = [at[0] + d % 3 - 1, at[1] + d / 3 % 3 - 1, at[2] + d / 9 - 1];
+                if (0..3).all(|a| q[a] >= 0 && q[a] < n[a] as i64) {
+                    let e = ((q[2] as usize) * n[1] + q[1] as usize) * n[0] + q[0] as usize;
+                    if m.cells[e] != Cell::Off {
+                        solid[e] = true;
+                        m.groups.iter().for_each(|g| { groups.insert(g[e]); });
+                    }
+                }
+            }
+        }
+        // what has to be alike gets as much
+        if let Some(g) = &m.groups {
+            (0..solid.len()).filter(|e| m.cells[*e] != Cell::Off && groups.contains(&g[*e])).for_each(|e| solid[e] = true);
+        }
+        tidy(&mut solid, m, l);
+        if solid == was {
+            break;
+        }
+        let (found, more) = look_at(p, l, m, &soft, &density, solid.clone(), at, origin, whole, still, steps)?;
+        if found.holds {
+            return Ok(Lightest { before: Some(first.checked), ..found });
+        }
+        if !found.rest || found.mass > HEAVIER * mass || more.is_empty() {
+            break;
+        }
+        hot = more;
+    }
+    Ok(first)
+}
+
+/// A study of some finished cells, and those with too much stress.
+#[allow(clippy::too_many_arguments)]
+fn look_at(p: &Problem, l: &Light, m: &Model, soft: &[f64], density: &[f64], solid: Vec<bool>, at: f64, origin: DVec3, whole: &[f64], still: &[Still], steps: usize) -> Result<(Lightest, Vec<usize>), String> {
+    let mut hot = Vec::new();
     let count = solid.iter().filter(|s| **s).count() as f64;
     let mut o = Outcome {
         origin,
@@ -851,8 +929,8 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
         kept: count / m.room as f64,
         grey: density.iter().map(|d| 4.0 * d * (1.0 - d)).sum::<f64>() / m.room as f64,
         pieces: pieces(&solid, m.dims).1,
-        density,
-        field: field_of(&soft, &solid, at),
+        density: density.to_vec(),
+        field: field_of(soft, &solid, at),
         solid,
         kept_cells: m.cells.iter().map(|c| *c == Cell::Kept).collect(),
         may: m.cells.iter().map(|c| *c != Cell::Off).collect(),
@@ -877,6 +955,15 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
             continue;
         };
         mass = r.mass_g;
+        let allowed = c.yields(&p.material) / l.asks();
+        let first = ((r.origin - origin) / p.cell).round();
+        for (e, at) in r.elements.iter().enumerate() {
+            let pull = l.making.print.zip(l.making.across).map_or(0.0, |(b, share)| r.stress[e][b.axis] / share);
+            if r.von_mises[e].max(pull) > allowed {
+                let q = [0, 1, 2].map(|a| at[a] + first[a] as usize);
+                hot.push((q[2] * m.dims[1] + q[1]) * m.dims[0] + q[0]);
+            }
+        }
         let (safety, across) = safety_of(&r, c.yields(&p.material), &l.making);
         let heat_alone = match &study.temperature {
             Some(_) => construct_fea::solve(&shape, &construct_fea::Study { loads: vec![], ..study }).ok().map(|r| r.max_von_mises),
@@ -901,7 +988,9 @@ fn check(p: &Problem, l: &Light, m: &Model, x: &[f64], sharp: f64, (at, full): (
     let may = l.weighs.map_or(f64::INFINITY, |w| w.grams(full));
     let rest = !apart && too_thick == 0 && unreached == 0 && checked.iter().all(|c| c.stress.is_finite() && c.still.iter().zip(still).all(|(a, s)| *a <= s.most) && l.above.is_none_or(|f| c.frequency.is_some_and(|c| c >= f)));
     let holds = rest && mass <= may * (1.0 + 1e-9) && checked.iter().all(|c| c.safety >= l.asks());
-    Ok(Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, apart, rest, may, holds, missing: 0.0 })
+    hot.sort_unstable();
+    hot.dedup();
+    Ok((Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, apart, rest, may, holds, at: vec![], before: None, missing: 0.0 }, hot))
 }
 
 #[cfg(test)]
@@ -1301,5 +1390,35 @@ mod tests {
         assert!(of(1, None).1.checked[0].across.is_none());
         let no = |across| lightest(&tie(2.5), &Light { making: across, ..safe(2.0, 5.0, 5) }, &AtomicBool::new(false), &mut |_| true).unwrap_err();
         assert!(no(making(0, Some(0.0))).contains("share") && no(making(0, Some(1.5))).contains("share") && no(Making { across: Some(0.5), ..Default::default() }).contains("only a print"));
+    }
+
+    /// A design with a few cells that have too much stress gets more round them, and is no other elsewhere. What has to be alike
+    /// stays so, and what cannot be there is not.
+    #[test]
+    fn a_few_weak_cells_are_mended() {
+        let p = tie(2.5);
+        for making in [Making::default(), Making { mirror: [false, true, false], ..Default::default() }, Making { print: Some(Build { axis: 2, down: false, overhang: 45.0 }), ..Default::default() }] {
+            let l = Light { making: making.clone(), ..safe(2.0, 5.0, 60) };
+            let s = Settings { keep: 1.0, member: l.member, steps: l.steps, threads: 0, aim: Aim::Sum };
+            let (mut m, origin) = Model::with(&p, &s, &[]).unwrap();
+            m.make(&making, p.cell).unwrap();
+            // a bar 4 cells wide and as high as the room, 200 mm² for the 80 it needs, with a notch down to 2 by 6 in its middle
+            let n = m.dims;
+            let x: Vec<f64> = (0..m.design.len()).map(|e| { let (i, j, k) = (e % n[0], e / n[0] % n[1], e / n[0] / n[1]); let notch = (9..11).contains(&i); if m.design[e] && if notch { (3..5).contains(&j) && k < 6 } else { (2..6).contains(&j) } { 1.0 } else { 0.0 } }).collect();
+            let r = check(&p, &l, &m, &x, SHARP, (EVEN, 0.5), origin, &[1.0], &[], 1).unwrap();
+            let own = r.before.clone().expect("it was mended");
+            let first: Vec<bool> = m.shaped_at(&m.soft(&x), SHARP, EVEN, false).density.iter().map(|d| *d >= 0.5).collect();
+            let more: Vec<usize> = (0..first.len()).filter(|e| r.outcome.solid[*e] && !first[*e]).collect();
+            println!("{:.2} -> {:.2} with {} cells more", own[0].safety, r.safety(), more.len());
+            assert!(own[0].safety < 2.0 && r.holds && r.safety() >= 2.0);
+            // near the notch only, or beneath what is there
+            assert!(!more.is_empty() && more.len() < 80 && more.iter().all(|e| (5..15).contains(&(e % n[0]))), "{more:?}");
+            if making.mirror[1] {
+                assert!((0..first.len()).all(|e| { let j = e / n[0] % n[1]; r.outcome.solid[e] == r.outcome.solid[e + (n[1] - 1 - j) * n[0] - j * n[0]] }));
+            }
+            if making.print.is_some() {
+                assert!(unheld(&r.outcome.solid, n, 2, 1, 45.0).is_empty());
+            }
+        }
     }
 }

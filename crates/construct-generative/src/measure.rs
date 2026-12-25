@@ -19,6 +19,9 @@ pub struct Measured {
 
 /// Walls that miss their angle by this together are as good as none (a share of all walls).
 const HARDLY: f64 = 1e-3;
+/// A flat strip as narrow as this between two sides is bridged by a printer as a rule (mm). How wide the widest is, is always
+/// told: one that does less can judge by that.
+const BRIDGED: f64 = 2.0;
 /// A wall this near to straight is (degrees).
 const STRAIGHT: f64 = 1.0;
 
@@ -36,6 +39,26 @@ fn sides(m: &TriMesh) -> Vec<Side> {
             (n.length() > 1e-12).then(|| Side { normal: n.normalize(), middle: (a + b + c) / 3.0, area: n.length() / 2.0 })
         })
         .collect()
+}
+
+/// Whether a place lies in a closed mesh: how often a line from it, along no axis, goes out.
+fn inside(m: &TriMesh, p: DVec3) -> bool {
+    let way = DVec3::new(0.5773, 0.6124, 0.5402);
+    let through = (0..m.triangle_count()).filter(|t| {
+        let [a, b, c] = m.tri(*t);
+        let (u, v) = (b - a, c - a);
+        let h = way.cross(v);
+        let d = u.dot(h);
+        if d.abs() < 1e-12 {
+            return false;
+        }
+        let s = p - a;
+        let x = s.dot(h) / d;
+        let q = s.cross(u);
+        let y = way.dot(q) / d;
+        x >= 0.0 && y >= 0.0 && x + y <= 1.0 && v.dot(q) / d > 0.0
+    });
+    through.count() % 2 == 1
 }
 
 /// A patch of walls that are too low: its area, about how wide it is, and its lowest angle from the bed.
@@ -95,13 +118,10 @@ fn keeps_or(off: f64, all: f64, fine: String, wrong: String) -> Measured {
     Measured { said: if keeps { fine } else { wrong }, off, keeps, supports: false }
 }
 
-/// Strips no wider than this between what holds them are taken as bridged (mm): a choice, with no source.
-const STRIP: f64 = 2.0;
-
 /// Those of `free` cells that are not bridged by a short way between two that are held, in the same layer of a print that goes up
 /// along `axis`.
 fn unbridged(free: &[bool], there: &[bool], n: [usize; 3], axis: usize, cell: f64) -> Vec<bool> {
-    let far = (STRIP / cell + 1e-9).floor() as usize;
+    let far = (BRIDGED / cell + 1e-9).floor() as usize;
     let step = [1, n[0], n[0] * n[1]];
     let bridged = |e: usize| {
         [(axis + 1) % 3, (axis + 2) % 3].iter().any(|a| {
@@ -180,19 +200,24 @@ pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> 
         let range = |a: usize| ((c[a] - r).floor().max(0.0) as usize)..((c[a] + r).floor() as i64 + 1).clamp(0, o.dims[a] as i64) as usize;
         range(2).any(|k| range(1).any(|i| range(0).any(|h| { let e = (k * o.dims[1] + i) * o.dims[0] + h; q.places.iter().any(|p| p[e]) })))
     };
+    // the part reaches a little into bodies, to be one with them: what lies in them is no wall of it
+    let bodies: Vec<&TriMesh> = j.places.iter().filter_map(|p| if let Spot::Body(m) = &p.spot { Some(m) } else { None }).collect();
+    let boxes: Vec<(DVec3, DVec3)> = bodies.iter().map(|m| m.positions.iter().map(|p| DVec3::from(p.map(f64::from))).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(p), b.max(p)))).collect();
+    let within = |p: DVec3| bodies.iter().zip(&boxes).any(|(m, b)| p.cmpge(b.0).all() && p.cmple(b.1).all() && inside(m, p));
     let mut out = Vec::new();
     if let Some(b) = l.making.print {
         let up = if b.down { -DVec3::AXES[b.axis] } else { DVec3::AXES[b.axis] };
         let lowest = 90.0 - b.overhang;
         // what lies on the bed is held by it, and what lies on a place by that
-        let bed = o.origin.dot(DVec3::AXES[b.axis]) + if b.down { o.dims[b.axis] as f64 * o.cell } else { 0.0 };
-        let bed = if b.down { -bed } else { bed };
+        let bed = super::smooth::bed_of(b, o);
         let low = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from)).dot(up)).fold(f64::INFINITY, f64::min).max(bed);
-        let low = low_walls(mesh, up, low + 0.05 * o.cell, lowest, &|p, n| placed(p + n * 0.5 * o.cell, 0.0));
+        let low = low_walls(mesh, up, low + 0.05 * o.cell, lowest, &|p, n| placed(p + n * 0.5 * o.cell, 0.0) || within(p));
         // where two leaning sides meet over a gap the last strip of it is flat, as narrow as the surface was made
-        let narrow = o.cell / 2.0;
+        let narrow = BRIDGED;
         let wide: f64 = low.iter().filter(|s| s.wide > narrow).map(|s| s.area).sum();
         let off: f64 = low.iter().map(|s| s.area).sum();
+        // (what is a hundredth of a square millimetre is dust)
+        let widest = low.iter().filter(|s| s.area > 0.01).map(|s| s.wide).fold(0.0, f64::max);
         let least = low.iter().filter(|s| s.wide > narrow || wide <= HARDLY * whole).map(|s| s.least).fold(90.0, f64::min);
         out.push(Measured {
             off: wide,
@@ -201,9 +226,9 @@ pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> 
             said: if off <= HARDLY * whole {
                 format!("Printing: every wall is {lowest:.0}° from the bed or steeper, by a measurement of the finished surface.")
             } else if wide <= HARDLY * whole {
-                format!("Printing: every wall is {lowest:.0}° from the bed or steeper, but for {off:.0} mm² ({:.1} % of its surface) in strips no wider than {narrow:.1} mm, mostly where arches close: they have to be bridged.", 100.0 * off / whole)
+                format!("Printing: every wall is {lowest:.0}° from the bed or steeper, but for {off:.0} mm² ({:.1} % of its surface) in strips no wider than {widest:.1} mm, mostly where arches close: they have to be bridged.", 100.0 * off / whole)
             } else {
-                format!("Printing: {wide:.0} mm² of its walls ({:.1} %) are lower than {lowest:.0}° from the bed, down to {least:.0}°, and wider than {narrow:.1} mm: they need supports. Another {:.0} mm² lie in narrower strips.", 100.0 * wide / whole.max(1e-9), off - wide)
+                format!("Printing: {wide:.0} mm² of its walls ({:.1} %) are lower than {lowest:.0}° from the bed, down to {least:.0}°, and up to {widest:.1} mm wide: they need supports. Another {:.0} mm² lie in strips narrower than {narrow:.1} mm.", 100.0 * wide / whole.max(1e-9), off - wide)
             },
         });
     }
@@ -212,7 +237,7 @@ pub fn measure(j: &Join, q: &Joined, l: &Light, o: &Outcome, mesh: &TriMesh) -> 
         let along = DVec3::AXES[a];
         let straight = STRAIGHT.to_radians().sin();
         let bent = |s: &&Side| { let on = s.normal.dot(along).abs(); on > straight && on < STRAIGHT.to_radians().cos() };
-        let off: f64 = all.iter().filter(bent).filter(|s| !placed(s.middle, 0.5 * o.cell)).map(|s| s.area).sum();
+        let off: f64 = all.iter().filter(bent).filter(|s| !placed(s.middle, 0.5 * o.cell) && !within(s.middle)).map(|s| s.area).sum();
         let axis = ["x", "y", "z"][a];
         out.push(keeps_or(off, whole, format!("All walls stand straight along {axis}."), format!("{off:.1} mm² of its walls ({:.1} %) do not stand straight along {axis}: the cut makes them so, and takes or leaves a little there.", 100.0 * off / whole.max(1e-9))));
     }
@@ -337,5 +362,34 @@ mod tests {
             assert!(!m[0].keeps && m[0].off > 20.0);
         }
         assert!(measure(&j, &q, &l, &r.outcome, &s.mesh).is_empty());
+    }
+
+    /// A block of 30 by 16 by 20 with a passage through it whose roof is two sides at 45° that meet 13.3 over the bed: on samples 1
+    /// apart the ridge comes out as a flat strip. Two thirds of that go, by a ridge that is no more than a sample too high.
+    #[test]
+    fn an_arch_closes_in_a_ridge() {
+        use super::super::smooth::{Leans, ridges};
+        let n = [40usize, 24, 28];
+        let o = DVec3::new(-5.0, -4.0, -4.0);
+        let field: Vec<f32> = (0..n[0] * n[1] * n[2])
+            .map(|e| {
+                let p = o + DVec3::new((e % n[0]) as f64, (e / n[0] % n[1]) as f64, (e / n[0] / n[1]) as f64);
+                let block = (p.x - 15.0).abs().max((p.y - 8.0).abs() + 7.0).max((p.z - 10.0).abs() + 5.0) - 15.0;
+                let roof = (p.z - (13.3 - (p.x - 15.2).abs())) / 2f64.sqrt();
+                block.max(-(roof.max((p.x - 15.2).abs() - 7.0))) as f32
+            })
+            .collect();
+        let (mut m, _, _) = construct_mesh::lattice::from_field(&field, o, 1.0, n);
+        let b = Build { axis: 2, down: false, overhang: 45.0 };
+        let out = Outcome::of_cells(DVec3::new(0.0, 0.0, 0.0), 2.0, [15, 8, 10], vec![true; 1200], vec![1.0; 1200]);
+        let free = |_: DVec3, _: DVec3| false;
+        let low = |m: &TriMesh| low_walls(m, DVec3::Z, 0.5, 44.5, &free).iter().map(|l| l.area).sum::<f64>();
+        let (was, volume) = (low(&m), construct_mesh::analyse(&m, 45.0).volume);
+        ridges(&mut m, &Leans::new(b, &out, &|_| false), 2.0, 1.0);
+        let a = construct_mesh::analyse(&m, 45.0);
+        let top = m.positions.iter().filter(|p| (p[0] - 15.2).abs() < 1.0 && p[1] > 1.0 && p[1] < 15.0 && p[2] > 5.0 && p[2] < 18.0).map(|p| p[2]).fold(0.0, f32::max);
+        println!("low {was:.1} -> {:.2} mm², volume {volume:.0} -> {:.0}, ridge at {top:.2}", low(&m), a.volume);
+        assert!(was > 10.0 && low(&m) < 0.35 * was && a.watertight() && a.volume < volume && a.volume > 0.985 * volume && top > 13.2 && top < 14.4);
+        assert!(super::super::smooth::crossings(&m, 1.0).is_empty());
     }
 }

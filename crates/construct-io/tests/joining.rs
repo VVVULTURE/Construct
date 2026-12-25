@@ -271,7 +271,7 @@ fn an_outcome_beats_another_only_if_it_is_nowhere_worse() {
     let failed = JoinOutcome { holds: false, ..o(1.0, 9.0, 0.0) };
     assert!(!failed.beats(&a) && !a.beats(&failed));
     // what holds with coarse cells only beats nothing that holds with finer ones too, however light
-    let with = |o: JoinOutcome, finer_holds| JoinOutcome { smooth: Some(Smoothed { fuller: 0.0, off: 0.0, finer: None, finer_holds }), ..o };
+    let with = |o: JoinOutcome, finer_holds| JoinOutcome { smooth: Some(Smoothed { fuller: 0.0, thicker: vec![], off: 0.0, finer: None, finer_holds }), ..o };
     let (sure, coarse) = (with(o(11.0, 2.0, 0.1), Some(true)), with(o(10.0, 2.0, 0.1), Some(false)));
     assert_eq!([sure.verdict(), coarse.verdict(), a.verdict(), failed.verdict()], [Verdict::Holds, Verdict::CoarseOnly, Verdict::CoarseTried, Verdict::No]);
     assert!(!coarse.beats(&sure) && !a.beats(&sure) && with(coarse.clone(), Some(true)).beats(&sure));
@@ -594,4 +594,110 @@ fn every_way_of_making_is_asked_for_and_told() {
     // without a machine nothing has to be said, not even a thickness: it is what the cells can tell
     let o = run(&mut doc, Made::Unrestricted, "");
     assert!(o.failed.is_empty() && o.process.is_empty(), "{}", o.failed);
+}
+
+/// The volume of a mesh outside of boxes, in columns 0.2 mm apart along z.
+fn outside(m: &construct_mesh::TriMesh, boxes: &[([f64; 3], [f64; 3])]) -> f64 {
+    let (step, off) = (0.2, 0.0371);
+    let mut columns = std::collections::BTreeMap::<(i64, i64), Vec<(f64, i32)>>::new();
+    for t in 0..m.triangle_count() {
+        let [a, b, c] = m.tri(t);
+        let turn = |p: glam::DVec3, q: glam::DVec3, x: f64, y: f64| (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
+        let area = turn(a, b, c.x, c.y);
+        if area == 0.0 {
+            continue;
+        }
+        let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+        for i in ((lo.x - off) / step).ceil() as i64..=((hi.x - off) / step).floor() as i64 {
+            for j in ((lo.y - off) / step).ceil() as i64..=((hi.y - off) / step).floor() as i64 {
+                let (x, y) = (i as f64 * step + off, j as f64 * step + off);
+                let w = [turn(b, c, x, y) / area, turn(c, a, x, y) / area, turn(a, b, x, y) / area];
+                if w.iter().all(|w| *w >= 0.0) {
+                    columns.entry((i, j)).or_default().push((w[0] * a.z + w[1] * b.z + w[2] * c.z, if area > 0.0 { -1 } else { 1 }));
+                }
+            }
+        }
+    }
+    let mut sum = 0.0;
+    for ((i, j), mut z) in columns {
+        z.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (x, y) = (i as f64 * step + off, j as f64 * step + off);
+        let mut deep = 0;
+        for k in 0..z.len() - 1 {
+            deep += z[k].1;
+            if deep > 0 {
+                let (from, to) = (z[k].0, z[k + 1].0);
+                let hidden: f64 = boxes.iter().filter(|(l, h)| (l[0]..h[0]).contains(&x) && (l[1]..h[1]).contains(&y)).map(|(l, h)| (to.min(h[2]) - from.max(l[2])).max(0.0)).sum();
+                sum += to - from - hidden;
+            }
+        }
+    }
+    sum * step * step
+}
+
+#[test]
+fn what_is_outside_of_boxes_is_measured() {
+    // a box of 10 by 10 by 10, a quarter of which is in another
+    let m = construct_mesh::TriMesh { positions: (0..8).map(|i| [0, 1, 2].map(|k| if i >> k & 1 == 1 { 10.0 } else { 0.0 })).collect(), indices: vec![0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5] };
+    assert!((construct_mesh::analyse(&m, 45.0).volume - 1000.0).abs() < 1e-6);
+    assert!((outside(&m, &[]) - 1000.0).abs() < 1e-6 && (outside(&m, &[([5.0, -1.0, 5.0], [20.0, 20.0, 20.0])]) - 750.0).abs() < 1e-6);
+}
+
+/// A print that has to climb 20 mm in 44: made smooth it is no heavier than its cells, and both it and the solid keep the angle,
+/// but for narrow strips where arches close. It came out at 298 g for 195 g of cells once, as all of it was made fuller for a few
+/// places with too much stress, and the search shot far over for the same reason.
+fn a_print_is_light(lowest: &str, most: f64) {
+    let (mut doc, mut h) = (Document::new("p"), History::new());
+    let a = add(&mut doc, &mut h, ["6", "20", "10"], ["0", "0", "0"]);
+    let b = add(&mut doc, &mut h, ["6", "20", "10"], ["50", "0", "20"]);
+    let s = JoinStudy {
+        name: "P".into(),
+        places: vec![JoinPlace { name: "a".into(), spot: JoinSpot::Body(a) }, JoinPlace { name: "b".into(), spot: JoinSpot::Body(b) }],
+        cases: vec![JoinLoads { name: "l".into(), acts: vec![JoinAct { place: 0, hold: [true; 3], ..Default::default() }, JoinAct { place: 1, force: Some(three("300", "0", "-1500")), ..Default::default() }], ..Default::default() }],
+        room: JoinRoom::Round("5".into()),
+        cell: "2".into(),
+        wishes: Wishes { made: construct_io::generative::made_of(&format!("print:z={lowest}")).unwrap(), member: "4 mm".into(), steps: 250, ..Default::default() },
+        ..Default::default()
+    };
+    doc.joins = vec![s.clone()];
+    let sc = scene(&doc);
+    let o = construct_io::generative::work_out(&sc, &doc, &s, 0, &Default::default(), &mut |_| true).unwrap();
+    // the new part, and its two bodies of 1,200 mm³
+    let cells = (o.shape.as_ref().unwrap().cells().unwrap().iter().filter(|c| **c).count() as f64 * 8.0 + 2400.0) * 7.85e-3;
+    let how = o.smooth.clone().unwrap();
+    println!("{lowest}: cells {cells:.1} g, smooth {:.1} g, thicker in {} places, {:.0} s\n   {:?}", o.mass, how.thicker.len(), o.seconds, o.process);
+    assert!(o.holds && how.fuller == 0.0 && o.mass < 1.03 * cells && o.mass < most && !o.process_off);
+    // the same shape again from what is kept, thicker places and all
+    let bytes = serde_json::to_string(&o).unwrap();
+    let back: JoinOutcome = serde_json::from_str(&bytes).unwrap();
+    let mesh = construct_io::generative::outcome_mesh(&sc, &doc, &back).unwrap();
+    let weight = |m: &construct_mesh::TriMesh| construct_mesh::analyse(m, 45.0).volume * 7.85e-3;
+    // it reaches into the two bodies: what is outside them, and they, weigh what is told
+    let whole = (outside(&mesh, &[([0.0, 0.0, 0.0], [6.0, 20.0, 10.0]), ([50.0, 0.0, 20.0], [56.0, 20.0, 30.0])]) + 2400.0) * 7.85e-3;
+    println!("   mesh {:.2} g, outside the bodies and they {whole:.2} g, told {:.2} g", weight(&mesh), o.mass);
+    assert!((whole - o.mass).abs() < 0.003 * o.mass, "{whole} {}", o.mass);
+    let bare = JoinOutcome { smooth: Some(Smoothed { thicker: vec![], ..how.clone() }), ..back };
+    assert_eq!(weight(&construct_io::generative::outcome_mesh(&sc, &doc, &bare).unwrap()) < weight(&mesh), !how.thicker.is_empty());
+    doc.outcomes = vec![o.clone()];
+    let p = construct_io::generative::outcome_solid(&sc, &doc, &o, false, &Default::default(), &|d| scene(d)).unwrap();
+    println!("   solid {:.1} g {:?}", p.form.mass, p.measured);
+    assert!(p.form.holds && p.apart.is_none() && p.measured.iter().all(|m| m.keeps) && p.form.mass < 1.05 * cells);
+}
+
+#[test]
+#[ignore = "a minute and a half optimised"]
+fn a_print_from_30_degrees_is_light() {
+    a_print_is_light("30", 80.0);
+}
+
+#[test]
+#[ignore = "three minutes optimised"]
+fn a_print_from_45_degrees_is_light() {
+    a_print_is_light("45", 100.0);
+}
+
+#[test]
+#[ignore = "three minutes optimised"]
+fn a_print_from_60_degrees_is_light() {
+    a_print_is_light("60", 110.0);
 }

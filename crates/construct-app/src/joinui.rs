@@ -449,7 +449,7 @@ impl App {
                 let (j, q, light) = construct_io::generative::join_study(sc, doc, &j)?;
                 let (p, asked) = (q.problem.clone(), light.clone());
                 Ok((p, asked, Box::new(move |r: &mut Lightest, stop: &std::sync::atomic::AtomicBool| {
-                    let Some(s) = construct_io::generative::smooth_if(&j, &q, &light, r, stop)? else {
+                    let Some(s) = construct_io::generative::smooth_if(&j, &q, &light, r, stop, &mut |_| true)? else {
                         return Ok(Finished { measured: construct_generative::measure_cells(&r.outcome, &light), shape: q.new_part(&r.outcome), said: format!("{} Made smooth it would not keep the limits here.", super::light::STEPS), unsure: unsure(None) });
                     };
                     let measured = construct_generative::measure(&j, &q, &light, &r.outcome, &s.mesh);

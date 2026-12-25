@@ -27,7 +27,10 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
     eprintln!();
     r.only_all_there();
     // with --cells the shape keeps the steps of its cells
-    let smooth = if args.iter().any(|a| a == "--cells") { None } else { construct_io::generative::smooth_part_if(&p, &l, &r, &Default::default())? };
+    let smooth = if args.iter().any(|a| a == "--cells") { None } else { construct_io::generative::smooth_part_if(&p, &l, &mut r, &Default::default(), &mut |g| {
+        eprint!("\rstronger where it became smooth: step {} of at most {} ", g.step, g.steps);
+        true
+    })? };
     let cells = r.mass;
     if let Some(s) = &smooth {
         (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked.clone());
