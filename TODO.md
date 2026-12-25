@@ -63,6 +63,11 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [x] buckling was slow (21 s for a 1,900-cell column, over a minute for a chunky 3,000-cell block): solved in parallel now
 - [x] **Studies hidden** outside the Simulation workspace
 
+## Requested 2026-12-24
+
+- [ ] **Temperature in Lightest and in Join**, optional, beside forces, pressure and weight (both refuse or lack it now)
+- [ ] **Strongest connection for a given weight**, beside "the lightest that holds", in both
+
 ## Requested 2026-12-23
 
 - [x] **View cube holds the mouse while it is dragged**: the pointer cannot reach the edge of the screen

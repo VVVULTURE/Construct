@@ -160,7 +160,9 @@ impl App {
                 }
             }
         });
-        ui.add(egui::Slider::new(&mut ps.brim, 0.0..=15.0).step_by(0.5).text("brim mm")).on_hover_text("lines round the part on the first layer that keep its corners on the bed; cut off afterwards. 0: none");
+        let r = ui.add(egui::Slider::new(&mut ps.brim, 0.0..=15.0).step_by(0.5).text("brim mm"));
+        marks.push(("print-brim".to_string(), r.rect));
+        r.on_hover_text("lines round the part on the first layer that keep its corners on the bed; cut off afterwards. 0: none");
         let r = ui.checkbox(&mut ps.supports, "supports").on_hover_text("Under what leans out too far, to be broken off afterwards");
         marks.push(("print-supports".to_string(), r.rect));
         if ps.supports {
