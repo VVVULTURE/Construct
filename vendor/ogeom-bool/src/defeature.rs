@@ -135,7 +135,15 @@ fn remove_faces_own(
         for group in &groups {
             // A later group's faces survive the earlier surgeries untouched
             // (different regions), but the solid they belong to is new.
-            let step = remove_faces_own(model, &current.shape, group, tol)?;
+            // Construct: or as what those made of them.
+            let here: Vec<Shape> = group
+                .iter()
+                .flat_map(|f| match current.history.trace(f) {
+                    [] => vec![f.clone()],
+                    now => now.to_vec(),
+                })
+                .collect();
+            let step = remove_faces_own(model, &current.shape, &here, tol)?;
             current = Built {
                 shape: step.shape,
                 history: current.history.then(&step.history),

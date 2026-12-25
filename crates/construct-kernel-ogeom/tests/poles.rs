@@ -149,3 +149,40 @@ fn a_dent_keeps_its_edge_at_the_pole() {
         assert!(!v.about && (v.volume - m).abs() < 3.0, "{r}: {} drawn {m}", v.volume);
     }
 }
+
+/// A body and its mirror image have one volume. A ball's face that goes over its pole was held to be one whose sides
+/// nobody can tell, and where asking the solid did not help either the whole body was weighed by a coarse mesh.
+#[test]
+fn a_mirrored_body_weighs_the_same() {
+    let mirror = DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0));
+    let mut all = 0;
+    for turn in [0.0, 0.4, 0.8] {
+        for twice in [false, true] {
+            for n in 0..5 {
+                for a in [-4.8f64, 2.0, 4.8] {
+                    let told = format!("turned {turn}, mirrored before {twice}, side {n} by {a}");
+                    let mut k = OgeomSession::new();
+                    let b = k.primitive(&Primitive::Box { dx: 24.6, dy: 23.3, dz: 13.3 }, &Frame3::WORLD).unwrap().body;
+                    let at = DVec3::new(2.9, 8.5, 10.2);
+                    let c = k.primitive(&Primitive::Sphere { r: 5.3 }, &Frame3 { origin: at, ..Frame3::WORLD }).unwrap().body;
+                    let c = k.transform(c, &(DMat4::from_translation(at) * DMat4::from_rotation_z(turn) * DMat4::from_translation(-at))).unwrap().body;
+                    let mut b = k.boolean(b, c, BoolOp::Union).unwrap().body;
+                    if twice {
+                        b = k.transform(b, &mirror).unwrap().body;
+                    }
+                    let side: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| { let i = k.face_info(*f).unwrap(); i.kind == SurfaceKind::Plane && i.normal.z.abs() < 0.1 }).collect();
+                    if n > 0 {
+                        // (the side the ball stands out of cannot lean)
+                        let Ok(d) = k.draft(b, &[side[n - 1]], &Frame3 { origin: DVec3::new(0.0, 0.0, 3.4), ..Frame3::WORLD }, DVec3::Z, a.to_radians()) else { continue };
+                        b = d.body;
+                    }
+                    let m = k.transform(b, &mirror).unwrap().body;
+                    let (p, q) = (k.mass(b).unwrap(), k.mass(m).unwrap());
+                    assert!((p.volume - q.volume).abs() < 1e-9 * q.volume && !p.about && !q.about, "{told}: {} and {}", p.volume, q.volume);
+                    all += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(all, 72);
+}

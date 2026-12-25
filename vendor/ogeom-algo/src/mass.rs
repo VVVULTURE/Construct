@@ -1743,8 +1743,10 @@ fn face_walks(
             let (du, dv) = placed.d1_at(at.x, at.y, tol)?;
             let raw = du.cross(dv);
             let inward = du * toward.x + dv * toward.y;
+            // Construct: at a pole or a tip there is no normal, and the edge there is none two faces share: the
+            // others speak for the face.
             if raw.magnitude() <= tol.angular() || inward.magnitude() <= tol.angular() {
-                return Ok(None);
+                continue;
             }
             let out = raw / raw.magnitude() * flag;
             let walk = out.cross(inward / inward.magnitude());
@@ -1758,7 +1760,7 @@ fn face_walks(
                 true,
             ));
         }
-        return Ok(Some(walks));
+        return Ok((!walks.is_empty()).then_some(walks));
     }
     // The pcurves read below are the unplaced face's.
     if face.location() != &placed_at {

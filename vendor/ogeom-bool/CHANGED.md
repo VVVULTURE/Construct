@@ -39,3 +39,7 @@ bounded at one end only, and nothing said. Such a removal is refused now. The te
 the wrong size, half the time with nothing said: now the ball closes (`ball_closed`, by the cap that is missing, as
 `run_to_tip` does for a cone), and it is refused where the volume does not change by just that cap. The test is
 `a_ball_without_its_flat_end_closes` in `construct-kernel-ogeom/tests/moving.rs`.
+
+`remove_faces_own` (`src/defeature.rs`) follows the faces of the second and later features through what the removals before
+them did: they are not always untouched, and "a face named for removal is not a face of this solid" was said of faces that
+were there. The test is `several_holes_go_as_often_as_one_likes` in `construct-io/tests/recognise.rs`.

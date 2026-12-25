@@ -162,3 +162,30 @@ fn a_plain_body_has_none() {
     assert!(found.is_empty(), "{:?} {not:?}", said(&found));
     assert_eq!(find(&mut e, &doc, b, &AtomicBool::new(true)).unwrap().0.len(), 0);
 }
+
+/// Three equal blind holes in a body that has lost its history are found, and made again: the same Delete Face on the same
+/// body failed the second time, after something was cut from what the first had made, as in undoing and trying once more.
+#[test]
+fn several_holes_go_as_often_as_one_likes() {
+    let mut doc = Document::new("d");
+    let b = block(&mut doc, ["30", "25", "12"]);
+    for x in ["4", "14", "24"] {
+        add(&mut doc, primitive(PrimitiveKind::Cylinder { radius: "2".into(), height: "6".into() }, BodyOp::Cut, [x, "4", "8"], vec![]));
+    }
+    let mut e = engine();
+    let s = e.recompute(&doc);
+    let bake = construct_io::bake_commands(&mut e, &s, &doc).unwrap();
+    History::new().apply_all(&mut doc, "Bake", &bake).unwrap();
+    let faces = ["f2:side", "f2:bottom", "f3:side", "f3:bottom", "f4:side", "f4:bottom"].map(|n| FaceRef { body: b, name: n.into(), hint: None });
+    let mut e = engine();
+    for _ in 0..3 {
+        let mut less = doc.clone();
+        add(&mut less, FeatureKind::DeleteFace { faces: faces.to_vec() });
+        assert!((volume(&mut e, &less, b) - 9000.0).abs() < 1e-6);
+        add(&mut less, primitive(PrimitiveKind::Cylinder { radius: "2".into(), height: "6".into() }, BodyOp::Cut, ["4", "4", "8"], vec![]));
+        assert!((volume(&mut e, &less, b) - 9000.0 + 16.0 * std::f64::consts::PI).abs() < 1e-6);
+        volume(&mut e, &doc, b);
+    }
+    let (found, not) = again(&mut doc, b);
+    assert_eq!((said(&found), not.len()), (vec!["3 holes Ø4 4 deep"], 0));
+}

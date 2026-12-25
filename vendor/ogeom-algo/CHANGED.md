@@ -103,3 +103,8 @@ and ends on the seam had been moved a turn: a dent lost its edge at the pole. Th
 `unify_same_domain_within` (`src/upgrade.rs`) merges the faces of a group with each other and with nothing beside them:
 what a tool that only touched has parted goes together again, and what was parted before stays so. The test is
 `a_step_keeps_its_rules` in `construct-model/tests/rules.rs`.
+
+`face_walks` (`src/mass.rs`) passes over the places of an outline where the surface has no normal, a ball's pole or a cone's
+tip, and does not give up the face for them: the edges it shares with others say which way it faces. The solid was asked
+in its place, and where that did not help either the whole body was weighed by its mesh. The test is
+`a_mirrored_body_weighs_the_same` in `construct-kernel-ogeom/tests/poles.rs`.
