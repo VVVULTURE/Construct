@@ -77,8 +77,9 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] **How it is made has to be chosen in every generative study**: CNC 2D, 3 axis or 4/5 axis (with the tool's
       diameter), 3D print (with the lowest overhang angle, so that it needs no supports), other machines, or
       unrestricted. The finished part is checked against it.
-- [x] A generated print that needs **no supports as an editable solid** either: the solid keeps the angle but for narrow
-      strips, and where your own faces hang it is told
+- [ ] A generated print that needs **no supports as an editable solid** either: the smooth part keeps the angle, the solid
+      has patches up to 3 mm wide that are too low (told in the window)
+- [ ] What is put beneath hanging faces is as thick as was asked for: legs came out 0.1 to 1.2 mm thick
 - [ ] The searches for prints take 1.3 to 2.8 times as long since then; and with small loads they end heavier than needed
 - [x] Joining picked faces and bodies without giving loads (DI-03)
 - [ ] ... in a few minutes, always four that differ, and clean: now a quarter of an hour or more for each, rough, with loose ends
