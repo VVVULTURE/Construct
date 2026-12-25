@@ -141,6 +141,7 @@ impl Run {
         }
     }
     pub fn click(&mut self, name: &str) {
+        assert!(self.a.handle_rects.contains_key(name), "{name} is not in the window");
         let pos = self.a.handle_rects[name].center();
         self.press(pos);
     }

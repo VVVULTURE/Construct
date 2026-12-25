@@ -931,4 +931,59 @@ mod tests {
         assert_eq!((way(4), way(1)), (Way { axis: 2, up: true }, Way { axis: 0, up: false }));
         assert_eq!((thickness_for(2.0), thickness_for(1.1)), ("4 mm".into(), "2.5 mm".into()));
     }
+
+    /// From the button to the shape in the design: smooth, with the part's own corners, and gone with one Undo.
+    #[test]
+    fn a_part_is_made_lighter_by_clicks() {
+        use super::super::logic::Run;
+        let mut r = Run::new();
+        r.size = egui::vec2(1800.0, 3000.0);
+        let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "40".into(), y: "10".into(), z: "20".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+        let f = r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+        r.shown();
+        let body = BodyId(f, 0);
+        let face = |n: &str| FaceRef { body, name: format!("{f}:{n}"), hint: None };
+        let study = StressStudy { name: "s".into(), body, cell: "2 mm".into(), material: "Steel".into(), fixed: vec![face("-x")], sliding: vec![], loads: vec![StudyLoad::Force { faces: vec![face("+x")], force: ["0", "0", "-500"].map(String::from) }], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default(), event: None };
+        r.a.apply(Command::SetStudies { studies: vec![study] });
+        r.a.set_space(crate::workspace::Space::Simulation);
+        r.a.run_tool("lightest");
+        (0..12).for_each(|_| r.frame(vec![]));
+        let mut ask = LightestStudy::default();
+        (ask.wishes.member, ask.wishes.steps) = ("4 mm".into(), 25);
+        (r.a.sim.light.draft, r.a.sim.light.by_hand) = (Some(ask), true);
+        let click = |r: &mut Run, name: &str| {
+            (0..12).for_each(|_| r.frame(vec![]));
+            r.click(name);
+            r.frame(vec![]);
+        };
+        // not before it is said how it is made
+        click(&mut r, "sim-run");
+        assert!(!r.a.sim.light.work.running());
+        click(&mut r, "light-way");
+        (0..3).for_each(|_| r.frame(vec![]));
+        r.click("light-way-7");
+        click(&mut r, "sim-run");
+        assert!(r.a.sim.light.work.running());
+        let since = std::time::Instant::now();
+        while r.a.sim.light.work.running() {
+            r.frame(vec![]);
+            assert!(since.elapsed().as_secs() < 200);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let found = r.a.sim.light.work.answer.as_ref().unwrap().0.clone();
+        assert!(found.light.holds && found.said.starts_with("The shape is smooth"), "{}", found.said);
+        click(&mut r, "light-add");
+        r.shown();
+        let s = r.a.scene.clone().unwrap();
+        assert!(!s.body(body).unwrap().visible);
+        let new = s.bodies.iter().find(|b| b.id != body).unwrap();
+        let has = |c: [f64; 3]| new.mesh.positions.iter().any(|p| glam::DVec3::from(p.map(f64::from)).distance(glam::DVec3::from(c)) < 1e-3);
+        assert!(has([0.0, 0.0, 0.0]) && has([0.0, 10.0, 20.0]) && has([40.0, 0.0, 0.0]) && has([40.0, 10.0, 20.0]));
+        // cubes would have all their corners on whole cells
+        let off = new.mesh.positions.iter().filter(|p| p.iter().any(|v| (v / 2.0 - (v / 2.0).round()).abs() > 0.02)).count();
+        assert!(off * 2 > new.mesh.positions.len(), "{off} of {}", new.mesh.positions.len());
+        r.a.undo();
+        r.shown();
+        assert!(r.a.scene.as_ref().unwrap().bodies.len() == 1 && r.a.scene.as_ref().unwrap().bodies[0].visible);
+    }
 }
