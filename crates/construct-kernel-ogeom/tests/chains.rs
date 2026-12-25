@@ -153,7 +153,7 @@ fn step(k: &mut OgeomSession, d: &mut Dice, b: BodyH, old: &Skin) -> Result<Step
         0 => {
             let (t, rounded) = (d.size(0.2, 2.5) * [1.0, -1.0][d.of(2)], d.of(2) == 0);
             let told = format!("offset {t} rounded {rounded}");
-            let o = k.offset_body(b, t, rounded).map_err(|e| refused("offset", e))?.body;
+            let o = k.offset_body(b, t, rounded).map_err(|e| refused(if rounded { "offset rounded" } else { "offset" }, e))?.body;
             let new = Skin::of(k, o).map_err(|e| format!("WRONG {told}: {e}"))?;
             let (mut near, mut more) = ((0, None), (0, None));
             for p in old.places(d, 1500, 2.5 * t.abs()) {
@@ -301,12 +301,8 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
             }
         };
         let said = k.check(o).unwrap();
-        // (the app asks the check after these, and refuses)
-        if !said.is_empty() && ["offset", "shell", "draft"].iter().any(|w| told.starts_with(w)) {
-            not.push(format!("{told} refused: not sound"));
-            continue;
-        }
         let mass = k.mass(o);
+        let mut next = None;
         match (Skin::of(&mut k, o), &mass) {
             (Ok(s), Ok(m)) => {
                 if (s.volume - m.volume).abs() > 0.012 * m.area + 0.05 {
@@ -319,18 +315,33 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
                         Err(e) => no.push(e),
                     }
                 }
-                skin = s;
+                next = Some(s);
             }
             (Err(e), _) => no.push(e),
             (_, Err(e)) => no.push(format!("no volume: {e}")),
         }
+        // (the app asks the check after these, and refuses)
+        if !said.is_empty() && ["offset", "shell", "draft"].iter().any(|w| told.starts_with(w)) {
+            if no.is_empty() {
+                // nothing is wrong with it but what the check says
+                println!("CHAIN {seed} SUSPECT: {told}: {:?}", said[0]);
+            }
+            not.push(format!("{told} refused: not sound"));
+            continue;
+        }
+        if let Some(s) = next {
+            skin = s;
+        }
         if !no.is_empty() || !said.is_empty() {
+            if no.is_empty() {
+                println!("CHAIN {seed} SUSPECT: {told}: {:?}", said[0]);
+            }
             wrong.push((!said.is_empty(), format!("{told}: {no:?}, check {:?}, after {did:?}", said.first().map(|t| t.chars().take(110).collect::<String>()))));
             break;
         }
         if k.mass(o).is_ok_and(|m| m.about) {
             let which: Vec<String> = k.faces(o).unwrap().into_iter().filter_map(|f| k.face_info(f).ok()).filter(|i| i.about).map(|i| format!("{:?} at {:.2}", i.kind, i.point)).collect();
-            println!("CHAIN about: {told} after {did:?}: {which:?}");
+            println!("CHAIN {seed} about: {told} after {did:?}: {which:?}");
         }
         did.push(told);
         b = o;
@@ -339,6 +350,15 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
         }
     }
     (did, not, wrong)
+}
+
+/// What kind of step a line tells of.
+fn kind(told: &str) -> &'static str {
+    let told = told.strip_prefix("WRONG ").unwrap_or(told);
+    if told.starts_with("offset") {
+        return if told.contains("rounded true") || told.starts_with("offset rounded") { "offset, rounded" } else { "offset, sharp" };
+    }
+    ["mirror and join", "mirror", "shell", "draft", "round", "delete"].into_iter().find(|k| told.starts_with(k)).unwrap_or("other")
 }
 
 #[test]
@@ -369,5 +389,14 @@ fn one_step_after_another_holds() {
     let all = all.into_inner().unwrap();
     let wrong: Vec<String> = all.iter().flat_map(|a| a.1.2.iter().map(move |w| format!("{}: {}", a.0, w.1))).collect();
     println!("CHAINS {} with {} steps, {} refused, {} wrong and told by the check, {} silent", all.len(), all.iter().map(|a| a.1.0.len()).sum::<usize>(), all.iter().map(|a| a.1.1.len()).sum::<usize>(), all.iter().flat_map(|a| &a.1.2).filter(|w| w.0).count(), all.iter().flat_map(|a| &a.1.2).filter(|w| !w.0).count());
+    let mut table = std::collections::BTreeMap::<&str, [usize; 4]>::new();
+    for (_, (did, not, wrong)) in &all {
+        did.iter().for_each(|t| table.entry(kind(t)).or_default()[0] += 1);
+        not.iter().for_each(|t| table.entry(kind(t)).or_default()[1] += 1);
+        wrong.iter().for_each(|(said, t)| table.entry(kind(t)).or_default()[if *said { 2 } else { 3 }] += 1);
+    }
+    for (k, [did, not, told, silent]) in table {
+        println!("KIND {k:16} tried {:5} right {did:5} refused {not:5} wrong and told {told:3} silent {silent:3}", did + not + told + silent);
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

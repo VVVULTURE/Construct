@@ -89,3 +89,7 @@ came off a coarse mesh. The test is `a_turned_ball_is_as_large_after_a_round_els
 `construct-kernel-ogeom/tests/rounding.rs`.
 
 `stray_hole` (`src/chart_cross.rs`), which the check asks: a hole that lies outside its face or in another hole.
+
+The outlines of a face are brought beside the first by whole periods where they are laid out (`src/chart_cross.rs`), so
+that neither `stray_hole` nor `chart_crossings` depends on how many turns off one is stored. The test is
+`a_hole_is_where_it_is_however_many_turns_off` in `construct-kernel-ogeom/src/lib.rs`.

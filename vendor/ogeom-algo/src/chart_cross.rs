@@ -256,6 +256,37 @@ fn walk<'m>(
         }
     }
 
+    // Construct: each wire is laid out from wherever its first edge is stored,
+    // which may be several periods from the others. All are brought beside the
+    // first, so that a period either way is all there is to ask.
+    let middle = |walked: &[Walked<'_>], wire: usize| {
+        let all: Vec<(f64, Point2)> = walked
+            .iter()
+            .filter(|e| e.wire == wire)
+            .flat_map(|e| e.samples.iter().copied())
+            .collect();
+        let (lo, hi) = bounds(&all);
+        (!all.is_empty()).then(|| lo + (hi - lo) * 0.5)
+    };
+    let wires = walked.iter().map(|e| e.wire + 1).max().unwrap_or(0);
+    if let Some(home) = middle(&walked, 0) {
+        for wire in 1..wires {
+            let Some(at) = middle(&walked, wire) else {
+                continue;
+            };
+            let gap = home - at;
+            let by = Vector2::new(
+                periods[0].map_or(0.0, |p| (gap.x / p).round() * p),
+                periods[1].map_or(0.0, |p| (gap.y / p).round() * p),
+            );
+            for edge in walked.iter_mut().filter(|e| e.wire == wire) {
+                edge.shift += by;
+                for sample in &mut edge.samples {
+                    sample.1 += by;
+                }
+            }
+        }
+    }
     Ok(Some(walked))
 }
 
@@ -370,23 +401,6 @@ pub fn stray_hole(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<O
         }
         best
     };
-    // Each ring is laid out from wherever its first edge is stored, which may
-    // be several periods from the others: all are brought beside the first.
-    let middle = |ring: &[Point2]| {
-        let (lo, hi) = bounds(&ring.iter().map(|p| (0.0, *p)).collect::<Vec<_>>());
-        lo + (hi - lo) * 0.5
-    };
-    let home = middle(&rings[0]);
-    for ring in &mut rings[1..] {
-        let gap = home - middle(ring);
-        let by = Vector2::new(
-            periods[0].map_or(0.0, |p| (gap.x / p).round() * p),
-            periods[1].map_or(0.0, |p| (gap.y / p).round() * p),
-        );
-        for p in ring {
-            *p += by;
-        }
-    }
     let areas: Vec<f64> = rings.iter().map(|r| area(r)).collect();
     let Some(outer) = (0..wires).max_by(|a, b| areas[*a].total_cmp(&areas[*b])) else {
         return Ok(None);

@@ -1338,6 +1338,57 @@ impl OgeomSession {
         }
     }
 
+    /// What moves the faces of a solid, and where that is refused, the same on the solid with the pieces of each flat or
+    /// round face joined: a strip of a wall narrower than the move has no place of its own in the result.
+    fn or_in_one_piece(&mut self, s: &Shape, picked: &[Shape], mut make: impl FnMut(&mut ogeom::topo::Model, &Shape, &[Shape]) -> ogeom::core::OgeomResult<Built>) -> KResult<Built> {
+        let refused = match make(&mut self.model, s, picked) {
+            Ok(built) => return Ok(built),
+            Err(e) => err(e),
+        };
+        let Ok((one, _)) = ogeom::heal::unify_same_domain(&mut self.model, s, T) else { return Err(refused) };
+        let faces = |m: &ogeom::topo::Model, s: &Shape| ogeom::topo::explore_unique(m, s, ShapeType::Face).map_err(err);
+        let (was, now) = (faces(&self.model, s)?, faces(&self.model, &one.shape)?);
+        if now.len() >= was.len() {
+            return Err(refused);
+        }
+        let mut open: Vec<Shape> = vec![];
+        for f in &was {
+            let [to] = one.history.trace(f) else { return Err(refused) };
+            let mine = picked.iter().any(|p| p.is_same(f));
+            // (a face with one piece picked and another not is two faces)
+            if was.iter().any(|g| picked.iter().any(|p| p.is_same(g)) != mine && matches!(one.history.trace(g), [t] if t.is_same(to))) {
+                return Err(refused);
+            }
+            if mine && !open.iter().any(|o| o.is_same(to)) {
+                open.push(to.clone());
+            }
+        }
+        match make(&mut self.model, &one.shape, &open) {
+            Ok(built) => Ok(Built::new(built.shape, one.history.then(&built.history))),
+            Err(_) => Err(refused),
+        }
+    }
+
+    /// A step just as high as a rounded offset is wide has a wall of no height left beside the
+    /// round, which is taken out.
+    fn without_used_up(&mut self, out: OpOut) -> KResult<OpOut> {
+        let mut gone = vec![];
+        for (f, _) in &out.lineage.faces {
+            let round: f64 = self.face_edges(*f)?.iter().filter_map(|e| self.edge_info(*e).ok()).map(|i| i.length).sum();
+            if self.face_info(*f)?.area < 1e-6 * round {
+                gone.push(*f);
+            }
+        }
+        if gone.is_empty() {
+            return Ok(out);
+        }
+        match self.closed_over(&out, &gone) {
+            Err(_) if self.tessellate(out.body, Quality::default()).is_ok() => Ok(out),
+            Err(_) => Err(KernelError::Failed("a face beside the edges is used up exactly".into())),
+            closed => closed,
+        }
+    }
+
     /// A solid without some faces of no width, sewn together where they were.
     fn closed_over(&mut self, out: &OpOut, gone: &[FaceH]) -> KResult<OpOut> {
         let kept: Vec<(Shape, u32)> = out.lineage.faces.iter().filter(|(f, _)| !gone.contains(f)).map(|(f, _)| Ok((self.shape(*f)?.clone(), *f))).collect::<KResult<_>>()?;
@@ -2284,7 +2335,7 @@ impl KernelSession for OgeomSession {
         }
         let (s, fs, es) = self.body_faces_edges(body)?;
         let removed: Vec<Shape> = open.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-        let built = ogeom::offset::make_thick_solid(&mut self.model, &s, &removed, thickness, T).map_err(err)?;
+        let built = self.or_in_one_piece(&s, &removed, |m, s, removed| ogeom::offset::make_thick_solid(m, s, removed, thickness, T))?;
         self.finish(built, &fs, &es)
     }
 
@@ -3985,8 +4036,9 @@ impl KernelSession for OgeomSession {
     fn offset_body(&mut self, body: BodyH, distance: f64, rounded: bool) -> KResult<OpOut> {
         let (s, fs, es) = self.body_faces_edges(body)?;
         let join = if rounded { ogeom::offset::Join::Arc } else { ogeom::offset::Join::Intersection };
-        let built = ogeom::offset::offset_shape_with(&mut self.model, &s, distance, join, T).map_err(err)?;
-        self.finish(built, &fs, &es)
+        let built = self.or_in_one_piece(&s, &[], |m, s, _| ogeom::offset::offset_shape_with(m, s, distance, join, T))?;
+        let out = self.finish(built, &fs, &es)?;
+        if rounded { self.without_used_up(out) } else { Ok(out) }
     }
 
     fn text_solid(&mut self, plane: &Frame3, text: &str, height: f64, stroke: f64, depth: f64) -> KResult<OpOut> {
@@ -4694,6 +4746,75 @@ mod tests {
         let s = unweighted(&oval(0.5));
         let far = (0..pieces(&s)).flat_map(|k| (0..=10).map(move |t| (k, t as f64 / 10.0))).map(|(k, t)| { let p = place(&s, k, t); (p / DVec2::new(20.0, 10.0)).length() - 1.0 }).fold(0.0, |a: f64, b| a.max(b.abs()));
         assert!(far < 1e-6, "{far}");
+    }
+
+    /// A hole in a ball, a cylinder and a ring, its outline stored whole turns off either way, is where it was: the
+    /// check says nothing. Moved out of its face, or across its rim, it is reported however many turns off it is.
+    #[test]
+    fn a_hole_is_where_it_is_however_many_turns_off() {
+        use ogeom::geom::Surface as _;
+        let at = |x: f64, y: f64, z: f64| Frame3 { origin: DVec3::new(x, y, z), ..Frame3::WORLD };
+        for what in ["ball", "cylinder", "ring"] {
+            let mut said = Vec::new();
+            for (turns, down) in [0, 1, -1, 2, -2, 3, -3].into_iter().flat_map(|t| [0, 1, 2].map(|d| (f64::from(t), d))) {
+                let mut k = OgeomSession::new();
+                let (body, drill) = match what {
+                    "ball" => (Primitive::Sphere { r: 10.0 }, at(0.0, 9.0, 1.0)),
+                    "cylinder" => (Primitive::Cylinder { r: 10.0, h: 20.0 }, at(0.0, 9.0, 10.0)),
+                    _ => (Primitive::Torus { major: 20.0, minor: 5.0 }, at(0.0, 20.0, 5.0)),
+                };
+                let b = k.primitive(&body, &Frame3::WORLD).unwrap().body;
+                // (a ring has no end that a hole could leave it at)
+                if what == "ring" && down > 0 {
+                    continue;
+                }
+                if what == "ball" {
+                    // (a flat foot, so that the ball has a rim)
+                    let foot = k.primitive(&Primitive::Box { dx: 40.0, dy: 40.0, dz: 10.0 }, &at(-20.0, -20.0, -16.0)).unwrap().body;
+                    let cut = k.boolean(b, foot, BoolOp::Subtract).unwrap().body;
+                    let c = k.primitive(&Primitive::Sphere { r: 2.0 }, &drill).unwrap().body;
+                    said.push((turns, down, turned(&mut k, cut, c, turns, down)));
+                } else {
+                    let c = k.primitive(&Primitive::Sphere { r: 2.0 }, &drill).unwrap().body;
+                    said.push((turns, down, turned(&mut k, b, c, turns, down)));
+                }
+            }
+            for (turns, down, words) in said {
+                let says = |t: &str| words.iter().any(|w| w.contains(t));
+                assert_eq!((says("lies outside the face"), says("its boundary crosses itself in its surface's chart")), (down == 1, down == 2), "{what} {turns} {down}: {words:?}");
+            }
+        }
+        // cuts the dent, and stores its rim on the round face so many turns off, and moved along the face
+        fn turned(k: &mut OgeomSession, b: BodyH, c: BodyH, turns: f64, down: i32) -> Vec<String> {
+            let b = k.boolean(b, c, BoolOp::Subtract).unwrap().body;
+            let s = k.shape(b).unwrap().clone();
+            let mut moved = 0;
+            for f in k.faces_of(&s).unwrap() {
+                let on = k.model.node(&f).and_then(|n| n.data().as_face()).unwrap().surface;
+                let sf = k.model.geometry().surface(on).unwrap().clone();
+                let wires = k.model.ordered_children_of(&f).unwrap();
+                if wires.len() < 2 || !sf.is_periodic_u() {
+                    continue;
+                }
+                let ((u0, u1), _) = sf.domain();
+                // the rim of the dent is the wire that no seam is in
+                let rim = wires.iter().find(|w| {
+                    let edges = k.model.ordered_children_of(w).unwrap();
+                    edges.iter().all(|e| edges.iter().filter(|o| o.node() == e.node()).count() == 1) && edges.iter().map(|e| edge_info_of(&k.model, e).unwrap().length).sum::<f64>() < 20.0
+                }).unwrap().clone();
+                let off = match (&sf, down) { (_, 0) => 0.0, (SurfaceGeometry::Sphere(_), 1) => 1.2, (SurfaceGeometry::Sphere(_), _) => 0.74, (_, 1) => 14.0, _ => 10.0 };
+                for e in k.model.ordered_children_of(&rim).unwrap() {
+                    let Some(ogeom::topo::EdgeRepr::PCurve { curve, .. }) = k.model.node(&e).and_then(|n| n.data().as_edge()).unwrap().pcurve_for(on, e.location()) else { panic!() };
+                    let id = *curve;
+                    let by = ogeom::math::Vector2::new(turns * (u1 - u0), -off);
+                    let was = k.model.geometry().pcurve(id).unwrap().clone();
+                    *k.model.geometry_mut().pcurve_mut(id).unwrap() = was.transformed(&ogeom::math::Transform2::translation(by), T).unwrap();
+                    moved += 1;
+                }
+            }
+            assert!(moved > 0);
+            k.check(b).unwrap()
+        }
     }
 
     #[test]

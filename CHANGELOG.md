@@ -324,6 +324,9 @@ Every push to `main` publishes a GitHub Release, versioned `<crate version>.<bui
 * A volume, area, mass or centre that is not exact now says **about**, in the window, the parts list, drawings and the command line; `exact(body)` tells a script.
 * Fixed: the shown volume of a body with a turned ball could be off by a little after rounding an edge elsewhere, though the body was right.
 * Fixed: Shell on a body whose hole would leave its wall made a wrong body; it is refused now.
+* Fixed: Shell on a body joined from pieces, with a strip of a wall narrower than the shell, added the hollow to the body in place of taking it out.
+* Fixed: Shell outwards with an open side made of several faces left the rim too high by the wall's thickness.
+* Fixed: a rounded Offset Body exactly as wide as a round post or pocket is high gave a body that cannot be drawn.
 * Fixed: Shell outwards on a body with a hole narrower than the new wall lost the content of that hole.
 * Fixed: a rounded Offset Body beside a step lower than the offset cut into the wall behind it; that is refused now, with advice.
 * Fixed: Draft on a wall with a round groove left straight edges where they are curved, up to 0.02 mm off.

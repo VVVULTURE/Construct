@@ -655,6 +655,23 @@ fn right_side_out(
              collapses it"
         );
     }
+    for face in explore_unique(model, solid, ShapeType::Face)? {
+        let [now] = built.history.modified(&face) else {
+            continue;
+        };
+        if let (Some(was), Some(is)) = (
+            chart_area(model, &face, tol)?,
+            chart_area(model, now, tol)?,
+        ) && was.abs() > tol.confusion()
+            && is * was.signum() <= tol.confusion() * tol.confusion()
+        {
+            ogeom_bail!(
+                Construction,
+                "the offset is wider than a step of the solid, where its faces \
+                 run through each other"
+            );
+        }
+    }
     if !ogeom_algo::check(model, &built.shape, tol)?.is_valid()
         && ogeom_algo::check(model, solid, tol)?.is_valid()
     {
@@ -665,6 +682,61 @@ fn right_side_out(
         );
     }
     Ok(built)
+}
+
+/// Construct: the area a face encloses in its surface's chart, with the sign
+/// of the way its boundary runs round it: a strip beside another of the same
+/// plane, narrower than the offset, comes out of the rebuild folded over,
+/// closed at every edge and with its volume right. `None` where the chart
+/// does not say it: on a surface that repeats along `v`, or a fitted one.
+///
+/// It is `-∮ v du`, to which a line of constant `u` adds nothing, a seam is
+/// one, and which does not depend on how many turns off an edge is stored.
+fn chart_area(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<Option<f64>> {
+    use ogeom_geom::Curve2d as _;
+
+    const STEPS: u32 = 32;
+    let Some(data) = model.node(face).and_then(|n| n.data().as_face()) else {
+        return Ok(None);
+    };
+    if !matches!(
+        model.geometry().surface(data.surface),
+        Some(
+            SurfaceGeometry::Plane(_) | SurfaceGeometry::Cylinder(_) | SurfaceGeometry::Cone(_)
+        )
+    ) {
+        return Ok(None);
+    }
+    let mut area = 0.0;
+    for wire in model.children_of(&face.oriented(Orientation::Forward))? {
+        for edge in model.children_of(&wire)? {
+            let Some(edge_data) = model.node(&edge).and_then(|n| n.data().as_edge()) else {
+                return Ok(None);
+            };
+            let (id, range) = match edge_data.pcurve_for(data.surface, edge.location()) {
+                Some(EdgeRepr::PCurve { curve, range, .. }) => (*curve, *range),
+                Some(EdgeRepr::Seam { .. }) => continue,
+                _ => return Ok(None),
+            };
+            let Some(pcurve) = model.geometry().pcurve(id) else {
+                ogeom_bail!(Dangling, "pcurve is not in this model");
+            };
+            let mut along = 0.0;
+            let mut last = pcurve.point_at(range.0, tol)?;
+            for k in 1..=STEPS {
+                let t = range.0 + (range.1 - range.0) * f64::from(k) / f64::from(STEPS);
+                let next = pcurve.point_at(t, tol)?;
+                along -= f64::midpoint(last.y, next.y) * (next.x - last.x);
+                last = next;
+            }
+            area += if edge.orientation() == Orientation::Reversed {
+                -along
+            } else {
+                along
+            };
+        }
+    }
+    Ok(Some(area))
 }
 
 /// Offset some faces of a solid by `distance` along their outward normals
@@ -947,7 +1019,7 @@ pub fn make_thick_solid_with(
 
     let mut tangent_opening = false;
     for face in removed {
-        if has_tangent_neighbour(model, solid, face, tol)? {
+        if has_tangent_neighbour(model, solid, face, removed, tol)? {
             tangent_opening = true;
             break;
         }
@@ -1244,7 +1316,7 @@ pub fn make_thick_solid_sided(
         if !own.contains(&face.node()) {
             ogeom_bail!(Construction, "a removed face is not a face of the solid");
         }
-        if has_tangent_neighbour(model, solid, face, tol)? {
+        if has_tangent_neighbour(model, solid, face, removed, tol)? {
             ogeom_bail!(
                 Construction,
                 "a removed face meets a neighbour tangentially; a wall on \
@@ -1345,10 +1417,12 @@ pub fn make_thick_solid_sided(
 }
 
 /// Whether any neighbour meets `face` tangentially along a shared edge.
+/// Construct: but one that is `removed` too, which stays in place with it.
 fn has_tangent_neighbour(
     model: &Model,
     solid: &Shape,
     face: &Shape,
+    removed: &[Shape],
     tol: Tolerances,
 ) -> OgeomResult<bool> {
     use ogeom_geom::Surface as _;
@@ -1378,7 +1452,7 @@ fn has_tangent_neighbour(
         Ok(Some(n / m))
     };
     for other in explore(model, solid, Filter::OfType(ShapeType::Face))? {
-        if other.node() == face.node() {
+        if other.node() == face.node() || removed.iter().any(|r| r.node() == other.node()) {
             continue;
         }
         for edge in explore(model, &other, Filter::OfType(ShapeType::Edge))? {

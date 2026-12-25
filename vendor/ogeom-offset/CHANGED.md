@@ -87,3 +87,10 @@ beside a step lower than the offset they cut into the wall behind it. The test i
 A straight edge beside a cylinder or a cone is looked for anew where a move bends it (`bowed`), and the ends on a section are
 found to the rounding (`nearer`): a wall drafted beside a round groove kept straight edges. The test is
 `a_leaned_wall_meets_a_groove_along_its_true_edge` in `construct-kernel-ogeom/tests/moving.rs`.
+
+A strip of a wall beside another strip of the same plane, cylinder or cone, narrower than the move, is refused in the
+rebuild (`chart_area`, in `right_side_out`), which leaves the way free to the slabs. It came out folded over, closed at
+every edge and with the volume of the offset right; the hollow of a shell was then added to the body in place of taken
+from it. An opening beside another opening in its plane does not lift the rim (`has_tangent_neighbour`): walls outward
+stood higher than the open side by their own thickness. The test for both is `strips_narrower_than_the_shell` in
+`construct-kernel-ogeom/tests/offsets.rs`.

@@ -317,3 +317,91 @@ fn a_rounded_offset_beside_a_low_step_is_right_or_refused() {
     println!("{made} made, {no} not");
     assert!(made >= 16 && no > 0);
 }
+
+/// A round post offset inwards, or a round pocket outwards, by exactly its height and with rounded corners: the wall
+/// is used up, and its round ends on the flat. It was left with no height, and nothing could draw the body.
+#[test]
+fn a_rounded_offset_as_wide_as_a_step_is_high() {
+    use std::f64::consts::PI;
+    let at = |x: f64, y: f64, z: f64| Frame3 { origin: DVec3::new(x, y, z), ..Frame3::WORLD };
+    for post in [true, false] {
+        for h in [0.8, 1.0, 1.3] {
+            for off in [-1e-9, 0.0, 1e-9] {
+                let mut k = OgeomSession::new();
+                let (s, r, t) = (DVec3::new(26.0, 21.0, 12.0), 3.2, h + off);
+                let b = k.primitive(&Primitive::Box { dx: s.x, dy: s.y, dz: s.z }, &Frame3::WORLD).unwrap().body;
+                let c = k.primitive(&Primitive::Cylinder { r, h }, &at(13.0, 10.0, if post { 12.0 } else { 12.0 - h })).unwrap().body;
+                let b = k.boolean(b, c, if post { BoolOp::Union } else { BoolOp::Subtract }).unwrap().body;
+                let o = k.offset_body(b, if post { -t } else { t }, true).unwrap_or_else(|e| panic!("{post} {h} {off:e}: {e}")).body;
+                // what stands of the post, or is left of the pocket: its core, and what the round leaves beside it
+                let core = PI * (r - h).powi(2) * h + 2.0 * PI * (h * h * (r - h / 2.0) - PI * h * h / 4.0 * (r - 4.0 * h / (3.0 * PI)));
+                let right = if post {
+                    (s - 2.0 * h).element_product() + core
+                } else {
+                    s.element_product() + 2.0 * h * (s.x * s.y + s.y * s.z + s.z * s.x) + PI * h * h * s.element_sum() + 4.0 / 3.0 * PI * h.powi(3) - core
+                };
+                let now = k.mass(o).unwrap().volume;
+                assert!((now - right).abs() < 1e-4, "{post} {h} {off:e}: {now} for {right}");
+                assert!(k.check(o).unwrap().is_empty());
+                k.tessellate(o, Quality::default()).unwrap_or_else(|e| panic!("{post} {h} {off:e}: {e}"));
+            }
+        }
+    }
+}
+
+/// A plate joined with its own image where they overlap has walls of several strips. A strip narrower than the shell is
+/// thick folded over, and the hollow was added to the body. And where the open side is of several pieces, walls outward
+/// stood higher than it.
+#[test]
+fn strips_narrower_than_the_shell() {
+    let (mut made, mut not) = (0, vec![]);
+    for pocket in ["none", "square", "round"] {
+        for (axis, strip) in [(2, 0.5), (2, 1.0), (2, 3.0), (0, 0.5), (0, 6.0)] {
+            for t in [0.8, 1.0, 1.5, -0.8] {
+                for what in ["closed", "open", "offset"] {
+                    let mut k = OgeomSession::new();
+                    let mut size = DVec3::new(34.0, 18.0, 14.0);
+                    let b = k.primitive(&Primitive::Box { dx: size.x, dy: size.y, dz: size.z }, &Frame3::WORLD).unwrap().body;
+                    // (closed on every side, so that nothing splits its walls)
+                    let (mid, half) = (DVec3::new(17.0, 9.0, 7.0), if pocket == "none" { 0.0 } else { 2.5 });
+                    let mut b = match pocket {
+                        "square" => { let c = k.primitive(&Primitive::Box { dx: 5.0, dy: 5.0, dz: 5.0 }, &Frame3 { origin: mid - half, ..Frame3::WORLD }).unwrap().body; k.boolean(b, c, BoolOp::Subtract).unwrap().body }
+                        "round" => { let c = k.primitive(&Primitive::Sphere { r: half }, &Frame3 { origin: mid, ..Frame3::WORLD }).unwrap().body; k.boolean(b, c, BoolOp::Subtract).unwrap().body }
+                        _ => b,
+                    };
+                    // the image without the pocket fills it: a second plate, moved, with a pocket at the same place
+                    let mut by = DVec3::ZERO;
+                    by[axis] = -strip;
+                    let other = k.primitive(&Primitive::Box { dx: size.x, dy: size.y, dz: size.z }, &Frame3 { origin: by, ..Frame3::WORLD }).unwrap().body;
+                    let other = if pocket == "none" { other } else {
+                        let c = if pocket == "square" { k.primitive(&Primitive::Box { dx: 5.0, dy: 5.0, dz: 5.0 }, &Frame3 { origin: mid - half, ..Frame3::WORLD }) } else { k.primitive(&Primitive::Sphere { r: half }, &Frame3 { origin: mid, ..Frame3::WORLD }) }.unwrap().body;
+                        k.boolean(other, c, BoolOp::Subtract).unwrap().body
+                    };
+                    b = k.boolean(b, other, BoolOp::Union).unwrap().body;
+                    size[axis] += strip;
+                    // moved out by d: the plate grows, the pocket shrinks
+                    let hole = |d: f64| match pocket { "none" => 0.0, "square" => (5.0 - 2.0 * d).powi(3), _ => 4.0 / 3.0 * PI * (half - d).powi(3) };
+                    let moved = |d: f64, open: bool| (size + 2.0 * d - DVec3::Z * if open { d } else { 0.0 }).element_product() - hole(d);
+                    assert!((k.mass(b).unwrap().volume - moved(0.0, false)).abs() < 1e-6);
+                    let top: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| { let i = k.face_info(*f).unwrap(); i.normal.z > 0.9 && i.point.z > 13.9 }).collect();
+                    let (r, right) = match what {
+                        "closed" => (k.shell(b, &[], t), (moved(0.0, false) - moved(-t, false)).abs()),
+                        "open" => (k.shell(b, &top, t), (moved(0.0, false) - moved(-t, true)).abs()),
+                        _ => (k.offset_body(b, -t, false), moved(-t, false)),
+                    };
+                    let told = format!("{pocket} {axis} {strip} {t} {what}");
+                    match r {
+                        Ok(o) => {
+                            let now = k.mass(o.body).unwrap().volume;
+                            assert!((now - right).abs() < 1e-4, "{told}: {now} for {right}");
+                            assert!(k.check(o.body).unwrap().is_empty(), "{told}");
+                            made += 1;
+                        }
+                        Err(e) => not.push(format!("{told}: {e}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(not.is_empty(), "{made} made, not: {not:#?}");
+}
