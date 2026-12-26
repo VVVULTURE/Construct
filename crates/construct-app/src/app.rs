@@ -6322,7 +6322,7 @@ impl App {
                         // another name
                         let typed = egui::Id::unique("derive-bodies");
                         let mut list = ui.data(|d| d.get_temp::<String>(typed)).unwrap_or_else(|| bodies.join(", "));
-                        let r = ui.add(egui::TextEdit::singleline(&mut list).hint_text("all bodies")).on_hover_text("names of the bodies to bring, separated by commas");
+                        let r = ui.add(egui::TextEdit::singleline(&mut list).hint_text("all solids")).on_hover_text("names of the bodies to bring, separated by commas; surfaces and meshes come only when they are named");
                         split_marks.push(("derive-bodies".into(), r.rect));
                         if r.changed() {
                             *bodies = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();

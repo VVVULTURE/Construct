@@ -6210,31 +6210,48 @@ impl Engine {
                     return Err(format!("the derived document {} has {} error(s): {first}", sub_doc.meta.name, scene.errors()));
                 }
                 let mut picked = Vec::new();
+                // surfaces and meshes come where they are named
+                let (mut sheets, mut meshes) = (Vec::new(), Vec::new());
                 for b in &scene.bodies {
-                    if !matches!(b.kind, SceneBodyKind::Solid { .. }) || (!bodies.is_empty() && !bodies.iter().any(|n| *n == b.name)) {
+                    let solid = |b: &SceneBody| matches!(b.kind, SceneBodyKind::Solid { .. });
+                    // (a solid of the same name is the one that is meant)
+                    let named = bodies.iter().any(|n| *n == b.name) && (solid(b) || !scene.bodies.iter().any(|o| o.name == b.name && solid(o)));
+                    if !named && !(bodies.is_empty() && solid(b)) {
                         continue;
                     }
-                    let h = sub.body_handle(b.id).ok_or_else(|| format!("body {} of the derived document is not available", b.id))?;
-                    picked.push((b.name.clone(), h));
-                }
-                for n in bodies {
-                    if !picked.iter().any(|(p, _)| p == n) {
-                        return Err(format!("the derived document has no solid body named {n}"));
+                    let gone = || format!("body {} of the derived document is not available", b.id);
+                    match b.kind {
+                        SceneBodyKind::Solid { .. } => picked.push((b.name.clone(), sub.body_handle(b.id).ok_or_else(gone)?)),
+                        SceneBodyKind::Mesh => meshes.push(sub.mesh_body(b.id).ok_or_else(gone)?),
+                        _ => sheets.push(sub.body_handle(b.id).ok_or_else(gone)?),
                     }
                 }
-                if picked.is_empty() {
-                    return Err("the derived document has no solid bodies".into());
+                for n in bodies {
+                    if !scene.bodies.iter().any(|b| b.name == *n) {
+                        return Err(format!("the derived document has no body named {n}"));
+                    }
                 }
-                let other = scene.bodies.iter().filter(|b| !matches!(b.kind, SceneBodyKind::Solid { .. })).count();
-                if bodies.is_empty() && other > 0 {
-                    status.warnings.push(format!("only solids come across: {other} surface or mesh bodies of {} were left out", sub_doc.meta.name));
+                let other: Vec<&str> = scene.bodies.iter().filter(|b| !matches!(b.kind, SceneBodyKind::Solid { .. })).map(|b| b.name.as_str()).collect();
+                if bodies.is_empty() && picked.is_empty() {
+                    return Err(if other.is_empty() { "the derived document has no bodies".into() } else { format!("the derived document has no solid bodies; surfaces and meshes come when they are named: {}", other.join(", ")) });
+                }
+                if bodies.is_empty() && !other.is_empty() {
+                    status.warnings.push(format!("only solids come across unless surfaces and meshes are named: {} of {} left out ({})", other.len(), sub_doc.meta.name, other.join(", ")));
                 }
                 // across kernels through STEP (exact B-rep)
-                let step = sub.kernel.export_step(&picked).map_err(ke)?;
-                let got = self.kernel.import_step(&step).map_err(ke)?;
-                status.warnings.extend(self.kernel.left_out().iter().cloned());
+                let mut got = Vec::new();
+                if !picked.is_empty() {
+                    let step = sub.kernel.export_step(&picked).map_err(ke)?;
+                    got = self.kernel.import_step(&step).map_err(ke)?;
+                    status.warnings.extend(self.kernel.left_out().iter().cloned());
+                }
                 if got.len() != picked.len() {
                     status.warnings.push(format!("{} of {} bodies came across", got.len(), picked.len()));
+                }
+                // (surfaces after the solids, so that those keep their numbers)
+                if !sheets.is_empty() {
+                    let text = sub.kernel.write_bodies(&sheets).map_err(ke)?;
+                    got.extend(self.kernel.read_bodies(&text).map_err(ke)?.into_iter().map(|h| (String::new(), h)));
                 }
                 let at = match place {
                     Some(p) => Some(Self::placing(ev, p)?),
@@ -6249,6 +6266,10 @@ impl Engine {
                     let names = self.name(fid, &out, vec![])?;
                     let id = Self::new_body_id(st, fid);
                     st.bodies.insert(id, BodyState { h, names });
+                }
+                for mesh in meshes {
+                    let id = Self::new_body_id(st, fid);
+                    st.meshes.insert(id, at.as_ref().map_or_else(|| mesh.clone(), |m| Arc::new(mesh.transformed(m))));
                 }
             }
             FeatureKind::Insert { attachment, on, .. } => {
