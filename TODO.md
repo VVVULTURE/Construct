@@ -79,6 +79,22 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
   - [x] buckling was slow (21 s for a 1,900-cell column, over a minute for a chunky 3,000-cell block): solved in parallel now
 - [x] **Studies hidden** outside the Simulation workspace
 
+## Requested 2026-12-26 (the owner's words, shortened; do these first)
+
+- [ ] **Any enclosed shape of a sketch can be picked as a profile.** A rectangle with a circle in it: only the rectangle without the circle
+      can be extruded, the area in the circle cannot be picked. "The user must be able to select any enclosed shape within a sketch profile."
+      Read in the code, not mended: `regions()` in `construct-sketch/src/profile.rs` goes by even and odd, so a loop at an odd depth is only ever a hole.
+      Watch out: a feature whose list of profiles is empty means "all regions of today", and the keys of regions are saved in designs. Both
+      have to mean the same as before for old designs (back to 0.1.0.245).
+- [ ] **Sizes can be typed while a shape is drawn** in a sketch: length, width, diameter, angle and so on, not only the mouse. Today a size can
+      be given only afterwards, with a dimension.
+- [ ] **A force or pressure is square to the picked face to begin with** in simulations. Pick the face or body, then give one amount, plus or
+      minus; the direction starts square to the face and can then be turned by an angle about each axis. Now a force asks for X, Y and Z
+      (`construct-app/src/sim.rs`; `StudyLoad::Force { faces, force: [String; 3] }` in construct-model); a pressure is square to the face already, but cannot be
+      leaned. X, Y, Z of older studies must keep working. See to the same in Lightest and Join, which take loads too.
+- [ ] The subtext of 3D PRINT in the menu at the upper left becomes exactly **"Review & transfer for slicing"**
+      (`blurb` in `construct-app/src/workspace.rs`; now "Look parts over for printing, and hand them to your slicing program").
+
 ## Requested 2026-12-25
 
 - [x] No floating pieces in what Lightest leaves (seen on the user's own part with all 150 steps: one piece)
