@@ -106,6 +106,9 @@ fn it_is_the_force_by_x_y_and_z() {
     let s = made(&d);
     let by_axes = StudyLoad::Force { faces: faces(id, &["+x"]), force: ["-1000", "0", "0"].map(String::from) };
     let [a, b] = [by_axes, square(id, &["+x"], "1000", false, ["", "", ""])].map(|l| construct_io::stress(&s, &d, &study(id, "-x", l)).unwrap());
+    // Lightest gets what Strength gets
+    let light = construct_io::optimisation(&s, &d, &[study(id, "-x", square(id, &["+x"], "1000", false, ["", "", ""]))], &[], &[]).unwrap();
+    assert!(matches!(&light.cases[0].loads[..], [Load::Force { force, .. }] if force.distance(DVec3::new(-1000.0, 0.0, 0.0)) < 1e-6));
     let top = |r: &construct_fea::Results| r.max_von_mises;
     // 1000 N on 50 mm2
     assert!((top(&a) - top(&b)).abs() < 1e-3 * top(&a) && top(&a) > 19.0, "{} {}", top(&a), top(&b));
