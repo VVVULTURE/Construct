@@ -329,7 +329,11 @@ For strength, choose the part and its material, the faces that are held, and wha
 - **Held**: faces that cannot move at all, or a *sliding support*, held along some of X, Y and Z and free
   along the others.
 - **Force**, **Pressure**, the part's **own weight**, or a **force at a distance**, such as a weight on an
-  arm bolted to the part.
+  arm bolted to the part. Pick a face and add a force: it stands square to the face. Plus pushes into the
+  face, minus pulls on it, and three angles lean it about X, then Y, then Z of the design. Several faces share a force by
+  their areas, each pushed square to itself. *By X, Y and Z* gives the same force along the axes instead. A pressure can
+  lean as well, on flat faces. A face that looks every way round, such as the whole side of a rod, has no one direction:
+  use a pressure there, or X, Y and Z.
 
 The result is the stress and the movement, painted on the part, with the safety factor. A part that can
 still move is refused, with the ways it can move. Run it again with a finer detail before you trust the

@@ -4,6 +4,10 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 
 ## Unreleased (0.1.x builds)
 
+### Simulation
+
+* A new force in Strength and Lightest stands square to the picked faces: one amount, plus pushes and minus pulls, and angles that lean it about X, Y and Z. Pressures on flat faces can lean too. Forces by X, Y and Z are still there, and older studies are as they were. A design with such a load is saved in format 10, which versions up to 0.1.0.260 refuse to open. On the command line it is `--push`.
+
 ### Modelling
 
 * Hole: simple, counterbore and countersink holes at sketch points, blind or through all, with an optional drill-point tip.

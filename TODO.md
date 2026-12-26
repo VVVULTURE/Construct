@@ -89,7 +89,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [ ] **A force or pressure is square to the picked face to begin with** in simulations. Pick the face or body, then give one amount, plus or
       minus; the direction starts square to the face and can then be turned by an angle about each axis. Now a force asks for X, Y and Z
       (`construct-app/src/sim.rs`; `StudyLoad::Force { faces, force: [String; 3] }` in construct-model); a pressure is square to the face already, but cannot be
-      leaned. X, Y, Z of older studies must keep working. See to the same in Lightest and Join, which take loads too.
+      leaned. X, Y, Z of older studies must keep working. See to the same in Lightest and Join, which take loads too. Done in Strength
+      and Lightest; left: Join.
 - [x] The subtext of 3D PRINT in the menu at the upper left becomes exactly **"Review & transfer for slicing"**
       (`blurb` in `construct-app/src/workspace.rs`).
 

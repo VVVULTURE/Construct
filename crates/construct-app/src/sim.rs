@@ -200,6 +200,58 @@ fn set_axis_force(f: &mut [String; 3], axis: usize, negative: bool, amount: &str
     };
 }
 
+/// The one way out of the part that all these faces look, turned as said, if there is one.
+fn one_way(b: Option<&construct_model::engine::SceneBody>, faces: &[FaceRef], turn: [f64; 3]) -> Option<DVec3> {
+    let ways = construct_io::square_to(b?, faces, turn).ok()?;
+    let out = ways.first()?.out;
+    ways.iter().all(|w| w.out.distance(out) < 1e-6).then_some(out)
+}
+
+/// The axis a way goes along, and whether the negative way.
+fn along_axis(way: DVec3) -> Option<(usize, bool)> {
+    (0..3).find(|i| way[*i].abs() > 1.0 - 1e-9).map(|i| (i, way[i] < 0.0))
+}
+
+fn negated(amount: &str) -> String {
+    let t = amount.trim();
+    if let Some(r) = t.strip_prefix('-').filter(|r| r.parse::<f64>().is_ok()) {
+        return r.into();
+    }
+    let mut f = Default::default();
+    set_axis_force(&mut f, 0, true, t);
+    std::mem::take(&mut f[0])
+}
+
+/// The same push given by X, Y and Z; straight down where the faces look several ways, which no one force can do.
+fn by_axes(out: Option<DVec3>, amount: &str, num: &dyn Fn(&str, Dim) -> Option<f64>) -> [String; 3] {
+    let way = out.map_or(DVec3::NEG_Z, |o| -o);
+    let mut f = ["0"; 3].map(String::from);
+    match (along_axis(way), num(amount, Dim::NONE)) {
+        // what was typed stays as it is, a formula too
+        (Some((i, neg)), _) => f[i] = if neg { negated(amount) } else { amount.trim().into() },
+        (None, Some(v)) => f = (way * v).to_array().map(|c| format!("{}", trim(c) + 0.0)),
+        (None, None) => {}
+    }
+    f
+}
+
+/// How much of a push into the faces a force by X, Y and Z is: as strong, and a pull if it goes out of them.
+fn square_amount(out: Option<DVec3>, force: &[String; 3], num: &dyn Fn(&str, Dim) -> Option<f64>) -> String {
+    let way = out.map_or(DVec3::NEG_Z, |o| -o);
+    if let (Some((i, neg, text)), Some((axis, back))) = (axis_force(force), along_axis(way))
+        && i == axis
+    {
+        return if neg == back { text } else { negated(&text) };
+    }
+    match [0, 1, 2].map(|i| num(&force[i], Dim::NONE)) {
+        [Some(x), Some(y), Some(z)] => {
+            let v = DVec3::new(x, y, z);
+            format!("{}", trim(if v.dot(way) < -1e-9 * v.length() { -v.length() } else { v.length() }))
+        }
+        _ => "100".into(),
+    }
+}
+
 /// What a stress study still needs, in step order. `num` evaluates an expression.
 fn stress_missing(st: &StressStudy, part: bool, num: &dyn Fn(&str, Dim) -> Option<f64>) -> Vec<Missing> {
     let mut v = Vec::new();
@@ -244,6 +296,12 @@ fn stress_missing(st: &StressStudy, part: bool, num: &dyn Fn(&str, Dim) -> Optio
         let (faces, amounts) = match l {
             StudyLoad::Force { faces, force } => (faces, &force[..]),
             StudyLoad::Pressure { faces, pressure } => (faces, std::slice::from_ref(pressure)),
+            StudyLoad::Square { faces, amount, turn, .. } => {
+                if turn.iter().any(|a| !a.trim().is_empty() && num(a, Dim::ANGLE).is_none()) {
+                    v.push((4, "enter the load's angles as numbers, or leave them blank"));
+                }
+                (faces, std::slice::from_ref(amount))
+            }
             StudyLoad::Gravity { acceleration } => (&vec![], &acceleration[..]),
             StudyLoad::Remote { faces, force, at } => {
                 if at.iter().any(|a| num(a, Dim::LENGTH).is_none()) {
@@ -714,6 +772,7 @@ impl App {
                 pick = selected.is_empty().then(|| SimPick::Slide(st.sliding.len() - 1));
             }
         });
+        let body = st.body;
         step(ui, 4, "What pushes on it?", step_state(&missing, 4), |ui| {
             let mut remove = None;
             for (i, l) in st.loads.iter_mut().enumerate() {
@@ -721,7 +780,8 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.strong(match l {
                             StudyLoad::Force { .. } => "Force",
-                            StudyLoad::Pressure { .. } => "Pressure",
+                            StudyLoad::Pressure { .. } | StudyLoad::Square { pressure: true, .. } => "Pressure",
+                            StudyLoad::Square { .. } => "Force",
                             StudyLoad::Gravity { .. } => "Own weight",
                             StudyLoad::Remote { .. } => "Force at a distance",
                         });
@@ -729,17 +789,43 @@ impl App {
                             remove = Some(i);
                         }
                     });
+                    let mut other = None;
                     match l {
                         StudyLoad::Force { faces, force } => {
                             force_ui(ui, force, "N", &num);
                             used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
+                            let r = ui.small_button("Square to the face").on_hover_text("one amount, straight into the face or out of it, with angles to lean it");
+                            mark(ui, &format!("sim-square{i}"), &r);
+                            if r.clicked() {
+                                let amount = square_amount(one_way(sc.as_ref().and_then(|s| s.body(body)), faces, [0.0; 3]), force, &num);
+                                other = Some(StudyLoad::Square { faces: faces.clone(), amount, pressure: false, turn: Default::default() });
+                            }
                         }
                         StudyLoad::Pressure { faces, pressure } => {
-                            ui.horizontal_wrapped(|ui| {
-                                amount_field(ui, pressure, 60.0);
-                                ui.label("MPa, pushing into the face");
-                            });
+                            let mut turn = <[String; 3]>::default();
+                            square_ui(ui, i, pressure, true, &mut turn, &num);
                             used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
+                            // only one that leans is of a kind older versions do not know
+                            if turn.iter().any(|t| !t.is_empty()) {
+                                other = Some(StudyLoad::Square { faces: faces.clone(), amount: pressure.clone(), pressure: true, turn });
+                            }
+                        }
+                        StudyLoad::Square { faces, amount, pressure, turn } => {
+                            square_ui(ui, i, amount, *pressure, turn, &num);
+                            used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
+                            if *pressure {
+                                if turn.iter().all(|t| t.is_empty()) {
+                                    other = Some(StudyLoad::Pressure { faces: faces.clone(), pressure: amount.clone() });
+                                }
+                            } else {
+                                let r = ui.small_button("By X, Y and Z").on_hover_text("give the force along the axes of the design instead, whatever way the face looks");
+                                mark(ui, &format!("sim-xyz{i}"), &r);
+                                if r.clicked() {
+                                    let by = [0, 1, 2].map(|k| num(&turn[k], Dim::ANGLE).unwrap_or(0.0));
+                                    let out = one_way(sc.as_ref().and_then(|s| s.body(body)), faces, by);
+                                    other = Some(StudyLoad::Force { faces: faces.clone(), force: by_axes(out, amount, &num) });
+                                }
+                            }
                         }
                         StudyLoad::Gravity { acceleration } => {
                             force_ui(ui, acceleration, "m/s²", &num);
@@ -751,6 +837,9 @@ impl App {
                             used |= faces_button(ui, faces, SimPick::Load(i), &mut pick, &selected);
                         }
                     }
+                    if let Some(o) = other {
+                        *l = o;
+                    }
                     ui.separator();
                 });
             }
@@ -760,10 +849,10 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 let mut add = None;
-                let r = ui.button("+ Force").on_hover_text("a push or pull in newtons, shared by the faces");
+                let r = ui.button("+ Force").on_hover_text("a push or pull in newtons, square to the faces and shared by them");
                 mark(ui, "sim-force", &r);
                 if r.clicked() {
-                    add = Some(StudyLoad::Force { faces: selected.clone(), force: ["0".into(), "0".into(), "-100".into()] });
+                    add = Some(StudyLoad::Square { faces: selected.clone(), amount: "100".into(), pressure: false, turn: Default::default() });
                 }
                 let r = ui.button("+ Pressure").on_hover_text("a push on every bit of the face, such as air or water");
                 mark(ui, "sim-pressure", &r);
@@ -1325,6 +1414,11 @@ impl App {
                 }
                 StudyLoad::Force { faces, force } => row("Force", format!("X {}, Y {}, Z {} N on {}", force[0], force[1], force[2], many(faces))),
                 StudyLoad::Pressure { faces, pressure } => row("Pressure", format!("{pressure} MPa on {}", many(faces))),
+                StudyLoad::Square { faces, amount, pressure, turn } => {
+                    let turned: Vec<String> = turn.iter().zip(["X", "Y", "Z"]).filter(|t| !t.0.trim().is_empty()).map(|(t, a)| format!("{t} about {a}")).collect();
+                    let leans = if turned.is_empty() { String::new() } else { format!(", turned {} (degrees where no unit is given)", turned.join(", ")) };
+                    row(if *pressure { "Pressure" } else { "Force" }, format!("{amount} {} square to {}{leans}", if *pressure { "MPa" } else { "N" }, many(faces)))
+                }
             }));
             if !st.delta_t.is_empty() {
                 setup.push(row("Warmed by", format!("{} K", st.delta_t)));
@@ -1935,7 +2029,15 @@ impl App {
                     (faces, (v.len() == 3).then(|| format!("{} N", trim(DVec3::new(v[0], v[1], v[2]).length()))))
                 }
                 StudyLoad::Pressure { faces, pressure } => (faces, num(pressure).map(|p| format!("{} MPa", trim(p)))),
+                StudyLoad::Square { faces, amount, pressure, .. } => (faces, num(amount).map(|p| format!("{} {}", trim(p.abs()), if *pressure { "MPa" } else { "N" }))),
                 _ => continue,
+            };
+            let ways = match l {
+                StudyLoad::Square { turn, .. } => {
+                    let by = [0, 1, 2].map(|i| sc.params.eval_field(&turn[i], Dim::ANGLE).unwrap_or(0.0));
+                    faces.iter().map(|f| construct_io::square_to(b, std::slice::from_ref(f), by).ok().map(|s| s[0].out)).collect()
+                }
+                _ => vec![],
             };
             for (k, f) in faces.iter().enumerate() {
                 let Some(fi) = b.face_names.iter().position(|n| *n == f.name) else { continue };
@@ -1943,6 +2045,10 @@ impl App {
                 let dir = match l {
                     StudyLoad::Force { force, .. } => DVec3::from_array([0, 1, 2].map(|i| num(&force[i]).unwrap_or(0.0))).normalize_or_zero(),
                     StudyLoad::Pressure { pressure, .. } => -n * num(pressure).unwrap_or(1.0).signum(),
+                    StudyLoad::Square { amount, .. } => match ways[k] {
+                        Some(out) => -out * num(amount).unwrap_or(1.0).signum(),
+                        None => continue,
+                    },
                     _ => continue,
                 };
                 let Some(a) = screen(at) else { continue };
@@ -2023,6 +2129,21 @@ fn heat_faces_mut(l: &mut ThermalLoadDef) -> &mut Vec<FaceRef> {
     }
 }
 
+/// A load square to its faces: one amount, and what it is turned by about each axis.
+fn square_ui(ui: &mut egui::Ui, i: usize, amount: &mut String, pressure: bool, turn: &mut [String; 3], num: &dyn Fn(&str, Dim) -> Option<f64>) {
+    let v = num(amount, Dim::NONE);
+    ui.horizontal_wrapped(|ui| {
+        let r = amount_field(ui, amount, 60.0).on_hover_text("plus pushes into the face, minus pulls on it");
+        mark(ui, &format!("sim-amount{i}"), &r);
+        ui.label(if pressure { "MPa," } else { "N," });
+        ui.label(if v.is_some_and(|v| v < 0.0) { "pulling on the face" } else { "pushing into the face" });
+    });
+    three_fields(ui, "turned about", turn, "°", Some(&format!("sim-turn{i}")));
+    if let Some(v) = v.filter(|_| !pressure) {
+        ui.label(RichText::new(format!("about the weight of {:.1} kg", v.abs() / 9.80665)).weak().small());
+    }
+}
+
 /// How strong a force is and which way it points: along an axis, or its three components.
 fn force_ui(ui: &mut egui::Ui, force: &mut [String; 3], unit: &str, num: &dyn Fn(&str, Dim) -> Option<f64>) {
     const WAYS: [(&str, usize, bool); 6] = [("Down (−Z)", 2, true), ("Up (+Z)", 2, false), ("Right (+X)", 0, false), ("Left (−X)", 0, true), ("Back (+Y)", 1, false), ("Front (−Y)", 1, true)];
@@ -2074,6 +2195,22 @@ mod tests {
     }
     fn study() -> StressStudy {
         StressStudy { name: "s".into(), body: BodyId(FeatureId(1), 0), cell: "2 mm".into(), material: String::new(), fixed: vec![], sliding: vec![], loads: vec![], delta_t: String::new(), thermal: None, elements: Default::default(), beyond: Default::default(), event: None }
+    }
+
+    #[test]
+    fn a_force_said_the_other_way_is_the_same_force() {
+        let s = |v: [&str; 3]| v.map(String::from);
+        let x = Some(DVec3::X);
+        assert_eq!(by_axes(x, "100", &num), s(["-100", "0", "0"]));
+        assert_eq!(by_axes(x, "-100", &num), s(["100", "0", "0"]));
+        assert_eq!(by_axes(Some(-DVec3::Y), "a + b", &num), s(["0", "a + b", "0"]));
+        assert_eq!(by_axes(x, "a + b", &num), s(["-(a + b)", "0", "0"]));
+        assert_eq!(by_axes(Some(DVec3::new(0.6, 0.0, 0.8)), "50", &num), s(["-30", "0", "-40"]));
+        assert_eq!(by_axes(None, "100", &num), s(["0", "0", "-100"]));
+        for (out, amount) in [(x, "100"), (x, "-100"), (x, "a + b"), (Some(-DVec3::Z), "7"), (Some(DVec3::new(0.6, 0.0, 0.8)), "50"), (Some(DVec3::new(0.6, 0.0, 0.8)), "-50")] {
+            assert_eq!(square_amount(out, &by_axes(out, amount, &num), &num), amount);
+        }
+        assert_eq!(square_amount(x, &s(["0", "3", "4"]), &num), "5");
     }
 
     #[test]

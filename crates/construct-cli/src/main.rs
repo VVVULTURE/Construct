@@ -38,7 +38,7 @@ USAGE:
   construct stress <file.construct> [--body f2.0 --fixed FACE[,FACE] --force FACE[,FACE]=FX,FY,FZ
                   --pressure FACE[,FACE]=MPA --cell MM --material NAME [--elements auto|cubes|surface]
                   --slide FACE[,FACE]=xy (held along x and y, free along z) --gravity 0,0,-9.81 (m/s2)
-                  --remote FACE[,FACE]=FX,FY,FZ@X,Y,Z (a force at a point off the part)] [--modes N] [--buckling N]   (no flags: runs the saved studies;
+                  --push FACE[,FACE]=N[@RX,RY,RZ] (a force square to the faces, turned about X, Y, Z)] [--remote FACE[,FACE]=FX,FY,FZ@X,Y,Z (a force at a point off the part)] [--modes N] [--buckling N]   (no flags: runs the saved studies;
                   --modes lists the N lowest natural frequencies with the study's supports instead (none: the part hangs free);
                   --buckling lists the N lowest buckling load factors for the study's loads;
                   --large counts the part's change of shape while it moves; --yields [MPA] lets the material yield, its yield stress
@@ -1141,6 +1141,12 @@ fn main() -> ExitCode {
                             let (fs, rest) = value()?.split_once('=').ok_or("--remote is like FACE=FX,FY,FZ@X,Y,Z")?;
                             let (force, at) = rest.split_once('@').ok_or("--remote needs the place the force acts at: FACE=FX,FY,FZ@X,Y,Z")?;
                             loads.push(construct_model::StudyLoad::Remote { faces: faces(fs), force: three(a, force)?, at: three(a, at)? });
+                        }
+                        "--push" => {
+                            let (fs, rest) = value()?.split_once('=').ok_or("--push is like FACE=N or FACE=N@RX,RY,RZ, with angles about the axes")?;
+                            let (amount, turn) = rest.split_once('@').map_or((rest, None), |(a, t)| (a, Some(t)));
+                            let turn = turn.map(|t| three(a, t)).transpose()?.unwrap_or_default();
+                            loads.push(construct_model::StudyLoad::Square { faces: faces(fs), amount: amount.into(), pressure: false, turn });
                         }
                         "--slide" => {
                             let (fs, axes) = value()?.split_once('=').ok_or("--slide is like FACE=xy, naming the directions held")?;

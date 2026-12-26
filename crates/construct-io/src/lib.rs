@@ -927,6 +927,37 @@ pub fn print_mesh(scene: &Scene) -> TriMesh {
 }
 
 /// Triangles of named faces of one scene body.
+/// Where a load that stands square to its faces goes: for each face its part of all their area, and the way that is square to
+/// it, out of the part, turned about X, Y and Z (radians), in that order. A bent face has one way too, the middle of all its
+/// ways; one that looks every way, as a whole round does, has none.
+pub struct SquareTo {
+    pub share: f64,
+    pub area: f64,
+    pub out: glam::DVec3,
+    /// Whether the face is flat, so that `out` is square to all of it.
+    pub flat: bool,
+}
+
+pub fn square_to(b: &construct_model::engine::SceneBody, faces: &[construct_model::FaceRef], turn: [f64; 3]) -> Result<Vec<SquareTo>, String> {
+    let turned = glam::DQuat::from_rotation_z(turn[2]) * glam::DQuat::from_rotation_y(turn[1]) * glam::DQuat::from_rotation_x(turn[0]);
+    let mut out = Vec::new();
+    for f in faces {
+        let (mut all, mut area) = (glam::DVec3::ZERO, 0.0);
+        for [p, q, r] in face_patch(b, std::slice::from_ref(f))? {
+            let n = (q - p).cross(r - p) / 2.0;
+            all += n;
+            area += n.length();
+        }
+        if area <= 0.0 || all.length() < 1e-3 * area {
+            return Err(format!("face {} looks every way round, so that no one way is square to it: use a pressure, or give the force by X, Y and Z", f.name));
+        }
+        out.push(SquareTo { share: 0.0, area, out: turned * all.normalize(), flat: all.length() > (1.0 - 1e-6) * area });
+    }
+    let whole: f64 = out.iter().map(|s| s.area).sum();
+    out.iter_mut().for_each(|s| s.share = s.area / whole);
+    Ok(out)
+}
+
 fn face_patch(b: &construct_model::engine::SceneBody, faces: &[construct_model::FaceRef]) -> Result<construct_fea::Patch, String> {
     let pos = |i: u32| {
         let p = b.mesh.positions[i as usize];
@@ -1173,6 +1204,11 @@ pub fn stress(scene: &Scene, doc: &Document, study: &construct_model::StressStud
     construct_fea::solve(&tm, &s)
 }
 
+/// What pushes on the part in a study, as the solver takes it.
+pub fn stress_loads(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<Vec<construct_fea::Load>, String> {
+    Ok(fea_setup(scene, doc, study)?.0.loads)
+}
+
 fn fea_setup(scene: &Scene, doc: &Document, study: &construct_model::StressStudy) -> Result<(construct_fea::Study, TriMesh), String> {
     fea_setup_for(scene, doc, study, true)
 }
@@ -1194,7 +1230,27 @@ fn fea_setup_for(scene: &Scene, doc: &Document, study: &construct_model::StressS
         s.sliding.push(construct_fea::SlidingSupport::new(face_patch(b, &h.faces)?, h.hold[0], h.hold[1], h.hold[2]));
     }
     for l in &study.loads {
+        if let StudyLoad::Square { faces, amount, pressure, turn } = l {
+            let amount = num(amount)?;
+            let mut by = [0.0; 3];
+            for (v, t) in by.iter_mut().zip(turn).filter(|(_, t)| !t.trim().is_empty()) {
+                *v = scene.params.eval_field(t, construct_params::Dim::ANGLE).map_err(|e| e.to_string())?;
+            }
+            if *pressure && by == [0.0; 3] {
+                s.loads.push(construct_fea::Load::Pressure { patch: face_patch(b, faces)?, pressure: amount });
+                continue;
+            }
+            for (f, to) in faces.iter().zip(square_to(b, faces, by)?) {
+                if *pressure && !to.flat {
+                    return Err(format!("face {} is bent, and a pressure can be turned only on flat faces: leave its angles blank, or use a force", f.name));
+                }
+                let force = -to.out * amount * if *pressure { to.area } else { to.share };
+                s.loads.push(construct_fea::Load::Force { patch: face_patch(b, std::slice::from_ref(f))?, force });
+            }
+            continue;
+        }
         s.loads.push(match l {
+            StudyLoad::Square { .. } => continue,
             StudyLoad::Force { faces, force } => construct_fea::Load::Force { patch: face_patch(b, faces)?, force: vec3(force)? },
             StudyLoad::Pressure { faces, pressure } => construct_fea::Load::Pressure { patch: face_patch(b, faces)?, pressure: num(pressure)? },
             // the solver's acceleration is in mm/s²

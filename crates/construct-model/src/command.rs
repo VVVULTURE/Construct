@@ -1221,6 +1221,7 @@ fn study_exprs(doc: &mut Document) -> Vec<(String, &mut String)> {
             match l {
                 StudyLoad::Force { force, .. } => t.extend(force),
                 StudyLoad::Pressure { pressure, .. } => t.push(pressure),
+                StudyLoad::Square { amount, turn, .. } => t.extend(std::iter::once(amount).chain(turn)),
                 StudyLoad::Gravity { acceleration } => t.extend(acceleration),
                 StudyLoad::Remote { force, at, .. } => t.extend(force.iter_mut().chain(at)),
             }

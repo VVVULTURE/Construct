@@ -849,7 +849,7 @@ impl App {
                 let mut w = construct_io::generative::wishes(sc, &a.wishes)?;
                 if let Some(most) = w.moves {
                     for l in &st.loads {
-                        if let StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } | StudyLoad::Remote { faces, .. } = l {
+                        if let StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } | StudyLoad::Remote { faces, .. } | StudyLoad::Square { faces, .. } = l {
                             w.light.still.push((construct_io::faces_of(sc, st.body, faces)?, most));
                         }
                     }

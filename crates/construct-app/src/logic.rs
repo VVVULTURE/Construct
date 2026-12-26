@@ -2151,3 +2151,89 @@ fn typing_goes_on_in_every_box() {
     lost.iter().for_each(|l| println!("LOST {l}"));
     assert!(lost.is_empty(), "{} boxes lose the cursor", lost.len());
 }
+
+/// A new force stands square to the face that was picked. Its amount and angles are typed, and said by X, Y and Z it is the
+/// same force; a pressure is of the new kind only while it leans.
+#[test]
+fn a_push_stands_square_to_the_picked_face() {
+    let mut r = Run::new();
+    r.size = egui::vec2(1400.0, 2200.0);
+    let id = r.add("20");
+    r.shown();
+    let face = |n: &str| FaceRef { body: BodyId(id, 0), name: format!("{id}:{n}"), hint: None };
+    let study = StressStudy {
+        name: "Press".into(),
+        body: BodyId(id, 0),
+        cell: "5 mm".into(),
+        material: "Steel".into(),
+        fixed: vec![face("-x")],
+        sliding: vec![],
+        loads: vec![],
+        delta_t: String::new(),
+        thermal: None,
+        elements: construct_model::StudyElements::Cubes,
+        beyond: Default::default(),
+        event: None,
+    };
+    r.a.apply(Command::SetStudies { studies: vec![study] });
+    r.shown();
+    r.a.run_tool("stress");
+    let settle = |r: &mut Run| (0..3).for_each(|_| r.frame(vec![]));
+    let write = |r: &mut Run, at: &str, text: &str| {
+        settle(r);
+        r.click(at);
+        r.key(egui::Key::A, egui::Modifiers::COMMAND);
+        r.frame(vec![egui::Event::Text(text.into())]);
+        settle(r);
+    };
+    let load = |r: &Run| r.a.study_draft.as_ref().unwrap().loads[0].clone();
+    let picked = Sel::Face { body: BodyId(id, 0), name: format!("{id}:+x"), hint: construct_model::Hint { point: DVec3::new(20.0, 10.0, 10.0), dir: DVec3::X, of: 0 } };
+    r.a.sel = vec![picked.clone()];
+    settle(&mut r);
+    r.click("sim-force");
+    settle(&mut r);
+    let square = |amount: &str, pressure, turn: [&str; 3]| (amount.to_string(), pressure, turn.map(String::from));
+    let is = |r: &Run| match load(r) {
+        StudyLoad::Square { faces, amount, pressure, turn } if faces.len() == 1 && faces[0].name == format!("{id}:+x") => (amount, pressure, turn),
+        l => panic!("{l:?}"),
+    };
+    assert_eq!(is(&r), square("100", false, ["", "", ""]));
+    write(&mut r, "sim-amount0", "-250");
+    write(&mut r, "sim-turn0-2", "90");
+    assert_eq!(is(&r), square("-250", false, ["", "", "90"]));
+    // a pull along +X, a quarter turn about Z: along +Y
+    r.click("sim-xyz0");
+    settle(&mut r);
+    assert!(matches!(load(&r), StudyLoad::Force { force, .. } if force == ["0", "250", "0"].map(String::from)), "{:?}", load(&r));
+    r.click("sim-square0");
+    settle(&mut r);
+    assert_eq!(is(&r), square("250", false, ["", "", ""]));
+    r.click("sim-run");
+    let since = Instant::now();
+    while r.a.stress_rx.is_some() || r.a.stress_result.is_none() {
+        r.frame(vec![]);
+        assert!(since.elapsed().as_secs() < 300);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // 250 N pressed onto 400 mm2 of a block 20 long: 250 * 20 / (400 * 200000) = 6.25e-5 mm, and its rim a little to the side
+    let shorter = r.a.stress_result.as_ref().unwrap().max_displacement;
+    assert!((5.0e-5..7.0e-5).contains(&shorter), "{shorter}");
+    settle(&mut r);
+    let page = r.a.report().unwrap().1;
+    assert!(page.contains("250"), "{page}");
+    // a pressure
+    r.a.study_draft.as_mut().unwrap().loads.clear();
+    r.a.sel = vec![picked];
+    settle(&mut r);
+    r.click("sim-pressure");
+    settle(&mut r);
+    assert!(matches!(load(&r), StudyLoad::Pressure { .. }));
+    write(&mut r, "sim-turn0-1", "15");
+    assert_eq!(is(&r), square("0.1", true, ["", "15", ""]));
+    settle(&mut r);
+    r.click("sim-turn0-1");
+    r.key(egui::Key::A, egui::Modifiers::COMMAND);
+    r.key(egui::Key::Backspace, egui::Modifiers::NONE);
+    settle(&mut r);
+    assert!(matches!(load(&r), StudyLoad::Pressure { pressure, .. } if pressure == "0.1"), "{:?}", load(&r));
+}

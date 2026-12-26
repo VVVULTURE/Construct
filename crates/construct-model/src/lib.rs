@@ -62,7 +62,7 @@ pub fn version() -> String {
 
 /// The newest document format this build knows. Readers accept this and older; what is written is
 /// what the design needs, see [`Document::format_needed`].
-pub const FORMAT_VERSION: u32 = 9;
+pub const FORMAT_VERSION: u32 = 10;
 
 /// The newest rules a step can be made under. A step keeps those it was made under for good, so that no design comes out
 /// otherwise than when it was drawn; only what is made anew goes by the newest. Set where a step enters a design, in
@@ -865,19 +865,30 @@ pub enum StudyLoad {
     Gravity { acceleration: [String; 3] },
     /// A force (N) acting at a point off the part, carried by the faces as if by a stiff arm.
     Remote { faces: Vec<FaceRef>, force: [String; 3], at: [String; 3] },
+    /// A force (N, shared by the faces by their area) or a pressure (MPa) square to each face: it pushes into the face where
+    /// the amount is above 0 and pulls where it is below. Then the way it goes is turned about the X, the Y and the Z axis of
+    /// the design, in that order; blank is not at all.
+    Square {
+        faces: Vec<FaceRef>,
+        amount: String,
+        #[serde(default)]
+        pressure: bool,
+        #[serde(default)]
+        turn: [String; 3],
+    },
 }
 
 impl StudyLoad {
     /// The faces it acts on; none for a load on the whole part.
     pub fn faces(&self) -> &[FaceRef] {
         match self {
-            StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } | StudyLoad::Remote { faces, .. } => faces,
+            StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } | StudyLoad::Remote { faces, .. } | StudyLoad::Square { faces, .. } => faces,
             StudyLoad::Gravity { .. } => &[],
         }
     }
     pub fn faces_mut(&mut self) -> Option<&mut Vec<FaceRef>> {
         match self {
-            StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } | StudyLoad::Remote { faces, .. } => Some(faces),
+            StudyLoad::Force { faces, .. } | StudyLoad::Pressure { faces, .. } | StudyLoad::Remote { faces, .. } | StudyLoad::Square { faces, .. } => Some(faces),
             StudyLoad::Gravity { .. } => None,
         }
     }
@@ -3784,7 +3795,9 @@ impl Document {
         });
         // and format 8 where a ruled surface stands on a sketch: it would find no edges
         let since_9 = self.features.iter().any(|f| matches!(f.kind, FeatureKind::Ruled { sketch: Some(_), .. }));
-        if since_9 { 9 } else if since_8 { 8 } else if since_7 { 7 } else if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
+        // and format 9 where a load stands square to its faces, which it cannot read at all
+        let since_10 = self.studies.iter().any(|s| s.loads.iter().any(|l| matches!(l, StudyLoad::Square { .. })));
+        if since_10 { 10 } else if since_9 { 9 } else if since_8 { 8 } else if since_7 { 7 } else if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 
     /// Whether a step in it, or in a design within it, comes out otherwise by the rules it was made under than by the oldest.
