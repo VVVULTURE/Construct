@@ -93,7 +93,7 @@ USAGE:
   construct motion <file.construct> --study NAME [--every N] [--clearance MM]
                   (the same along a motion study of the design, at every N-th step; 5 without --every)
   construct bom <file.construct> [--csv out.csv [--force]]   (identical bodies counted together)
-  construct derive <host.construct> <source.construct> [--bodies NAME,NAME] [--params NAME,NAME|all] [--at X,Y,Z]   (embed another design's bodies and parameters)
+  construct derive <host.construct> <source.construct> [--bodies NAME,NAME] [--params NAME,NAME|all] [--with NAME,NAME|all] [--no-bodies] [--at X,Y,Z]   (embed another design's bodies and parameters; --with: its sketches, planes, axes and points)
   construct insert <host.construct> <part.construct> [--in COMPONENT] [--at X,Y,Z]   (another design as a component, linked to its file)
   construct derive <host.construct> --update   (refresh embedded copies and their parameters from their source files)
   construct config <file.construct> [--capture NAME] [--apply NAME] [--remove NAME]   (named sets of parameters, suppression, materials and appearances)
@@ -788,7 +788,19 @@ fn main() -> ExitCode {
                 let [x, y, z] = <[String; 3]>::try_from(at).map_err(|_| "--at takes three lengths: X,Y,Z")?;
                 *place = Some(construct_model::Placed { translate: [x, y, z], ..Default::default() });
             }
+            if let Some(construct_model::command::Command::AddFeature { kind: construct_model::FeatureKind::Derive { no_bodies, .. }, .. }) = cmds.last_mut() {
+                *no_bodies = args.iter().any(|a| a == "--no-bodies");
+            }
             for c in cmds {
+                h.apply(&mut doc, &c).map_err(|e| e.to_string())?;
+            }
+            let of = doc.features.iter().rev().find(|f| matches!(f.kind, construct_model::FeatureKind::Derive { .. })).map(|f| f.id).ok_or("nothing was derived")?;
+            let has = construct_io::geometry(&load(sp)?);
+            let take = match opt(&args, "--with").as_deref() {
+                Some("all") => has.iter().map(|g| g.0).collect(),
+                _ => named("--with").iter().map(|n| has.iter().find(|g| g.1 == *n).map(|g| g.0).ok_or_else(|| format!("{sp} has no sketch, plane, axis or point called {n}"))).collect::<Result<Vec<_>, _>>()?,
+            };
+            for c in construct_io::geometry_commands(&doc, of, &take)? {
                 h.apply(&mut doc, &c).map_err(|e| e.to_string())?;
             }
             let mut e = engine();
@@ -798,7 +810,7 @@ fn main() -> ExitCode {
                 return Err(format!("not saved: {first}"));
             }
             save(&doc, p)?;
-            println!("derived {} bodies from {sp} into {p}", scene.bodies.iter().filter(|b| doc.features.last().is_some_and(|f| b.id.0 == f.id)).count());
+            println!("derived {} bodies from {sp} into {p}", scene.bodies.iter().filter(|b| b.id.0 == of).count());
             Ok(ExitCode::SUCCESS)
         }
         "config" => {

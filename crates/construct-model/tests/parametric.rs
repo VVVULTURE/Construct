@@ -1300,7 +1300,7 @@ fn construction_planes_and_axes_repeat() {
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     assert!((solid(&sc, BodyId(rod, 0)).centroid.z - 40.0).abs() < 1e-9);
     for sc in [again(line("3", "10"), vec![]), again(line("5", "10"), vec![4])] {
-        assert!(format!("{:?}", sc.status[&sk]).contains("makes no plane number 4"), "{:?}", sc.status[&sk]);
+        assert!(format!("{:?}", sc.status[&sk]).contains("gives no plane number 4"), "{:?}", sc.status[&sk]);
     }
     // only planes and axes; and the plane stays while the pattern needs it
     let wrong = add(&mut doc, &mut h, FeatureKind::ConstructionPattern { of: sk, kind: line("3", "10"), skip: vec![] });
@@ -2994,7 +2994,7 @@ fn derive_brings_bodies_from_another_document() {
     let mut host = Document::new("host");
     let mut hh = History::new();
     embed(&mut host, &src, "derive-source.json");
-    let d = add(&mut host, &mut hh, FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec![], source: "source.construct".into(), place: None, params: vec![] });
+    let d = add(&mut host, &mut hh, FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec![], source: "source.construct".into(), place: None, params: vec![], no_bodies: false });
     let sc = eng.recompute(&host);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     let block = 4000.0 - PI * 9.0 * 10.0;
@@ -3010,12 +3010,12 @@ fn derive_brings_bodies_from_another_document() {
     assert!((solid(&sc, blk_id).volume - (block - 4.0 * 4.0 * 10.0)).abs() < 1e-6);
     // pick one body by name
     let only = names.iter().find(|n| **n != names[0]).unwrap().clone();
-    hh.apply(&mut host, &Command::EditFeature { id: d, kind: FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec![only.clone()], source: String::new(), place: None, params: vec![] } }).unwrap();
+    hh.apply(&mut host, &Command::EditFeature { id: d, kind: FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec![only.clone()], source: String::new(), place: None, params: vec![], no_bodies: false } }).unwrap();
     let sc = eng.recompute(&host);
     assert_eq!(sc.bodies.len(), 1, "{:?}", sc.status);
-    hh.apply(&mut host, &Command::EditFeature { id: d, kind: FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec!["nope".into()], source: String::new(), place: None, params: vec![] } }).unwrap();
+    hh.apply(&mut host, &Command::EditFeature { id: d, kind: FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec!["nope".into()], source: String::new(), place: None, params: vec![], no_bodies: false } }).unwrap();
     assert!(eng.recompute(&host).errors() > 0);
-    hh.apply(&mut host, &Command::EditFeature { id: d, kind: FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec![], source: String::new(), place: None, params: vec![] } }).unwrap();
+    hh.apply(&mut host, &Command::EditFeature { id: d, kind: FeatureKind::Derive { attachment: "derive-source.json".into(), bodies: vec![], source: String::new(), place: None, params: vec![], no_bodies: false } }).unwrap();
     // updating the copy from a changed source changes the host
     hs.apply(&mut src, &Command::SetParam { name: "side".into(), expr: "30 mm".into(), comment: String::new() }).unwrap();
     embed(&mut host, &src, "derive-source.json");
@@ -3026,7 +3026,7 @@ fn derive_brings_bodies_from_another_document() {
     let mut outer = Document::new("outer");
     let mut ho = History::new();
     embed(&mut outer, &host, "derive-host.json");
-    add(&mut outer, &mut ho, FeatureKind::Derive { attachment: "derive-host.json".into(), bodies: vec![], source: String::new(), place: None, params: vec![] });
+    add(&mut outer, &mut ho, FeatureKind::Derive { attachment: "derive-host.json".into(), bodies: vec![], source: String::new(), place: None, params: vec![], no_bodies: false });
     let sc = eng.recompute(&outer);
     assert_eq!(sc.errors(), 0, "{:?}", sc.status);
     assert_eq!(sc.bodies.len(), 2);

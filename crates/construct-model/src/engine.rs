@@ -104,6 +104,15 @@ pub struct SolvedSketch {
     pub issues: Vec<SketchIssue>,
 }
 
+/// Sketches, planes, axes and points of a derived design, by the steps there.
+#[derive(Debug, Default)]
+struct Brought {
+    sketches: BTreeMap<u32, Arc<SolvedSketch>>,
+    planes: BTreeMap<u32, Frame3>,
+    axes: BTreeMap<u32, (DVec3, DVec3)>,
+    points: BTreeMap<u32, DVec3>,
+}
+
 #[derive(Debug, Clone)]
 pub struct BodyState {
     pub h: BodyH,
@@ -122,6 +131,8 @@ struct State {
     /// Bodies of the design round this one, only to be measured from ([`FeatureKind::Around`]): apart from the others, so that
     /// nothing takes them for bodies of this design.
     around: BTreeMap<BodyId, BodyState>,
+    /// What each Derive has besides bodies, where it was put, for the steps that take of it.
+    brought: BTreeMap<FeatureId, Arc<Brought>>,
     meshes: BTreeMap<BodyId, Arc<MeshBody>>,
     sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     planes: BTreeMap<FeatureId, Frame3>,
@@ -1452,6 +1463,7 @@ impl Engine {
                 }
             }
             AlignOn::Edge { .. } => Ok(self.align_on(on, ev, st, status)?.0),
+            AlignOn::Plane { plane: PlaneRef::Copy(d, n) } if st.brought.contains_key(d) => Ok(*st.brought[d].points.get(n).ok_or("the point is not in the derived design any more")?),
             _ if on.is_point() => Ok(self.align_on(on, ev, st, status)?.0),
             _ => Err("that is not a point".into()),
         }
@@ -1971,7 +1983,10 @@ impl Engine {
                 .planes
                 .get(id)
                 .ok_or_else(|| format!("construction plane {id} is not available"))?,
-            PlaneRef::Copy(id, n) => *st.plane_copies.get(&(*id, *n)).ok_or_else(|| format!("the pattern {id} makes no plane number {n}"))?,
+            PlaneRef::Copy(id, n) => match st.brought.get(id) {
+                Some(b) => b.planes.get(n).copied().or_else(|| b.sketches.get(n).map(|s| s.frame)).ok_or("the plane is not in the derived design any more")?,
+                None => *st.plane_copies.get(&(*id, *n)).ok_or_else(|| format!("{id} gives no plane number {n}"))?,
+            },
             PlaneRef::Face(fr) => {
                 let h = self.seen_face(st, fr, status)?;
                 let info = self.kernel.face_info(h).map_err(ke)?;
@@ -2116,7 +2131,10 @@ impl Engine {
             AxisRef::Origin(OriginAxis::Y) => (DVec3::ZERO, DVec3::Y),
             AxisRef::Origin(OriginAxis::Z) => (DVec3::ZERO, DVec3::Z),
             AxisRef::Construction(id) => *st.axes.get(id).ok_or_else(|| format!("construction axis {id} is not available"))?,
-            AxisRef::Copy(id, n) => *st.axis_copies.get(&(*id, *n)).ok_or_else(|| format!("the pattern {id} makes no axis number {n}"))?,
+            AxisRef::Copy(id, n) => match st.brought.get(id) {
+                Some(b) => *b.axes.get(n).ok_or("the axis is not in the derived design any more")?,
+                None => *st.axis_copies.get(&(*id, *n)).ok_or_else(|| format!("{id} gives no axis number {n}"))?,
+            },
             AxisRef::SketchLine { sketch, curve } => {
                 let s = st
                     .sketches
@@ -4000,6 +4018,7 @@ impl Engine {
                 let mut s = sketch.clone();
                 let mut proj = Vec::new();
                 let mut cut = Vec::new();
+                let mut whole: Option<Arc<SolvedSketch>> = None;
                 if !projected.is_empty() {
                     let mut edges = Vec::new();
                     for r in projected {
@@ -4008,6 +4027,13 @@ impl Engine {
                             ProjectRef::Face(f) => {
                                 let h = self.seen_face(st, f, status)?;
                                 edges.extend(self.kernel.face_edges(h).map_err(ke)?);
+                            }
+                            ProjectRef::Derived { derive, sketch } => {
+                                let b = st.brought.get(derive).ok_or("the Derive this sketch is of is not available")?;
+                                let s = b.sketches.get(&sketch.0).ok_or("the sketch is not in the derived design any more")?;
+                                if whole.replace(s.clone()).is_some() {
+                                    return Err("a sketch can bring one sketch of another design, not two".into());
+                                }
                             }
                             ProjectRef::MeshSection { body, offset, tolerance } => {
                                 let m = st.meshes.get(body).ok_or_else(|| format!("{body} is not a mesh body"))?;
@@ -4041,6 +4067,9 @@ impl Engine {
                         .map_err(|e| e.to_string())
                 };
                 let report = construct_sketch::solve::solve(&mut s, &eval);
+                if let Some(w) = whole {
+                    construct_sketch::import::add_derived(&mut s, &w.sketch)?;
+                }
                 let mut items: Vec<_> = proj.iter().map(to_proj).collect();
                 items.append(&mut cut);
                 if !items.is_empty() {
@@ -6192,7 +6221,7 @@ impl Engine {
                     st.bodies.insert(*id, BodyState { h: out.body, names });
                 }
             }
-            FeatureKind::Derive { attachment, bodies, place, .. } => {
+            FeatureKind::Derive { attachment, bodies, place, no_bodies, .. } => {
                 if self.depth >= 8 {
                     return Err("derived documents are nested more than 8 deep".into());
                 }
@@ -6216,7 +6245,7 @@ impl Engine {
                     let solid = |b: &SceneBody| matches!(b.kind, SceneBodyKind::Solid { .. });
                     // (a solid of the same name is the one that is meant)
                     let named = bodies.iter().any(|n| *n == b.name) && (solid(b) || !scene.bodies.iter().any(|o| o.name == b.name && solid(o)));
-                    if !named && !(bodies.is_empty() && solid(b)) {
+                    if *no_bodies || !named && !(bodies.is_empty() && solid(b)) {
                         continue;
                     }
                     let gone = || format!("body {} of the derived document is not available", b.id);
@@ -6226,17 +6255,17 @@ impl Engine {
                         _ => sheets.push(sub.body_handle(b.id).ok_or_else(gone)?),
                     }
                 }
-                for n in bodies {
+                for n in bodies.iter().filter(|_| !no_bodies) {
                     if !scene.bodies.iter().any(|b| b.name == *n) {
                         return Err(format!("the derived document has no body named {n}"));
                     }
                 }
                 let other: Vec<&str> = scene.bodies.iter().filter(|b| !matches!(b.kind, SceneBodyKind::Solid { .. })).map(|b| b.name.as_str()).collect();
-                if bodies.is_empty() && picked.is_empty() {
-                    return Err(if other.is_empty() { "the derived document has no bodies".into() } else { format!("the derived document has no solid bodies; surfaces and meshes come when they are named: {}", other.join(", ")) });
+                if bodies.is_empty() && picked.is_empty() && !no_bodies {
+                    return Err(if other.is_empty() { "the derived document has no bodies: its sketches and planes can come without any (No bodies)".into() } else { format!("the derived document has no solid bodies; surfaces and meshes come when they are named: {}", other.join(", ")) });
                 }
-                if bodies.is_empty() && !other.is_empty() {
-                    status.warnings.push(format!("only solids come across unless surfaces and meshes are named: {} of {} left out ({})", other.len(), sub_doc.meta.name, other.join(", ")));
+                if bodies.is_empty() && !other.is_empty() && !no_bodies {
+                    status.warnings.push(format!("only the solids of {} came across: name its surfaces and meshes to bring them too ({})", sub_doc.meta.name, other.join(", ")));
                 }
                 // across kernels through STEP (exact B-rep)
                 let mut got = Vec::new();
@@ -6257,6 +6286,14 @@ impl Engine {
                     Some(p) => Some(Self::placing(ev, p)?),
                     None => None,
                 };
+                let m = at.unwrap_or(DMat4::IDENTITY);
+                let frame = |f: &Frame3| Frame3 { origin: m.transform_point3(f.origin), x: m.transform_vector3(f.x), y: m.transform_vector3(f.y) };
+                st.brought.insert(fid, Arc::new(Brought {
+                    sketches: scene.sketches.iter().map(|(f, s)| (f.0, Arc::new(SolvedSketch { frame: frame(&s.frame), ..(**s).clone() }))).collect(),
+                    planes: scene.planes.iter().map(|(f, p)| (f.0, frame(p))).collect(),
+                    axes: scene.axes.iter().map(|(f, a)| (f.0, (m.transform_point3(a.0), m.transform_vector3(a.1)))).collect(),
+                    points: scene.points.iter().map(|(f, p)| (f.0, m.transform_point3(*p))).collect(),
+                }));
                 for (_, mut h) in got {
                     if let Some(m) = &at {
                         h = self.kernel.transform(h, m).map_err(ke)?.body;

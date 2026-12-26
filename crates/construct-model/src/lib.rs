@@ -62,7 +62,7 @@ pub fn version() -> String {
 
 /// The newest document format this build knows. Readers accept this and older; what is written is
 /// what the design needs, see [`Document::format_needed`].
-pub const FORMAT_VERSION: u32 = 7;
+pub const FORMAT_VERSION: u32 = 8;
 
 /// The newest rules a step can be made under. A step keeps those it was made under for good, so that no design comes out
 /// otherwise than when it was drawn; only what is made anew goes by the newest. Set where a step enters a design, in
@@ -1015,6 +1015,8 @@ pub enum ProjectRef {
     /// Where a mesh body crosses the plane at `offset` from the sketch's, as lines, arcs and
     /// circles that pass within `tolerance` of it.
     MeshSection { body: BodyId, offset: String, tolerance: String },
+    /// All of a sketch of the design that a Derive holds, by its number there.
+    Derived { derive: FeatureId, sketch: FeatureId },
 }
 
 /// How a construction axis is defined.
@@ -2506,6 +2508,11 @@ pub enum FeatureKind {
         /// written again when the copy is brought up to date.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         params: Vec<DerivedParam>,
+        /// No bodies come, only what steps after it take of its sketches, planes, axes and points: a sketch as
+        /// [`ProjectRef::Derived`], the others as [`PlaneRef::Copy`] and [`AxisRef::Copy`] of the Derive, by the number of the step
+        /// in its own design.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_bodies: bool,
     },
     /// Another Construct design as a part of this one: an embedded copy (a [`DerivedSource`])
     /// worked out with it, all its visible bodies, standing on a plane, as a rule that of its
@@ -2996,6 +3003,7 @@ impl FeatureKind {
                         ProjectRef::Edge(e) => e.body.0,
                         ProjectRef::Face(f) => f.body.0,
                         ProjectRef::MeshSection { body, .. } => body.0,
+                        ProjectRef::Derived { derive, .. } => *derive,
                     });
                 }
             }
@@ -3750,7 +3758,18 @@ impl Document {
         // and format 6 where a body of the design round it is used, which it cannot read at all
         // or a chain of joints is closed, or a configuration has joints: it would lose them
         let since_7 = self.features.iter().any(|f| matches!(f.kind, FeatureKind::Around { .. } | FeatureKind::CloseLoop { .. })) || self.configurations.iter().any(|c| !c.joints.is_empty());
-        if since_7 { 7 } else if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
+        // and format 7 where sketches, planes, axes or points of a derived design are used
+        let derives: BTreeSet<FeatureId> = self.features.iter().filter(|f| matches!(f.kind, FeatureKind::Derive { .. })).map(|f| f.id).collect();
+        let since_8 = self.features.iter().any(|f| match &f.kind {
+            FeatureKind::Derive { no_bodies, .. } => *no_bodies,
+            FeatureKind::Sketch { projected, .. } if projected.iter().any(|p| matches!(p, ProjectRef::Derived { .. })) => true,
+            k if derives.is_empty() || !k.is_reference() => false,
+            FeatureKind::ConstructionPlane { base: PlaneRef::Copy(d, _), .. } | FeatureKind::Sketch { plane: PlaneRef::Copy(d, _), .. } => derives.contains(d),
+            FeatureKind::ConstructionAxis { def: AxisDef::Along(AxisRef::Copy(d, _)) } => derives.contains(d),
+            FeatureKind::ConstructionPoint { def: PointDef::On(AlignOn::Plane { plane: PlaneRef::Copy(d, _) }) } => derives.contains(d),
+            _ => false,
+        });
+        if since_8 { 8 } else if since_7 { 7 } else if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 
     /// Whether a step in it, or in a design within it, comes out otherwise by the rules it was made under than by the oldest.

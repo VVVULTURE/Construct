@@ -2550,7 +2550,7 @@ fn derived_designs_follow_their_files() {
     let FeatureKind::Derive { attachment, bodies, source, params, .. } = host.features[0].kind.clone() else { panic!() };
     // a quarter turn about z, then 100 along x and twice the derived side up
     let place = Some(Placed { translate: ["100".into(), "0".into(), "2 * my_gear_side".into()], axis: OriginAxis::Z, angle: "90 deg".into() });
-    h.apply(&mut host, &Command::EditFeature { id, kind: FeatureKind::Derive { attachment, bodies, source, place, params } }).unwrap();
+    h.apply(&mut host, &Command::EditFeature { id, kind: FeatureKind::Derive { attachment, bodies, source, place, params, no_bodies: false } }).unwrap();
     let middle = |d: &Document| {
         let s = construct_model::engine::Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new()))).recompute(d);
         assert_eq!(s.errors(), 0, "{:?}", s.status);

@@ -440,6 +440,9 @@ pub struct App {
     /// The parameters of the derived design whose dialog is open: its copy, the copy's size,
     /// names and values.
     derived_params: Option<(String, usize, Vec<(String, String)>)>,
+    /// The sketches, planes, axes and points of that design, and those that are ticked to come: by the Derive they are of.
+    derived_geometry: Vec<(FeatureId, String)>,
+    derive_take: Option<(FeatureId, Vec<FeatureId>)>,
     /// Automation for documentation/testing: (output path, frames to wait, actions done).
     pub shot: Option<Shot>,
 }
@@ -731,6 +734,8 @@ impl App {
             derived_at: None,
             derived_key: 0,
             derived_params: None,
+            derived_geometry: vec![],
+            derive_take: None,
             shot: None,
         }
     }
@@ -2685,6 +2690,7 @@ impl App {
             Command::EditFeature { kind: FeatureKind::Derive { attachment, source, params, .. }, .. } => construct_io::embedded(&self.doc, attachment).map(|s| construct_io::parameter_commands(&self.doc, &s, source, params, true)).unwrap_or_default(),
             _ => Default::default(),
         };
+        let took = self.derive_take.take_if(|t| matches!(&cmd, Command::EditFeature { id, kind: FeatureKind::Derive { .. } } if *id == t.0));
         let done = if d.edit.is_some() {
             self.stop_joint();
             let all: Vec<Command> = std::iter::once(cmd.clone()).chain(rename).collect();
@@ -2694,6 +2700,13 @@ impl App {
             self.apply(cmd).is_some()
         };
         if done {
+            let mut derived = derived;
+            if let Some((of, take)) = took {
+                match construct_io::geometry_commands(&self.doc, of, &take) {
+                    Ok(c) => derived.extend(c),
+                    Err(e) => self.error(e),
+                }
+            }
             for c in &derived {
                 if let Err(e) = self.hist.amend(&mut self.doc, c) {
                     self.error(format!("{}: {e}", c.label()));
@@ -2704,6 +2717,7 @@ impl App {
             }
             self.sel.clear();
         } else {
+            self.derive_take = took;
             self.dialog = Some(back);
         }
         self.want += 1;
@@ -6315,14 +6329,17 @@ impl App {
                         ui.label("Stands on");
                         changed |= plane_ui(ui, on, &mut d.field);
                     }
-                    FeatureKind::Derive { bodies, source, place, params, attachment } => {
+                    FeatureKind::Derive { bodies, source, place, params, attachment, no_bodies } => {
                         ui.label(format!("From: {source}"));
+                        let r = ui.checkbox(no_bodies, "No bodies").on_hover_text("only the sketches, planes, axes and points ticked below come");
+                        split_marks.push(("derive-no-bodies".into(), r.rect));
+                        changed |= r.changed();
                         ui.label("Bodies");
                         // as typed for as long as it is being typed: a comma at the end is on its way to
                         // another name
                         let typed = egui::Id::unique("derive-bodies");
                         let mut list = ui.data(|d| d.get_temp::<String>(typed)).unwrap_or_else(|| bodies.join(", "));
-                        let r = ui.add(egui::TextEdit::singleline(&mut list).hint_text("all solids")).on_hover_text("names of the bodies to bring, separated by commas; surfaces and meshes come only when they are named");
+                        let r = ui.add_enabled(!*no_bodies, egui::TextEdit::singleline(&mut list).hint_text("all solids")).on_hover_text("names of the bodies to bring, separated by commas; surfaces and meshes come only when they are named");
                         split_marks.push(("derive-bodies".into(), r.rect));
                         if r.changed() {
                             *bodies = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -6352,7 +6369,9 @@ impl App {
                         let key = attachment.clone();
                         let same = self.derived_params.as_ref().is_some_and(|(k, n, _)| *k == key && Some(*n) == self.doc.attachments.get(&key).map(Vec::len));
                         if !same {
-                            let list = construct_io::embedded(&self.doc, &key).map(|s| construct_io::parameters(&s)).unwrap_or_default();
+                            let src = construct_io::embedded(&self.doc, &key).ok();
+                            let list = src.as_ref().map(construct_io::parameters).unwrap_or_default();
+                            self.derived_geometry = src.as_ref().map(construct_io::geometry).unwrap_or_default();
                             self.derived_params = Some((key.clone(), self.doc.attachments.get(&key).map_or(0, Vec::len), list));
                         }
                         let list = self.derived_params.as_ref().map(|l| &l.2[..]).unwrap_or_default();
@@ -6374,6 +6393,27 @@ impl App {
                                 }
                             });
                             ui.label(RichText::new("One no longer ticked stays here as a parameter of its own.").weak().small());
+                        }
+                        if let Some(derive) = d.edit.filter(|_| !self.derived_geometry.is_empty()) {
+                            ui.separator();
+                            ui.label("Sketches, planes, axes and points to bring along");
+                            let here = construct_io::brought(&self.doc, derive);
+                            if self.derive_take.as_ref().is_none_or(|t| t.0 != derive) {
+                                self.derive_take = Some((derive, vec![]));
+                            }
+                            let take = &mut self.derive_take.as_mut().expect("just put there").1;
+                            egui::ScrollArea::vertical().id_salt("derived-geometry").max_height(160.0).show(ui, |ui| {
+                                for (id, name) in &self.derived_geometry {
+                                    let there = here.iter().any(|b| b.0 == *id);
+                                    let mut on = there || take.contains(id);
+                                    let r = ui.add_enabled(!there, egui::Checkbox::new(&mut on, name)).on_disabled_hover_text("It is here already: delete its step to take it out");
+                                    split_marks.push((format!("bring-step-{}", id.0), r.rect));
+                                    if r.changed() {
+                                        if on { take.push(*id) } else { take.retain(|t| t != id) }
+                                    }
+                                }
+                            });
+                            ui.label(RichText::new("Each comes as a step of its own after this one, and follows its design.").weak().small());
                         }
                     }
                     FeatureKind::Hole { sketch, place, kind, diameter, depth, tip_angle, thread, .. } => {
@@ -9442,6 +9482,7 @@ impl App {
             Ok(_) => {
                 self.want += 1;
                 self.fitted = false;
+                self.derive_take = None;
                 if let Some(id) = self.doc.features.iter().rev().find(|f| matches!(f.kind, FeatureKind::Derive { .. })).map(|f| f.id) {
                     self.edit_feature(id);
                     if let Some(d) = &mut self.dialog {

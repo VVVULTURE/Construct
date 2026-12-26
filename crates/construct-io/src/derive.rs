@@ -104,8 +104,53 @@ pub fn derive_commands(host: &Document, path: &Path, bodies: Vec<String>, params
     let mut cmds = vec![Command::Attach { name: key.clone(), bytes: derived_copy(&src)? }];
     let (c, notes) = parameter_commands(host, &src, &source, &take, false);
     cmds.extend(c);
-    cmds.push(Command::AddFeature { name: Some(format!("Derive {stem}")), kind: FeatureKind::Derive { attachment: key, bodies, source, place: None, params: take }, index: None });
+    cmds.push(Command::AddFeature { name: Some(format!("Derive {stem}")), kind: FeatureKind::Derive { attachment: key, bodies, source, place: None, params: take, no_bodies: false }, index: None });
     Ok((cmds, notes))
+}
+
+/// What of a design besides its bodies a Derive can bring: its sketches, planes, axes and points, by the steps that make them.
+pub fn geometry(src: &Document) -> Vec<(FeatureId, String)> {
+    let is = |k: &FeatureKind| matches!(k, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. } | FeatureKind::ConstructionPoint { .. });
+    src.active().iter().filter(|f| !f.suppressed && is(&f.kind)).map(|f| (f.id, f.name.clone())).collect()
+}
+
+/// Which step of `host` stands for a sketch, plane, axis or point that a Derive brought, with that one's number in its own design.
+pub fn brought(host: &Document, derive: FeatureId) -> Vec<(FeatureId, FeatureId)> {
+    use construct_model::{AlignOn, AxisDef, AxisRef, PointDef, ProjectRef};
+    host.features.iter().filter_map(|f| {
+        let (of, n) = match &f.kind {
+            FeatureKind::Sketch { projected, .. } => projected.iter().find_map(|p| if let ProjectRef::Derived { derive, sketch } = p { Some((*derive, sketch.0)) } else { None })?,
+            FeatureKind::ConstructionPlane { base: PlaneRef::Copy(d, n), .. }
+            | FeatureKind::ConstructionAxis { def: AxisDef::Along(AxisRef::Copy(d, n)) }
+            | FeatureKind::ConstructionPoint { def: PointDef::On(AlignOn::Plane { plane: PlaneRef::Copy(d, n) }) } => (*d, *n),
+            _ => return None,
+        };
+        (of == derive).then_some((FeatureId(n), f.id))
+    }).collect()
+}
+
+/// Commands that make steps of `host`, right after the Derive, for sketches, planes, axes and points of what it holds; those
+/// that are there already are left out. They follow the copy whenever that is brought up to date.
+pub fn geometry_commands(host: &Document, derive: FeatureId, take: &[FeatureId]) -> Result<Vec<Command>, String> {
+    use construct_model::{AlignOn, AxisDef, AxisRef, PointDef, ProjectRef};
+    let Some(FeatureKind::Derive { attachment, .. }) = host.feature(derive).map(|f| &f.kind) else { return Err("that is no Derive".into()) };
+    let src = embedded(host, attachment)?;
+    let there = brought(host, derive);
+    let at = host.index_of(derive).ok_or("the Derive is not in the design")? + 1;
+    let mut cmds = vec![];
+    for id in take.iter().filter(|id| !there.iter().any(|t| t.0 == **id)) {
+        let f = src.feature(*id).ok_or_else(|| format!("the derived design has no step {id}"))?;
+        let plane = PlaneRef::Copy(derive, id.0);
+        let kind = match &f.kind {
+            FeatureKind::Sketch { .. } => FeatureKind::Sketch { plane, sketch: Default::default(), projected: vec![ProjectRef::Derived { derive, sketch: *id }] },
+            FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } => FeatureKind::ConstructionPlane { base: plane, offset: "0 mm".into() },
+            FeatureKind::ConstructionAxis { .. } => FeatureKind::ConstructionAxis { def: AxisDef::Along(AxisRef::Copy(derive, id.0)) },
+            FeatureKind::ConstructionPoint { .. } => FeatureKind::ConstructionPoint { def: PointDef::On(AlignOn::Plane { plane }) },
+            _ => return Err(format!("{} is no sketch, plane, axis or point", f.name)),
+        };
+        cmds.push(Command::AddFeature { name: Some(f.name.clone()), kind, index: Some(at + cmds.len()) });
+    }
+    Ok(cmds)
 }
 
 /// What a design tells about its visible bodies, for those that `by` puts into `host`.
@@ -349,7 +394,7 @@ mod tests {
     #[test]
     fn a_source_elsewhere_is_told_without_looking() {
         let mut host = Document::new("t");
-        let kind = FeatureKind::Derive { attachment: "d.json".into(), bodies: vec![], source: r"\\server\share\a.construct".into(), place: None, params: vec![] };
+        let kind = FeatureKind::Derive { attachment: "d.json".into(), bodies: vec![], source: r"\\server\share\a.construct".into(), place: None, params: vec![], no_bodies: false };
         host.attachments.insert("d.json".into(), derived_copy(&Document::new("a")).unwrap());
         construct_model::command::History::new().apply(&mut host, &Command::AddFeature { name: None, kind, index: None }).unwrap();
         // had it looked, this would be `Gone`

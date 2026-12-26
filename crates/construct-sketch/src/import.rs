@@ -498,6 +498,37 @@ pub enum Proj {
 /// the projected curves (rebuilt on every recompute) never collide with the user's ids.
 pub const PROJECTED_ID_BASE: Id = 0x4000_0000;
 
+/// Added to the ids of a sketch that Derive brings, so that they stay clear of what is drawn beside it and of what is projected.
+pub const DERIVED_ID_BASE: Id = 0x2000_0000;
+
+/// Adds another sketch as it was solved: fixed, without its constraints. A curve keeps its number whatever else changes there.
+pub fn add_derived(s: &mut Sketch2d, from: &Sketch2d) -> Result<(), String> {
+    let far = |i: Id| i.checked_add(DERIVED_ID_BASE).ok_or("a sketch was derived too many times over");
+    let mut points = vec![];
+    for p in &from.points {
+        points.push(crate::SPoint { id: far(p.id)?, fixed: true, ..p.clone() });
+    }
+    let mut curves = vec![];
+    for c in &from.curves {
+        let mut c = c.clone();
+        c.id = far(c.id)?;
+        match &mut c.geom {
+            Geom::Line { a, b } => (*a, *b) = (far(*a)?, far(*b)?),
+            Geom::Circle { c, .. } => *c = far(*c)?,
+            Geom::Arc { c, a, b } => (*c, *a, *b) = (far(*c)?, far(*a)?, far(*b)?),
+            Geom::Spline { pts, handles, .. } => pts.iter_mut().chain(handles.iter_mut().flat_map(|h| [&mut h.at, &mut h.tip])).try_for_each(|p| far(*p).map(|q| *p = q))?,
+            Geom::CpSpline { ctrl, .. } | Geom::Nurbs { ctrl, .. } => ctrl.iter_mut().try_for_each(|p| far(*p).map(|q| *p = q))?,
+            Geom::Ellipse { c, a, .. } => (*c, *a) = (far(*c)?, far(*a)?),
+            Geom::EllipseArc { c, a, from, to, .. } => (*c, *a, *from, *to) = (far(*c)?, far(*a)?, far(*from)?, far(*to)?),
+            Geom::Conic { a, b, apex, .. } => (*a, *b, *apex) = (far(*a)?, far(*b)?, far(*apex)?),
+        }
+        curves.push(c);
+    }
+    s.points.extend(points);
+    s.curves.extend(curves);
+    Ok(())
+}
+
 /// Adds projected geometry to a solved sketch as fixed points and curves that take part in
 /// profiles. Its ends are welded to each other and to the sketch's own points where they meet.
 pub fn add_projected(s: &mut Sketch2d, items: &[Proj]) {

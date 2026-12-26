@@ -1057,6 +1057,39 @@ fn several_bodies_are_named_for_a_derived_design() {
     assert!(matches!(&r.a.dialog.as_ref().unwrap().kind, FeatureKind::Derive { bodies, .. } if *bodies == ["Lid", "Box"]), "{:?}", r.a.dialog.as_ref().unwrap().kind);
 }
 
+/// A skeleton: only its sketch is ticked, and comes as a step of its own that Extrude works on; one undo takes all of it back.
+#[test]
+fn a_sketch_of_another_design_is_brought() {
+    let part = folder("skeleton").join("Frame.construct");
+    let mut d = Document::new("frame");
+    let mut s = Sketch2d::default();
+    s.add_circle([0.0, 0.0], 5.0);
+    let ring = Command::AddFeature { name: Some("Rim".into()), kind: FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XZ), sketch: s, projected: vec![] }, index: None }.apply(&mut d).unwrap().feature.unwrap();
+    construct_io::save(&d, &part).unwrap();
+    let mut r = Run::new();
+    r.a.derive_from(&part);
+    r.shown();
+    (0..3).for_each(|_| r.frame(vec![]));
+    r.click("derive-no-bodies");
+    (0..2).for_each(|_| r.frame(vec![]));
+    r.click(&format!("bring-step-{}", ring.0));
+    r.frame(vec![]);
+    r.key(egui::Key::Enter, Default::default());
+    r.shown();
+    assert!(r.a.dialog.is_none() && r.a.doc.features.len() == 2 && r.a.doc.features[1].name == "Rim", "{:?}", r.a.log);
+    let rim = r.a.doc.features[1].id;
+    let s = r.a.scene.clone().unwrap();
+    assert!(s.errors() == 0 && s.sketches[&rim].regions.len() == 1, "{:?}", s.status);
+    // clicked in the view like any other
+    r.a.cam = crate::camera::Camera { target: DVec3::ZERO, distance: 60.0, ..r.a.cam.clone() };
+    (0..3).for_each(|_| r.frame(vec![]));
+    r.click_on(DVec3::new(1.0, 0.0, 1.0));
+    assert!(matches!(&r.a.sel[..], [Sel::Sketched { sketch, .. }] if *sketch == rim), "{:?}", r.a.sel);
+    r.a.sel.clear();
+    r.a.undo();
+    assert!(r.a.doc.features.is_empty(), "{:?}", r.a.doc.features);
+}
+
 #[test]
 fn escape_ends_a_pick_with_a_drawing_sheet_shown() {
     let mut r = Run::new();

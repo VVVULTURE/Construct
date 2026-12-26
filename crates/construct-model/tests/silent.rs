@@ -214,12 +214,12 @@ fn a_derived_design_says_what_did_not_come_across() {
     add(&mut of, FeatureKind::SurfaceExtrude { sketch, curves: vec![], distance: "5".into(), symmetric: false });
     let mut d = Document::new("x");
     d.attachments.insert("b.json".into(), serde_json::to_vec(&DerivedSource { document: of, attachments: Default::default() }).unwrap());
-    let derive = |bodies: Vec<String>| FeatureKind::Derive { attachment: "b.json".into(), bodies, source: String::new(), place: None, params: vec![] };
+    let derive = |bodies: Vec<String>| FeatureKind::Derive { attachment: "b.json".into(), bodies, source: String::new(), place: None, params: vec![], no_bodies: false };
     let id = add(&mut d, derive(vec![]));
     let s = engine().recompute(&d);
     assert!((volume(&s, BodyId(id, 0)) - 8.0).abs() < 1e-9);
     let (_, warnings) = says(&s, &d);
-    assert!(warnings.iter().any(|w| w.contains("1 surface or mesh bodies of Bracket")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("only the solids of Bracket") && w.contains("(Body2)")), "{warnings:?}");
     // chosen by name, the others are left out on purpose
     d.features[0].kind = derive(vec!["Body1".into()]);
     assert_eq!(says(&engine().recompute(&d), &d), (vec![], vec![]));
