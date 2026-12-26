@@ -65,7 +65,7 @@ fn used() -> Document {
     let loads = vec![ThermalLoadDef::Temperature { faces: vec![], celsius: w() }, ThermalLoadDef::HeatFlow { faces: vec![], watts: w() }, ThermalLoadDef::Convection { faces: vec![], coefficient: w(), ambient: w() }];
     doc.studies.push(study);
     doc.thermal_studies.push(ThermalStudyDef { name: "Heat".into(), body, cell: w(), material: String::new(), loads });
-    doc.configurations.push(Configuration { name: "Large".into(), params: vec![("w".into(), "20 mm".into()), ("h".into(), "w * 3".into())], suppressed: vec![], styles: None });
+    doc.configurations.push(Configuration { name: "Large".into(), params: vec![("w".into(), "20 mm".into()), ("h".into(), "w * 3".into())], suppressed: vec![], styles: None, joints: vec![] });
     doc
 }
 
@@ -103,7 +103,7 @@ fn a_parameter_is_removed_only_where_nothing_reads_it() {
     refused(&mut one, "configuration Large");
     // one that only sets it goes on working without it
     set(&mut doc, "h", "1 mm");
-    doc.configurations.push(Configuration { name: "Large".into(), params: vec![("w".into(), "20 mm".into()), ("h".into(), "3 mm".into())], suppressed: vec![], styles: None });
+    doc.configurations.push(Configuration { name: "Large".into(), params: vec![("w".into(), "20 mm".into()), ("h".into(), "3 mm".into())], suppressed: vec![], styles: None, joints: vec![] });
     let (mut h, was) = (History::new(), doc.to_json());
     h.apply(&mut doc, &remove).unwrap();
     h.apply(&mut doc, &Command::ApplyConfiguration { name: "Large".into() }).unwrap();

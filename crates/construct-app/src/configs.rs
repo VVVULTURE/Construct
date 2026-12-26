@@ -11,6 +11,8 @@ pub(super) enum Column {
     /// Whether a feature is there.
     Feature(FeatureId),
     Material(BodyId),
+    /// The angle or the offset of a joint.
+    Joint(FeatureId, JointMotion),
 }
 
 #[derive(Default)]
@@ -29,6 +31,7 @@ impl Column {
         match self {
             Column::Param(p) => c.params.iter().find(|x| x.0 == *p).map(|x| x.1.clone()),
             Column::Feature(f) => c.suppressed.iter().find(|x| x.0 == *f).map(|x| if x.1 { "no" } else { "yes" }.into()),
+            Column::Joint(f, m) => c.joints.iter().find(|x| x.0 == *f).map(|x| x.1[*m as usize].clone()),
             Column::Material(b) => c.styles.as_ref().map(|s| s.iter().find(|s| s.body == *b).and_then(|s| s.material.clone()).unwrap_or_default()),
         }
     }
@@ -42,6 +45,14 @@ impl Column {
             Column::Feature(f) => match c.suppressed.iter_mut().find(|x| x.0 == *f) {
                 Some(x) => x.1 = v == "no",
                 None => c.suppressed.push((*f, v == "no")),
+            },
+            Column::Joint(f, m) => match c.joints.iter_mut().find(|x| x.0 == *f) {
+                Some(x) => x.1[*m as usize] = v,
+                None => {
+                    let mut texts: [String; 2] = Default::default();
+                    texts[*m as usize] = v;
+                    c.joints.push((*f, texts));
+                }
             },
             Column::Material(b) => {
                 let m = Some(v).filter(|v| !v.is_empty());
@@ -58,6 +69,7 @@ impl Column {
         match self {
             Column::Param(p) => p.clone(),
             Column::Feature(f) => doc.feature(*f).map_or_else(|| f.to_string(), |f| f.name.clone()),
+            Column::Joint(f, m) => format!("{} of {}", if *m == JointMotion::Angle { "Angle" } else { "Offset" }, doc.feature(*f).map_or_else(|| f.to_string(), |f| f.name.clone())),
             Column::Material(b) => format!("Material of {}", doc.body_names.get(b).cloned().unwrap_or_else(|| b.to_string())),
         }
     }
@@ -67,7 +79,8 @@ impl Column {
 fn all_columns(doc: &Document) -> Vec<Column> {
     let bodies: std::collections::BTreeSet<BodyId> = doc.body_materials.keys().copied().chain(doc.configurations.iter().flat_map(|c| c.styles.iter().flatten()).filter(|s| s.material.is_some()).map(|s| s.body)).collect();
     let params = doc.params.params.iter().map(|p| Column::Param(p.name.clone()));
-    params.chain(doc.features.iter().map(|f| Column::Feature(f.id))).chain(bodies.into_iter().map(Column::Material)).collect()
+    let joints = doc.features.iter().flat_map(|f| construct_model::motion::motions(&f.kind).iter().map(|m| Column::Joint(f.id, *m)));
+    params.chain(joints).chain(doc.features.iter().map(|f| Column::Feature(f.id))).chain(bodies.into_iter().map(Column::Material)).collect()
 }
 
 fn differs(all: &[Configuration], c: &Column) -> bool {
@@ -103,7 +116,7 @@ impl App {
         let mut marks = vec![];
         egui::Window::new("Configurations").id(egui::Id::unique("configs-window")).open(&mut open).default_pos([240.0, 150.0]).default_width(640.0).show(ctx, |ui| {
             if all.is_empty() {
-                ui.label("A configuration is the design with these values, these features and these materials. Keep the design as it is now as the first, then add others and change what differs.");
+                ui.label("A configuration is the design with these values, these features, these materials and its joints so. Keep the design as it is now as the first, then add others and change what differs.");
             }
             egui::ScrollArea::horizontal().show(ui, |ui| {
                 egui::Grid::new("configs").striped(true).show(ui, |ui| {
@@ -174,6 +187,17 @@ impl App {
                                                 Some(Err(e)) => drop(ui.colored_label(Color32::from_rgb(255, 110, 90), "!").on_hover_text(e.to_string())),
                                                 _ => {}
                                             }
+                                        }
+                                    });
+                                }
+                                Column::Joint(f, m) => {
+                                    let text = had.clone().unwrap_or_default();
+                                    ui.horizontal(|ui| {
+                                        put = cell(ui, (&format!("{f}-{}", if *m == JointMotion::Angle { "angle" } else { "offset" }), i), &text, 80.0, &mut marks);
+                                        if had.is_none() {
+                                            ui.weak("as it is");
+                                        } else if text.trim().is_empty() {
+                                            ui.weak("free");
                                         }
                                     });
                                 }
@@ -482,5 +506,44 @@ mod tests {
         r.click("config-out1");
         r.frame(vec![]);
         assert_eq!(r.a.doc.configurations.len(), 1);
+    }
+
+    /// A lid on a hinge, shut in one row and open in the other: the joint has a column of its own, and what is typed there
+    /// moves the lid when the row is in use.
+    #[test]
+    fn a_lid_that_is_open_or_shut() {
+        let mut r = Run::new();
+        let f = r.a.apply(Command::AddFeature { name: Some("Lid".into()), kind: sized("10"), index: None }).unwrap().feature.unwrap();
+        let at = || JointOrigin::Point(["0".into(), "0".into(), "0".into()]);
+        let hinge = r.a.apply(Command::AddFeature { name: Some("Hinge".into()), kind: FeatureKind::Joint { moving: BodyId(f, 0), on_moving: at(), target: at(), kind: JointKind::Revolute, angle: String::new(), offset: String::new(), slide: Default::default(), tilt: String::new(), flip: false, limits: Default::default(), link: None, as_built: true, along: None }, index: None }).unwrap().feature.unwrap();
+        r.a.apply(Command::CaptureConfiguration { name: "Shut".into() });
+        let mut all = r.a.doc.configurations.clone();
+        assert_eq!(all[0].joints, vec![(hinge, [String::new(), String::new()])]);
+        all.push(Configuration { name: "Open".into(), ..all[0].clone() });
+        r.a.set_configurations(all, None);
+        r.a.configs.open = true;
+        r.a.configs.more.insert(Column::Joint(hinge, JointMotion::Angle));
+        (0..4).for_each(|_| r.frame(vec![]));
+        let low = |r: &mut Run| {
+            r.shown();
+            r.a.scene.as_ref().unwrap().bodies[0].mesh.positions.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min)
+        };
+        let shut = low(&mut r);
+        write(&mut r, &format!("config-{hinge}-angle-1"), "90 deg");
+        assert!((low(&mut r) - shut).abs() < 1e-6, "the row is not in use");
+        r.click("config-use1");
+        r.frame(vec![]);
+        // a cube from 0 to 10 a quarter turn round z: from -10 to 0
+        assert!((low(&mut r) - shut + 10.0).abs() < 1e-4, "{} and {shut}", low(&mut r));
+        write(&mut r, &format!("config-{hinge}-angle-1"), "5 mm");
+        assert!(r.a.log.last().unwrap().1 && r.a.doc.configurations[1].joints[0].1[0] == "90 deg", "{:?}", r.a.log.last());
+        // written and read again, and the joint taken out of the design
+        let text = serde_json::to_string(&r.a.doc.configurations).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<Configuration>>(&text).unwrap(), r.a.doc.configurations);
+        r.click("config-use0");
+        r.frame(vec![]);
+        assert!((low(&mut r) - shut).abs() < 1e-6);
+        r.a.apply(Command::DeleteFeatures { ids: vec![hinge], cascade: false }).unwrap();
+        assert!(r.a.doc.configurations.iter().all(|c| c.joints.is_empty()));
     }
 }

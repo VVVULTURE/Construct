@@ -226,7 +226,7 @@ fn a_derived_design_says_what_did_not_come_across() {
 }
 
 fn config(name: &str, params: &[(&str, &str)]) -> Configuration {
-    Configuration { name: name.into(), params: params.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), suppressed: vec![], styles: None }
+    Configuration { name: name.into(), params: params.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), suppressed: vec![], styles: None, joints: vec![] }
 }
 
 #[test]
