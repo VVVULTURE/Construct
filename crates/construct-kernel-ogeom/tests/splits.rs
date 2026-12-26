@@ -182,6 +182,10 @@ fn a_face_crossed_twice_is_cut_at_one_place_and_that_is_said() {
         ("bar", below, circle([0.45, 0.03], 2.5), true),
         // past the rod's side it turns back on itself: that is followed round, both places at once
         ("rod", front, circle([4.0, 0.0], 2.0), false),
+        ("rod", front, circle([3.126, 0.0], 2.0), false),
+        ("rod", front, circle([3.43, 0.0], 2.0), false),
+        ("rod", front, circle([4.038, 0.0], 2.0), false),
+        ("rod", front, circle([4.722, 0.0], 2.0), false),
         ("block", front, circle([0.0, 0.0], 2.0), false),
         ("rod from above", below, circle([1.0, 0.0], 2.0), false),
     ] {
@@ -200,20 +204,27 @@ fn a_face_crossed_twice_is_cut_at_one_place_and_that_is_said() {
         let out = k.split_faces(b, &faces, &plane, std::slice::from_ref(&chain), Some(along)).unwrap();
         // Whether both places come at once past the rod's side goes by the last digits, and so by the computer: what is said has
         // to be what was made. (TODO.md: always both)
-        let twice = if chain == circle([4.0, 0.0], 2.0) {
-            let cut = k.faces(out.body).unwrap().iter().map(|f| k.face_info(*f).unwrap()).filter(|i| i.kind != SurfaceKind::Plane).map(|i| i.area).fold(f64::INFINITY, f64::min);
-            assert!((cut - 20.3).abs() < 0.1 || (cut - 40.6).abs() < 0.2, "{cut}");
-            cut < 30.0
+        let smallest = |k: &OgeomSession, b| k.faces(b).unwrap().iter().map(|f| k.face_info(*f).unwrap()).filter(|i| i.kind != SurfaceKind::Plane).map(|i| i.area).fold(f64::INFINITY, f64::min);
+        let past = what == "rod" && chain != circle([0.0, 0.0], 2.0);
+        let sheet = |k: &mut OgeomSession| {
+            let sheet = k.sheet_extrude(&plane, &chain, -40.0, 40.0).unwrap().body;
+            let by = FaceCut::Faces(k.faces(sheet).unwrap());
+            k.split_faces_by(b, &faces, &by).unwrap().body
+        };
+        let twice = if past {
+            // front and back hang together round the side: one piece, twice as large
+            let whole = sheet(&mut k);
+            let (one, both) = (smallest(&k, out.body), smallest(&k, whole));
+            assert!((one - both).abs() < 0.01 * both || (2.0 * one - both).abs() < 0.01 * both, "{one} of {both}");
+            one < 0.75 * both
         } else {
             twice
         };
         assert_eq!(out.warnings.iter().filter(|w| w.contains("a second time")).count(), usize::from(twice), "{what}: {:?}", out.warnings);
         if twice {
-            let sheet = k.sheet_extrude(&plane, &chain, -40.0, 40.0).unwrap().body;
-            let by = FaceCut::Faces(k.faces(sheet).unwrap());
-            let whole = k.split_faces_by(b, &faces, &by).unwrap().body;
+            let whole = sheet(&mut k);
             let n = k.faces(whole).unwrap().len();
-            assert!(n > k.faces(out.body).unwrap().len(), "{what}: {n}");
+            assert!(past || n > k.faces(out.body).unwrap().len(), "{what}: {n}");
             assert!(k.check(whole).unwrap().is_empty());
             let again = k.split_faces(whole, &k.faces(whole).unwrap(), &plane, std::slice::from_ref(&chain), Some(along));
             assert!(again.is_err() || again.unwrap().warnings.is_empty(), "{what}");
