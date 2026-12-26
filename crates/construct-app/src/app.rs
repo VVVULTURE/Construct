@@ -122,6 +122,9 @@ mod drawsheet;
 #[path = "frames.rs"]
 mod frames;
 #[cfg(test)]
+#[path = "typed_tests.rs"]
+mod typed_tests;
+#[cfg(test)]
 #[path = "logic.rs"]
 pub(crate) mod logic;
 #[cfg(test)]
@@ -334,6 +337,9 @@ pub struct App {
     convert: Option<sheetrule::ConvertUi>,
     /// While sketching: clicks project body faces and edges into the sketch.
     project_mode: bool,
+    /// What was typed after a key the size boxes of a sketch had to act on first.
+    typed_later: Vec<egui::Event>,
+    typed_act: Option<sketcher::typed::Act>,
     sim: sim::SimUi,
     /// The mouse, while it is held by the view cube.
     cube_hold: Option<hold::Hold>,
@@ -658,6 +664,8 @@ impl App {
             stage: Default::default(),
             convert: None,
             project_mode: false,
+            typed_later: vec![],
+            typed_act: None,
             sim: Default::default(),
             cube_hold: None,
             study_draft: None,
@@ -3730,7 +3738,8 @@ impl App {
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
             {
-                if let Some(cid) = sketcher::pick_constraint(se, &self.cam, size, local(p)) {
+                // in the middle of a shape a click is its next point, also beside a dimension
+                if let Some(cid) = sketcher::pick_constraint(se, &self.cam, size, local(p)).filter(|_| !se.half_drawn()) {
                     if !modifiers.shift {
                         se.sel.clear();
                     }
@@ -3743,8 +3752,7 @@ impl App {
                 }
             }
             if resp.secondary_clicked() {
-                se.chain = None;
-                se.clicks.clear();
+                se.drop_shape();
             }
         } else {
             // hover + pick
@@ -3973,14 +3981,14 @@ impl App {
                 }
             }
         }
-        if let Some(se) = &self.sketch {
-            se.draw(
-                &painter,
-                &self.cam,
-                size,
-                rect.min,
-                pointer.filter(|p| rect.contains(*p)).map(local),
-            );
+        if let Some(se) = &mut self.sketch {
+            se.read_typed(&ev);
+            let over = pointer.filter(|p| rect.contains(*p)).map(local);
+            se.typed.mouse = over.or(se.typed.mouse);
+            // what was typed is shown also while the mouse is elsewhere
+            let over = over.or(se.typed.mouse.filter(|_| se.has_typed()));
+            se.draw(&painter, &self.cam, size, rect.min, over);
+            self.typed_boxes(ui, rect, &ev);
         } else if let (Some(s), Some(d)) = (&self.scene, &self.dialog) {
             // profiles of the sketch being extruded/revolved
             if let FeatureKind::Extrude {
@@ -8036,8 +8044,7 @@ impl App {
                 let resp = resp.on_hover_text(if *k == "-" { l.to_string() } else { format!("{l} ({k})") });
                 if resp.clicked() {
                     se.tool = *t;
-                    se.chain = None;
-                    se.clicks.clear();
+                    se.drop_shape();
                 }
                 if i % 3 == 2 {
                     ui.end_row();
@@ -10669,6 +10676,63 @@ impl App {
         }
     }
 
+    /// The size boxes of a shape being drawn have the keyboard before the shortcuts and before egui's own Tab.
+    fn typed_first(&mut self, ctx: &egui::Context) {
+        if !self.typed_later.is_empty() {
+            let held = std::mem::take(&mut self.typed_later);
+            ctx.input_mut(|i| i.events.splice(0..0, held).for_each(drop));
+        }
+        self.typed_act = None;
+        let open = !self.home && self.confirm.is_none() && !self.project_mode;
+        let Some(se) = self.sketch.as_mut().filter(|se| open && se.dim_edit.is_none()) else { return };
+        let ev = self.scene.as_ref().map(|s| s.params.clone()).unwrap_or_default();
+        se.read_typed(&ev);
+        if se.typed.mouse.is_some() {
+            self.typed_act = sketcher::typed::typed_keys(ctx, se, &mut self.typed_later);
+        }
+    }
+
+    /// Shows those boxes and does what a key in them asks for.
+    fn typed_boxes(&mut self, ui: &mut egui::Ui, view: egui::Rect, ev: &construct_params::Evaluated) {
+        use sketcher::typed::{Act, box_id};
+        for i in 0..2 {
+            self.handle_rects.remove(&format!("typed-{i}"));
+        }
+        let (size, act) = (self.viewport_size, self.typed_act.take());
+        let Some(se) = self.sketch.as_mut().filter(|se| !self.project_mode && se.dim_edit.is_none()) else { return };
+        let places = se.typed_ui(ui, &self.cam, size, view, ev);
+        for (i, r) in places.iter().enumerate() {
+            // where it is typed, not its name
+            self.handle_rects.insert(format!("typed-{i}"), egui::Rect::from_min_max(r.min + egui::vec2(54.0, 0.0), r.max));
+        }
+        let (n, at) = (places.len(), se.typed.at);
+        let leave = |ui: &egui::Ui| ui.memory_mut(|m| (0..2).for_each(|i| m.surrender_focus(box_id(i))));
+        match act {
+            Some(Act::Next | Act::Back) if n > 0 => {
+                let to = if act == Some(Act::Next) { at + 1 } else { at + n - 1 } % n;
+                se.typed.at = to;
+                ui.memory_mut(|m| m.request_focus(box_id(to)));
+            }
+            Some(Act::Clear) => {
+                se.clear_typed();
+                leave(ui);
+            }
+            Some(Act::Finish) => {
+                if let Some(px) = se.typed.mouse {
+                    let was = (se.clicks.len(), se.chain, se.sketch.curves.len());
+                    se.click(&self.cam, size, px, false, ev);
+                    if was != (se.clicks.len(), se.chain, se.sketch.curves.len()) {
+                        leave(ui);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if act.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         // Escape has left the text field by now, and that is all it was for
         let left = self.typing_in.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -11438,6 +11502,7 @@ impl eframe::App for App {
         if self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.typed_first(&ctx);
         self.shortcuts(&ctx);
         if let Some(se) = &mut self.sketch {
             se.settle();

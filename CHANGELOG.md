@@ -284,6 +284,10 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 
 * Every enclosed shape of a sketch can be clicked as a profile: the circle in a rectangle, the parts of a plate with a line across, and what lies between curves that cross. Click several, and they come out as one. With no profile picked, a sketch is taken as before.
 * Fixed: while Extrude, Revolve and other tools showed their preview, a profile under it could not be clicked.
+* Sizes can be typed while a line, rectangle, circle, arc, polygon or slot is drawn: length, width, height, diameter, radius, angle and sides, in boxes beside the shape. They become dimensions.
+* While they are drawn, polygons, slots, centre rectangles and arcs are shown as they will be.
+* In the middle of a shape, a click beside a dimension is the next point and no longer opens the dimension.
+* Fixed: a circle begun on a point and left by a right click gave its middle to the next circle.
 * New tools: centre rectangle, 3-point circle and arc, regular polygon, slot, fillet, chamfer, trim, break, offset, mirror and circular pattern.
 
 * Pipe (solid or hollow) and Rib.

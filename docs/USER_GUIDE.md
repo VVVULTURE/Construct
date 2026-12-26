@@ -47,9 +47,25 @@ These work while you are drawing in a sketch:
 | `X` | Toggle construction geometry (lines that guide but do not become edges) |
 | `D` | Dimension what you selected |
 | `F` | Fit the view |
-| `Enter` | Finish a spline |
+| `Enter` | Finish a spline, or the shape whose size you are typing |
+| a digit, `Tab` | Type the sizes of the shape you are drawing (see below) |
 | `Delete` | Delete the selection |
 | `Esc` | Back out of the current thing; press it again to leave the sketch |
+
+**Type sizes while you draw.** After the first click of a line, rectangle, circle, arc, polygon or slot, small
+boxes beside the shape show its sizes as the mouse moves. Type a number and it goes into the first box; `Tab` goes to the
+next one. What you typed stays, and the mouse leads the rest. `Enter` or a click places it. Each typed size becomes a
+dimension, which you can change later. It may be a formula, a parameter's name or have a unit (`2*w`, `1 in`); for one that
+begins with a letter press `Tab` first, since letters alone choose tools. `Esc` lets go of the typed sizes, and once more of
+the shape. Good to know:
+
+- Angles of lines and slots are from the sketch's X axis, 0 to 180 degrees to the side the mouse is on; `-30` is always
+  below. The dimension stands on a level construction line. 0, 90 and 180 make the line horizontal or vertical instead.
+- The angle of an arc is how far it goes round, counter-clockwise. Over 180 degrees its dimension is the angle left over,
+  such as `360 deg - 250 deg`.
+- Width and height of a centre rectangle, and the width of a slot, are whole sizes. The sides of a polygon are a number and
+  no dimension.
+- A size that the sketch has already is not added again, and you are told.
 
 Outside a sketch:
 

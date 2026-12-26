@@ -45,6 +45,9 @@ pub fn dashes(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f
     }
 }
 
+#[path = "typed.rs"]
+pub mod typed;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Select,
@@ -144,6 +147,8 @@ pub struct SketchEdit {
     pub model: construct_sketch::snap::ModelSnaps,
     /// Snaps of the clicks of the shape being drawn, and the points before it began.
     pending: Vec<Snap>,
+    /// The sizes typed for it.
+    pub typed: typed::Typed,
     op_before: Option<BTreeSet<Id>>,
     /// The sketch after the last finished edit with the line chain then going on, and those
     /// before and after it.
@@ -213,6 +218,7 @@ impl SketchEdit {
             show_grid: true,
             model: Default::default(),
             pending: vec![],
+            typed: Default::default(),
             op_before: None,
         }
     }
@@ -423,7 +429,7 @@ impl SketchEdit {
             o.align = false;
             o.angle = false;
         }
-        Some(construct_sketch::snap::snap_with(&self.sketch, &self.model, p, self.px_per_mm(cam, size, p), self.reference(), &o))
+        Some(self.hold_snap(construct_sketch::snap::snap_with(&self.sketch, &self.model, p, self.px_per_mm(cam, size, p), self.reference(), &o)))
     }
 
     /// Points inside cut and offset splines, unless the curve or the point is selected.
@@ -610,6 +616,11 @@ impl SketchEdit {
         shift: bool,
         ev: &Evaluated,
     ) -> bool {
+        self.read_typed(ev);
+        if let Some(why) = self.wrong_typed() {
+            self.message = Some(why);
+            return false;
+        }
         let Some(sn) = self.snap_at(cam, size, px) else {
             return false;
         };
@@ -626,7 +637,11 @@ impl SketchEdit {
             k => k.point(),
         };
         self.pending.push(sn.clone());
+        let (tool, from, step, before_it) = (self.tool, self.sketch.next_id, self.clicks.len(), self.keep_typed());
         let changed = self.click_at(cam, size, px, shift, ev, snap, sn.p, sn.p);
+        if !changed && self.clicks.len() <= step {
+            self.unkeep_typed(before_it);
+        }
         if self.clicks.is_empty() {
             let snaps = std::mem::take(&mut self.pending);
             let before = self.op_before.take().unwrap_or_default();
@@ -654,6 +669,7 @@ impl SketchEdit {
                 if any {
                     self.solve(ev);
                 }
+                self.typed_to_dimensions(tool, from, ev);
             }
         }
         changed
@@ -707,6 +723,10 @@ impl SketchEdit {
                         }
                         let a = self.sketch.pos(start).unwrap_or_default();
                         let mut q = sp;
+                        if self.has_typed() && dist2(a, q) < 1e-12 {
+                            self.message = Some("the line has no length yet".into());
+                            return false;
+                        }
                         let (dx, dy) = (q[0] - a[0], q[1] - a[1]);
                         let horiz = snap.is_none() && dy.abs() < 1e-9 && dx.abs() > 1e-9;
                         let vert = snap.is_none() && dx.abs() < 1e-9 && dy.abs() > 1e-9;
@@ -796,7 +816,7 @@ impl SketchEdit {
                 }
                 let c = std::mem::take(&mut self.clicks);
                 self.snap_ids.clear();
-                let (sides, insc) = (self.polygon_sides, self.polygon_inscribed);
+                let (sides, insc) = (self.sides(), self.polygon_inscribed);
                 self.try_edit(ev, |s| match t {
                     Tool::CenterRect => {
                         if (c[1][0] - c[0][0]).abs() < 1e-6 || (c[1][1] - c[0][1]).abs() < 1e-6 {
@@ -977,12 +997,12 @@ impl SketchEdit {
     }
 
     pub fn escape(&mut self) -> bool {
+        if self.has_typed() {
+            self.clear_typed();
+            return true;
+        }
         let busy = self.chain.is_some() || !self.clicks.is_empty() || self.dim_edit.is_some();
-        self.chain = None;
-        self.clicks.clear();
-        self.snap_ids.clear();
-        self.pending.clear();
-        self.op_before = None;
+        self.drop_shape();
         self.dim_edit = None;
         if !busy {
             if self.tool != Tool::Select {
@@ -1707,14 +1727,6 @@ impl SketchEdit {
                         && let (Some(a), Some(b)) = (scr(st), scr(p))
                     {
                         painter.line_segment([a, b], pv);
-                        let l = ((p[0] - st[0]).powi(2) + (p[1] - st[1]).powi(2)).sqrt();
-                        painter.text(
-                            b + egui::vec2(12.0, 12.0),
-                            egui::Align2::LEFT_TOP,
-                            fmt_len(l),
-                            egui::FontId::proportional(12.0),
-                            Color32::LIGHT_GRAY,
-                        );
                     }
                 }
                 Tool::Rectangle if self.clicks.len() == 1 => {
@@ -1739,15 +1751,6 @@ impl SketchEdit {
                         })
                         .collect();
                     painter.line(pts, pv);
-                    if let Some(b) = scr(p) {
-                        painter.text(
-                            b + egui::vec2(12.0, 12.0),
-                            egui::Align2::LEFT_TOP,
-                            format!("D {}", fmt_len(2.0 * r)),
-                            egui::FontId::proportional(12.0),
-                            Color32::LIGHT_GRAY,
-                        );
-                    }
                 }
                 t @ (Tool::Spline | Tool::ControlSpline) if !self.clicks.is_empty() => {
                     let mut q = self.clicks.clone();
@@ -1837,7 +1840,12 @@ impl SketchEdit {
                     if let Some(b) = scr(p) {
                         pts.push(b);
                     }
-                    painter.line(pts, pv);
+                    let shape = self.shape_with(p);
+                    // the clicks go back behind the shape they give
+                    painter.line(pts, if shape.is_empty() { pv } else { Stroke::new(1.0, Color32::from_gray(120)) });
+                    for c in shape {
+                        painter.line(c.iter().filter_map(|q| scr(*q)).collect(), pv);
+                    }
                 }
                 Tool::Arc if !self.clicks.is_empty() => {
                     let c = self.clicks[0];
@@ -1850,6 +1858,9 @@ impl SketchEdit {
                         }),
                     ) {
                         painter.line_segment([a, b], pv);
+                    }
+                    for c in self.shape_with(p) {
+                        painter.line(c.iter().filter_map(|q| scr(*q)).collect(), pv);
                     }
                 }
                 _ => {}
