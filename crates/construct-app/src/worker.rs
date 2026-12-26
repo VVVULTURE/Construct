@@ -2,17 +2,83 @@
 
 use construct_io::ExportFormat;
 use construct_model::Document;
+use construct_model::command::Command;
 use construct_model::engine::{Engine, Scene};
 use std::path::PathBuf;
 use construct_kernel_ogeom::Stop;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
+/// Bodies that stand round the part being measured, see [`BESIDE`].
+pub struct Round {
+    pub doc: Document,
+    /// Where the part stands in it.
+    pub at: construct_geom::Frame3,
+    /// Those that were fetched before.
+    pub had: Vec<(construct_model::BodyId, SeenBody)>,
+}
+
+/// Added to the number of a body in a pick: it is one of the design round the part, not of the part's own.
+pub const BESIDE: u32 = 1 << 31;
+
+/// The body of the design round the part that a pick is on.
+pub fn beside(p: &construct_model::measure::Pick) -> Option<construct_model::BodyId> {
+    use construct_model::measure::Pick;
+    let b = match p {
+        Pick::Corner(e, _) | Pick::Edge(e) => e.body,
+        Pick::Face(f) => f.body,
+        Pick::Body(b) => *b,
+    };
+    (b.0.0 & BESIDE != 0).then_some(construct_model::BodyId(construct_model::FeatureId(b.0.0 & !BESIDE), b.1))
+}
+
+/// Puts the bodies round the part that are picked at the end of a copy of its design, and the picks on those. Nothing of this
+/// comes into the design itself. Gives back the bodies as they were fetched.
+fn put_round(engine: &mut Engine, doc: &mut Document, picks: &mut [construct_model::measure::Pick], round: Round) -> Result<Vec<(construct_model::BodyId, SeenBody)>, String> {
+    use construct_model::measure::Pick;
+    let mut had = round.had;
+    let mut there = false;
+    let mut put: Vec<(construct_model::BodyId, construct_model::BodyId)> = vec![];
+    for p in picks.iter_mut() {
+        let Some(of) = beside(p) else { continue };
+        if !had.iter().any(|h| h.0 == of) {
+            if !there {
+                engine.recompute(&round.doc);
+                there = true;
+            }
+            had.push((of, engine.seen_from(of, &round.at)));
+        }
+        let now = match put.iter().find(|x| x.0 == of) {
+            Some(x) => x.1,
+            None => {
+                let (text, faces) = had.iter().find(|h| h.0 == of).expect("just put there").1.clone()?;
+                let mut name = String::from("measured.og");
+                while doc.attachments.contains_key(&name) {
+                    name.insert(0, '_');
+                }
+                Command::Attach { name: name.clone(), bytes: text.into_bytes() }.apply(doc).map_err(|e| e.to_string())?;
+                let kind = construct_model::FeatureKind::Around { attachment: name, faces, called: String::new(), of, design: String::new() };
+                let id = Command::AddFeature { name: None, kind, index: None }.apply(doc).map_err(|e| e.to_string())?.feature.ok_or("no body came of it")?;
+                put.push((of, construct_model::BodyId(id, 0)));
+                construct_model::BodyId(id, 0)
+            }
+        };
+        match p {
+            Pick::Corner(e, _) | Pick::Edge(e) => e.body = now,
+            Pick::Face(f) => f.body = now,
+            Pick::Body(b) => *b = now,
+        }
+    }
+    Ok(had)
+}
+
 pub enum Job {
     Measure {
         number: u64,
         doc: Box<Document>,
         picks: Vec<construct_model::measure::Pick>,
+        /// The design round a part that is edited in place, where a pick is of that.
+        round: Option<Box<Round>>,
     },
     Analyse {
         number: u64,
@@ -68,7 +134,8 @@ pub enum Done {
     Settled { rev: u64, result: Result<Option<construct_model::command::Command>, String> },
     Fine { number: u64, result: Result<construct_mesh::TriMesh, String> },
     Analysed { number: u64, result: Result<construct_io::analysis::Found, String> },
-    Measured { number: u64, result: Result<construct_model::measure::Measured, String> },
+    /// With what was fetched of the design round the part.
+    Measured { number: u64, result: Result<construct_model::measure::Measured, String>, round: Vec<(construct_model::BodyId, SeenBody)> },
 }
 
 /// A body as text, and what its faces are called.
@@ -140,17 +207,21 @@ impl Worker {
 
 fn run(engine: &mut Engine, job: Job, done: &Sender<Done>, now: &Mutex<Now>) {
     match job {
-        Job::Measure { number, doc, picks } => {
+        Job::Measure { number, mut doc, mut picks, round } => {
             // everything is still cached unless an export came between
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let had = match round.map(|r| put_round(engine, &mut doc, &mut picks, *r)).transpose() {
+                    Ok(had) => had.unwrap_or_default(),
+                    Err(e) => return (Err(e), vec![]),
+                };
                 engine.recompute(&doc);
-                engine.measure(&picks)
+                (engine.measure(&picks), had)
             }));
-            let result = r.unwrap_or_else(|_| {
+            let (result, round) = r.unwrap_or_else(|_| {
                 engine.reset();
-                Err("the geometry kernel failed".into())
+                (Err("the geometry kernel failed".into()), vec![])
             });
-            let _ = done.send(Done::Measured { number, result });
+            let _ = done.send(Done::Measured { number, result, round });
         }
         Job::Analyse { number, doc, ask } => {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

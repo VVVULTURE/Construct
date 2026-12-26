@@ -552,8 +552,14 @@ impl Engine {
         self.problems_cache.clear();
     }
 
+    /// Of a body, or of one that is only there to be measured from.
     pub(crate) fn names(&self, body: BodyId) -> Option<Arc<Names>> {
-        self.last.bodies.get(&body).map(|b| b.names.clone())
+        self.last.bodies.get(&body).or_else(|| self.last.around.get(&body)).map(|b| b.names.clone())
+    }
+
+    /// A body to measure: of the design, or one that is only there to be measured from.
+    pub(crate) fn body_to_measure(&self, id: BodyId) -> Option<BodyH> {
+        self.last.bodies.get(&id).or_else(|| self.last.around.get(&id)).map(|b| b.h)
     }
 
     /// The names of a body's faces in the last recompute.

@@ -357,6 +357,7 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 * Fixed: a cone cut by a plane and then over its side was called unsound.
 * Edit In Place: what stands round the part can be used in it. Begin a sketch on a neighbour's flat face, or project its edges and faces, by clicking them. The part follows when the neighbour changes and it is edited in place again. Extrude up to a face, planes, axes, points and Align take the neighbours as well.
 * Close Loop, under ASSEMBLE: joins the two ends of a chain of joints, so that the parts move as one mechanism: a linkage, a crank with a piston. Joints with a value drive it, those left blank go along, and where it locks it stops and says so.
+* Edit In Place: Measure also takes the faces, edges and corners of the parts round the one you edit, exactly.
 * Selection sets, under SELECT: keep what is selected under a name and select it again with one click. They are saved with the design.
 * The panel beside the view names selected steps, such as joints and planes, and opens them for editing.
 * Joints and construction axes are selected by clicking them in the view, with filters of their own under SELECT.

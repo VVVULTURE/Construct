@@ -954,7 +954,10 @@ impl App {
                 Done::Sheet { face, result } => self.sheet_checked(face, result),
                 Done::Seen(found) => self.seen_round(found),
                 Done::Settled { rev, result } => self.settled(rev, result),
-                Done::Measured { number, result } => self.measured(number, result),
+                Done::Measured { number, result, round } => {
+                    self.round_measured(round);
+                    self.measured(number, result);
+                }
                 Done::Fine { number, result } => self.scan_model(number, result),
                 Done::Analysed { number, result } => self.analysed(number, result),
                 Done::Message(Ok(m)) => self.info(m),
@@ -3756,6 +3759,8 @@ impl App {
             let by_dialog = self.round_for_dialog().filter(|_| self.over_vertex.is_none() && self.over_land.is_none());
             if self.pick_sketch_plane || by_dialog.is_some() {
                 self.point_round(seen.filter(|p| rect.contains(*p)).map(local), size, by_dialog.unwrap_or(false));
+            } else if self.measuring.on && !self.wants_plane() {
+                self.point_round(seen.filter(|p| rect.contains(*p)).map(local), size, true);
             }
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
@@ -3788,7 +3793,10 @@ impl App {
                         );
                     }
                 } else if self.measuring.on {
-                    self.measure_click(&hit, local(p), size);
+                    match self.round_pick(local(p), size) {
+                        Some(pick) => self.measure_too(pick),
+                        None => self.measure_click(&hit, local(p), size),
+                    }
                 } else if self.form_open() && self.dialog.as_ref().is_some_and(|d| d.field == Field::None) {
                     self.form_click(local(p), size, resp.double_clicked(), modifiers.shift || modifiers.ctrl);
                 } else if self.dialog.is_some() {

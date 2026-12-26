@@ -15,6 +15,14 @@ pub(crate) struct MeasureUi {
     answer: Option<(u64, Result<Measured, String>)>,
 }
 
+#[cfg(test)]
+impl MeasureUi {
+    /// What came of the last question, when it has.
+    pub fn answer(&self) -> Option<Result<Measured, String>> {
+        (self.asked.as_ref()?.0 == self.picks).then(|| self.answer.clone().map(|a| a.1)).flatten()
+    }
+}
+
 fn axis_text(d: DVec3) -> String {
     for (v, n) in [(DVec3::X, "X"), (DVec3::Y, "Y"), (DVec3::Z, "Z")] {
         if d.normalize_or_zero().dot(v).abs() > 1.0 - 1e-12 {
@@ -106,7 +114,8 @@ impl App {
         self.measuring.number += 1;
         self.measuring.answer = None;
         if matches!(picks.len(), 1 | 2) {
-            self.worker.send(Job::Measure { number: self.measuring.number, doc: Box::new(self.shown_doc()), picks });
+            let round = self.round_to_measure(&picks);
+            self.worker.send(Job::Measure { number: self.measuring.number, doc: Box::new(self.shown_doc()), picks, round });
         }
     }
 
@@ -116,19 +125,22 @@ impl App {
         }
     }
 
+    /// The end of an edge close to the pointer.
+    pub(super) fn corner_near(&self, b: &construct_model::engine::SceneBody, edge: usize, at: DVec2, size: DVec2) -> Option<DVec3> {
+        let (_, line) = b.mesh.edges.get(edge)?;
+        let (a, z) = (line.first()?, line.last()?);
+        let (a, z) = (DVec3::from(a.map(|v| v as f64)), DVec3::from(z.map(|v| v as f64)));
+        // a closed edge has no corner
+        (a.distance(z) > 1e-4).then_some(())?;
+        let near = |p: DVec3| self.cam.project(p, size).map(|q| DVec2::new(q.x, q.y).distance(at));
+        [a, z].into_iter().filter(|p| near(*p).is_some_and(|d| d < 9.0)).min_by(|p, q| near(*p).unwrap_or(9e9).total_cmp(&near(*q).unwrap_or(9e9)))
+    }
+
     /// A click while measuring: a corner close to the pointer, else the edge or face there.
     pub(super) fn measure_click(&mut self, hit: &Option<Hit>, at: DVec2, size: DVec2) {
         let Some(hit) = hit else { return };
         let corner = if let (Hit::Edge { body, edge, .. }, Some(s)) = (hit, &self.scene) {
-            let b = &s.bodies[*body];
-            b.mesh.edges.get(*edge).and_then(|(_, line)| {
-                let (a, z) = (line.first()?, line.last()?);
-                let (a, z) = (DVec3::from(a.map(|v| v as f64)), DVec3::from(z.map(|v| v as f64)));
-                // a closed edge has no corner
-                (a.distance(z) > 1e-4).then_some(())?;
-                let near = |p: DVec3| self.cam.project(p, size).map(|q| DVec2::new(q.x, q.y).distance(at));
-                [a, z].into_iter().filter(|p| near(*p).is_some_and(|d| d < 9.0)).min_by(|p, q| near(*p).unwrap_or(9e9).total_cmp(&near(*q).unwrap_or(9e9)))
-            })
+            self.corner_near(&s.bodies[*body], *edge, at, size)
         } else {
             None
         };
@@ -138,6 +150,11 @@ impl App {
             (Some(Sel::Face { body, name, hint }), _) => Pick::Face(FaceRef { body, name, hint: Some(hint) }),
             _ => return,
         };
+        self.measure_too(pick);
+    }
+
+    /// One more thing to measure; the third begins anew.
+    pub(super) fn measure_too(&mut self, pick: Pick) {
         if self.measuring.picks.len() >= 2 {
             self.measuring.picks.clear();
         }

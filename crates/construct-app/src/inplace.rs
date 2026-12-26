@@ -3,6 +3,7 @@
 //! the design it is in takes it over.
 
 use super::*;
+use construct_model::measure::Pick;
 
 /// A design put aside while one of its parts is worked on.
 pub struct Outer {
@@ -14,6 +15,8 @@ pub struct Outer {
     component: String,
     camera: Camera,
     around: Arc<Around>,
+    /// Bodies of it that were measured, exactly, as the part sees them. (It does not change while the part is worked on.)
+    seen: Vec<(BodyId, crate::worker::SeenBody)>,
 }
 
 /// What a face or an edge that stands round the part was clicked for.
@@ -75,7 +78,7 @@ impl App {
         };
         let mut outer = std::mem::take(&mut self.outer);
         let (doc, hist) = (std::mem::replace(&mut self.doc, Document::new("")), std::mem::replace(&mut self.hist, History::new()));
-        outer.push(Outer { doc, hist, path: self.path.clone(), of, component: component.into(), camera: self.cam.clone(), around });
+        outer.push(Outer { doc, hist, path: self.path.clone(), of, component: component.into(), camera: self.cam.clone(), around, seen: vec![] });
         self.reset_doc(inner, Some(file.to_path_buf()));
         self.outer = outer;
         self.home = false;
@@ -144,8 +147,22 @@ impl App {
 
     /// Lines round what is pointed at there.
     pub(super) fn mark_round(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
-        let (Some(o), Some(h)) = (self.outer.last(), &self.over_round) else { return };
+        let Some(o) = self.outer.last() else { return };
         let to = |p: &[f32; 3]| self.cam.project(DVec3::from(p.map(f64::from)), size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32));
+        // those that are being measured
+        for p in self.measuring.picks.iter().filter(|_| self.measuring.on) {
+            let Some(b) = crate::worker::beside(p).and_then(|b| o.around.scene.body(b)) else { continue };
+            let of = |e: usize| match p {
+                Pick::Edge(x) => b.edge_names[e] == x.name,
+                Pick::Face(f) => b.edge_names[e].split(['&', '#']).any(|n| n == f.name),
+                _ => false,
+            };
+            for e in (0..b.edge_names.len()).filter(|e| of(*e)) {
+                let line: Vec<egui::Pos2> = b.mesh.edges[e].1.iter().filter_map(to).collect();
+                painter.add(egui::Shape::line(line, egui::Stroke::new(2.5, Color32::from_rgb(255, 220, 60))));
+            }
+        }
+        let Some(h) = &self.over_round else { return };
         let (body, edges): (usize, Vec<usize>) = match h {
             Hit::Edge { body, edge, .. } => {
                 let b = &o.around.scene.bodies[*body];
@@ -191,6 +208,42 @@ impl App {
         let Some(at) = o.around.at else { return };
         self.worker.send(Job::Seen { doc: Box::new(o.doc.clone()), bodies: vec![wanted.of], at, had: vec![] });
         self.round_wants = Some(wanted);
+    }
+
+    /// What is pointed at round the part, to be measured.
+    pub(super) fn round_pick(&self, at: DVec2, size: DVec2) -> Option<Pick> {
+        let s = &self.outer.last()?.around.scene;
+        let far = |b: &SceneBody| BodyId(FeatureId(b.id.0.0 | crate::worker::BESIDE), b.id.1);
+        match self.over_round.as_ref()? {
+            Hit::Face { body, face, point, normal, .. } => {
+                let b = &s.bodies[*body];
+                let name = b.face_names.get(*face)?.clone();
+                let hint = Hint { of: construct_model::naming::pieces(&b.face_names, &name), point: *point, dir: *normal };
+                Some(Pick::Face(FaceRef { body: far(b), name, hint: Some(hint) }))
+            }
+            Hit::Edge { body, edge, .. } => {
+                let b = &s.bodies[*body];
+                let (name, hint) = self.halves(b, *edge).into_iter().next()?;
+                let e = EdgeRef { body: far(b), name, hint: Some(hint) };
+                Some(match self.corner_near(b, *edge, at, size) {
+                    Some(p) => Pick::Corner(e, p),
+                    None => Pick::Edge(e),
+                })
+            }
+        }
+    }
+
+    /// What measuring has to know of the design round the part, where a pick is of that.
+    pub(super) fn round_to_measure(&self, picks: &[Pick]) -> Option<Box<crate::worker::Round>> {
+        picks.iter().any(|p| crate::worker::beside(p).is_some()).then_some(())?;
+        let o = self.outer.last()?;
+        Some(Box::new(crate::worker::Round { doc: o.doc.clone(), at: o.around.at?, had: o.seen.clone() }))
+    }
+
+    pub(super) fn round_measured(&mut self, seen: Vec<(BodyId, crate::worker::SeenBody)>) {
+        if let Some(o) = self.outer.last_mut().filter(|_| !seen.is_empty()) {
+            o.seen = seen;
+        }
     }
 
     /// Projects what was clicked, or begins a sketch on it.
@@ -379,6 +432,7 @@ fn flat_face(m: &construct_geom::BodyMesh, face: u32, n: DVec3) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use construct_model::measure::Size;
     use super::super::logic::{Run, sized};
     use super::*;
 
@@ -656,6 +710,82 @@ mod tests {
         let low = s.bodies[1].mesh.positions.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
         assert!((low - 40.0).abs() < 1e-4, "{low}");
         assert_eq!(r.a.doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::Around { .. })).count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Measured from the part, moved and turned in the design it is in, to what stands round it: faces, corners and a bore, exactly,
+    /// with nothing of it put in the part's design.
+    #[test]
+    fn it_is_measured_to_what_stands_round() {
+        let dir = std::env::temp_dir().join(format!("construct-round-measured-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (whole, part) = (dir.join("whole.construct"), dir.join("pin.construct"));
+        let mut inner = Document::new("pin");
+        let prim = |kind, origin: [&str; 3], op, targets| Command::AddFeature { name: None, kind: FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: origin.map(String::from), op, targets }, index: None };
+        let cube = |x: &str, y: &str, z: &str| construct_model::PrimitiveKind::Box { x: x.into(), y: y.into(), z: z.into() };
+        prim(cube("4", "4", "4"), ["0", "0", "0"], BodyOp::NewBody, vec![]).apply(&mut inner).unwrap();
+        construct_io::save_fresh(&inner, &part).unwrap();
+        let mut r = Run::new();
+        let plate = r.a.apply(prim(cube("40", "40", "10"), ["0", "0", "0"], BodyOp::NewBody, vec![])).unwrap().feature.unwrap();
+        r.a.apply(prim(construct_model::PrimitiveKind::Cylinder { radius: "4".into(), height: "10".into() }, ["20", "20", "0"], BodyOp::Cut, vec![BodyId(plate, 0)])).unwrap();
+        assert!(r.a.save_to(whole.clone()));
+        r.a.insert_design(&part);
+        r.shown();
+        if let Some(d) = &mut r.a.dialog {
+            if let FeatureKind::ComponentOrigin { translate, angle, .. } = &mut d.kind {
+                translate[0] = "60".into();
+                *angle = "90".into();
+            }
+            r.a.want += 1;
+            r.shown();
+            r.frame(vec![]);
+            r.key(egui::Key::Enter, Default::default());
+        }
+        r.shown();
+        let name = r.a.doc.components[0].name.clone();
+        assert!(r.a.save_to(whole.clone()));
+        r.a.edit_in_place(&name, &part);
+        r.shown();
+        let before = r.a.doc.clone();
+        // where a place of the design round it is from here: (x, y) there is (y, 60 - x) here
+        let here = |x: f64, y: f64, z: f64| DVec3::new(y, 60.0 - x, z);
+        r.a.cam = crate::camera::Camera { target: DVec3::new(15.0, 30.0, 5.0), distance: 150.0, pitch: 0.9, ..r.a.cam.clone() };
+        r.a.run_tool("measure");
+        (0..4).for_each(|_| r.frame(vec![]));
+        let measured = |r: &mut Run, at: &[DVec3]| {
+            r.a.measuring.picks.clear();
+            r.frame(vec![]);
+            for p in at {
+                r.click_on(*p);
+                (0..2).for_each(|_| r.frame(vec![]));
+            }
+            let since = std::time::Instant::now();
+            loop {
+                r.frame(vec![]);
+                if let Some(m) = r.a.measuring.answer() {
+                    break m.unwrap_or_else(|e| panic!("{e} {:?}", r.a.measuring.picks));
+                }
+                assert!(since.elapsed().as_secs() < 60, "{:?}", r.a.measuring.picks);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        // the plate's top alone, then to the cube's top: 16 beside it and 6 higher
+        let m = measured(&mut r, &[here(8.0, 8.0, 10.0)]);
+        assert!(matches!(&m.sizes[..], [Size::Face(f)] if (f.area - 1600.0 + 16.0 * std::f64::consts::PI).abs() < 1e-6), "{m:?}");
+        let m = measured(&mut r, &[here(8.0, 8.0, 10.0), DVec3::new(2.0, 2.0, 4.0)]);
+        let (d, p, q) = m.gap.unwrap();
+        assert!((d - (16.0f64 * 16.0 + 36.0).sqrt()).abs() < 1e-9 && m.angle.unwrap().abs() < 1e-9, "{d} {p} {q}");
+        assert!((p.z - 10.0).abs() < 1e-9 && (p.y - 20.0).abs() < 1e-9 && (q.y - 4.0).abs() < 1e-9, "{p} {q}");
+        // corner to corner, the cube's first
+        let m = measured(&mut r, &[DVec3::new(4.0, 4.0, 4.0), here(40.0, 40.0, 10.0)]);
+        assert!(matches!(&m.sizes[..], [Size::Corner(a), Size::Corner(b)] if a.distance(DVec3::splat(4.0)) < 1e-9 && b.distance(here(40.0, 40.0, 10.0)) < 1e-9), "{:?}", m.sizes);
+        assert!((m.gap.unwrap().0 - (36.0f64 * 36.0 + 16.0 * 16.0 + 36.0).sqrt()).abs() < 1e-9);
+        // the rim of the bore, whole
+        let m = measured(&mut r, &[here(20.0 + 4.0 * 0.8, 20.0 - 4.0 * 0.6, 10.0)]);
+        assert!(matches!(&m.sizes[..], [Size::Edge(e)] if (e.length - 8.0 * std::f64::consts::PI).abs() < 1e-6 && e.circle.is_some_and(|c| c.0.distance(here(20.0, 20.0, 10.0)) < 1e-9)), "{:?}", m.sizes);
+        // fetched once, and nothing of it is in the part's design
+        assert_eq!(r.a.outer.last().unwrap().seen.len(), 1);
+        assert_eq!(serde_json::to_string(&r.a.doc).unwrap(), serde_json::to_string(&before).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

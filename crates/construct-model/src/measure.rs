@@ -110,7 +110,7 @@ impl Engine {
                     (all, Size::Face(i))
                 }
                 Pick::Body(b) => {
-                    let h = self.body_handle(*b).ok_or_else(|| format!("{b} has no exact geometry"))?;
+                    let h = self.body_to_measure(*b).ok_or_else(|| format!("{b} has no exact geometry"))?;
                     (vec![h], Size::Body(self.kernel().mass(h).ok()))
                 }
             };
@@ -148,7 +148,7 @@ impl Engine {
     /// The kernel makes a full circle of two halves: both, when they close, as one edge.
     fn whole_edge(&mut self, body: BodyId, h: EdgeH) -> KResult<(Vec<EdgeH>, EdgeInfo)> {
         let mut i = self.kernel().edge_info(h)?;
-        let (Some((c, n, r)), Some(b)) = (i.circle, self.body_handle(body)) else { return Ok((vec![h], i)) };
+        let (Some((c, n, r)), Some(b)) = (i.circle, self.body_to_measure(body)) else { return Ok((vec![h], i)) };
         let mut all = Vec::new();
         let mut length = 0.0;
         for e in self.kernel().edges(b)? {
@@ -169,7 +169,7 @@ impl Engine {
     /// The same for a round wall: its pieces that meet along a straight edge, as one face.
     fn whole_face(&mut self, body: BodyId, h: FaceH) -> KResult<(Vec<FaceH>, FaceInfo)> {
         let mut i = self.kernel().face_info(h)?;
-        let (Some((c, n, r)), Some(b), SurfaceKind::Cylinder | SurfaceKind::Cone) = (i.axis, self.body_handle(body), i.kind) else { return Ok((vec![h], i)) };
+        let (Some((c, n, r)), Some(b), SurfaceKind::Cylinder | SurfaceKind::Cone) = (i.axis, self.body_to_measure(body), i.kind) else { return Ok((vec![h], i)) };
         let map = self.kernel().edge_face_map(b)?;
         let mut all = vec![h];
         let mut at = 0;
