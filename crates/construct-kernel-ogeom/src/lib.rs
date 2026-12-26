@@ -86,6 +86,9 @@ pub struct OgeomSession {
 /// What Split Face did wrong at corners up to 0.1.0.251.
 const CORNERS: &str = "Older versions of Construct cut faces wrongly here: where the cut runs through a corner of a face, that face was left whole or its pieces lay over each other. It is cut right now; look at the steps after this one";
 
+/// What Split Face did up to 0.1.0.251 with a curve that turns back or turns sharply on a bent face.
+const FOLLOWED: &str = "Older versions of Construct refused this cut, or did not cut along the curve all the way. The faces are cut along it now; look at the steps after this one";
+
 /// What cutting the faces of a hollow body did up to 0.1.0.251.
 const OUTSIDE: &str = "Older versions of Construct turned the body inside out here, which spoiled what was added to it or cut from it afterwards. It is right now; look at the steps after this one";
 
@@ -551,7 +554,6 @@ impl OgeomSession {
     /// Cuts faces where a plane or other faces cross them.
     fn divide_by(&mut self, body: BodyH, faces: &[FaceH], by: &FaceCut, merge: bool) -> KResult<OpOut> {
         let was = self.mass(body)?;
-        let (s0, fs, es) = self.body_faces_edges(body)?;
         let (tool, plane) = match by {
             FaceCut::Plane(fr) => {
                 let fr = fr.normalized();
@@ -565,11 +567,17 @@ impl OgeomSession {
                 (ogeom::algo::make_compound(&mut self.model, &own).map_err(err)?.shape, None)
             }
         };
+        self.divide_by_tool(body, faces, &tool, plane, merge)
+    }
+
+    fn divide_by_tool(&mut self, body: BodyH, faces: &[FaceH], tool: &Shape, plane: Option<Frame3>, merge: bool) -> KResult<OpOut> {
+        let was = self.mass(body)?;
+        let (s0, fs, es) = self.body_faces_edges(body)?;
         let picked: Vec<SameKey> = faces.iter().map(|h| self.shape(*h).cloned().map(SameKey)).collect::<KResult<_>>()?;
         let (mut pieces, mut cut) = (Vec::new(), false);
         for (f, h) in &fs {
             if picked.contains(&SameKey(f.clone())) {
-                let got = ogeom::boolean::split_sheet(&mut self.model, f, &tool, T).map_err(|e| {
+                let got = ogeom::boolean::split_sheet(&mut self.model, f, tool, T).map_err(|e| {
                     if e.to_string().contains("overlap") {
                         KernelError::Invalid("a face to split lies in the surface that should split it".into())
                     } else {
@@ -594,6 +602,86 @@ impl OgeomSession {
         let (shape, tags) = self.put_back(&s0, &fs, pieces)?;
         let out = self.finish(Built { shape, history: History::default() }, &tags, &es)?;
         self.unharmed(out, &was)
+    }
+
+    /// Cuts faces along curves carried onto them.
+    fn split_by_curves(&mut self, body: BodyH, faces: &[FaceH], plane: &Frame3, chains: &[Vec<PSeg>], along: Option<DVec3>) -> KResult<OpOut> {
+        if faces.is_empty() {
+            return Err(KernelError::Invalid("no faces to split".into()));
+        }
+        if chains.is_empty() {
+            return Err(KernelError::Invalid("no splitting curves".into()));
+        }
+        let fr = plane.normalized();
+        let way = match along {
+            Some(d) => ogeom::heal::Projection::Along(Direction::new(v3(d), T).map_err(err)?),
+            None => ogeom::heal::Projection::AlongNormals,
+        };
+        let was = self.mass(body)?;
+        let mut tools = Vec::new();
+        for chain in chains {
+            let (edges, _) = self.loop_edges(&fr, chain)?;
+            let w = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
+            tools.push(w.shape);
+        }
+        let (s0, fs, es) = self.body_faces_edges(body)?;
+        let picked: Vec<Shape> = faces.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let mut cur = s0;
+        let mut hist: Option<History> = None;
+        let mut cut_any = false;
+        for f0 in picked {
+            let f = match &hist {
+                None => vec![f0.clone()],
+                Some(h) => {
+                    let m = h.modified(&f0);
+                    if m.is_empty() { vec![f0.clone()] } else { m.to_vec() }
+                }
+            };
+            for face in f {
+                let opts = ogeom::heal::SplitOptions { skip_misses: true, ..Default::default() };
+                let sp = ogeom::heal::split_face_with(&mut self.model, &cur, &face, &tools, way, opts, T).map_err(err)?;
+                if sp.corners > 0 {
+                    self.now_right(CORNERS);
+                }
+                if sp.missed.len() < tools.len() {
+                    cut_any = true;
+                }
+                hist = Some(match hist {
+                    None => sp.built.history.clone(),
+                    Some(h) => h.then(&sp.built.history),
+                });
+                cur = sp.built.shape;
+            }
+        }
+        if !cut_any {
+            return Err(KernelError::Invalid("the curves cross none of the faces where they are carried to".into()));
+        }
+        let built = Built { shape: cur, history: hist.unwrap_or_default() };
+        let out = self.finish(built, &fs, &es)?;
+        self.unharmed(out, &was)
+    }
+
+    /// Cuts faces by what curves pass over when they are moved along `d`, through all of the body.
+    fn split_by_swept_curves(&mut self, body: BodyH, faces: &[FaceH], plane: &Frame3, chains: &[Vec<PSeg>], d: DVec3) -> KResult<OpOut> {
+        let (lo, hi) = self.bounds(body)?;
+        let (fr, d) = (plane.normalized(), d.normalize_or_zero());
+        let mut sheet = Vec::new();
+        for chain in chains {
+            // from before the body to behind it, from anywhere on the curve
+            let (at, _) = self.loop_edges(&fr, chain)?;
+            let at = ogeom::algo::make_compound(&mut self.model, &at).map_err(err)?.shape;
+            let at = ogeom::algo::shape_bounds(&self.model, &at, T).map_err(err)?;
+            let (Some(a), Some(b)) = (at.low().map(g), at.high().map(g)) else { continue };
+            let reach = (hi - lo).length() + (b - a).length() + 1.0;
+            let from = ((lo + hi) / 2.0 - (a + b) / 2.0).dot(d) - reach;
+            let (edges, _) = self.loop_edges(&Frame3 { origin: fr.origin + d * from, ..fr }, chain)?;
+            for e in edges {
+                sheet.push(ogeom::algo::make_prism(&mut self.model, &e, v3(d * 2.0 * reach), T).map_err(err)?.shape);
+            }
+        }
+        let tool = ogeom::algo::make_compound(&mut self.model, &sheet).map_err(err)?.shape;
+        let out = self.divide_by_tool(body, faces, &tool, None, false)?;
+        if self.check(out.body)?.is_empty() { Ok(out) } else { Err(KernelError::Failed("the faces could not be divided along the curves".into())) }
     }
 
     /// Cuts the faces of a body where they turn away from `dir`.
@@ -4173,59 +4261,18 @@ impl KernelSession for OgeomSession {
     }
 
     fn split_faces(&mut self, body: BodyH, faces: &[FaceH], plane: &Frame3, chains: &[Vec<PSeg>], along: Option<DVec3>) -> KResult<OpOut> {
-        if faces.is_empty() {
-            return Err(KernelError::Invalid("no faces to split".into()));
-        }
-        if chains.is_empty() {
-            return Err(KernelError::Invalid("no splitting curves".into()));
-        }
-        let fr = plane.normalized();
-        let way = match along {
-            Some(d) => ogeom::heal::Projection::Along(Direction::new(v3(d), T).map_err(err)?),
-            None => ogeom::heal::Projection::AlongNormals,
+        let said = self.mended.len();
+        let why = match self.split_by_curves(body, faces, plane, chains, along) {
+            Err(why @ KernelError::Failed(_)) => why,
+            done => return done,
         };
-        let was = self.mass(body)?;
-        let mut tools = Vec::new();
-        for chain in chains {
-            let (edges, _) = self.loop_edges(&fr, chain)?;
-            let w = ogeom::algo::make_wire_welded(&mut self.model, &edges, 1e-6, T).map_err(err)?;
-            tools.push(w.shape);
-        }
-        let (s0, fs, es) = self.body_faces_edges(body)?;
-        let picked: Vec<Shape> = faces.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-        let mut cur = s0;
-        let mut hist: Option<History> = None;
-        let mut cut_any = false;
-        for f0 in picked {
-            let f = match &hist {
-                None => vec![f0.clone()],
-                Some(h) => {
-                    let m = h.modified(&f0);
-                    if m.is_empty() { vec![f0.clone()] } else { m.to_vec() }
-                }
-            };
-            for face in f {
-                let opts = ogeom::heal::SplitOptions { skip_misses: true, ..Default::default() };
-                let sp = ogeom::heal::split_face_with(&mut self.model, &cur, &face, &tools, way, opts, T).map_err(err)?;
-                if sp.corners > 0 {
-                    self.now_right(CORNERS);
-                }
-                if sp.missed.len() < tools.len() {
-                    cut_any = true;
-                }
-                hist = Some(match hist {
-                    None => sp.built.history.clone(),
-                    Some(h) => h.then(&sp.built.history),
-                });
-                cur = sp.built.shape;
-            }
-        }
-        if !cut_any {
-            return Err(KernelError::Invalid("the curves cross none of the faces where they are carried to".into()));
-        }
-        let built = Built { shape: cur, history: hist.unwrap_or_default() };
-        let out = self.finish(built, &fs, &es)?;
-        self.unharmed(out, &was)
+        // A curve carried along a line turns back on a bent face where that stands upright to it, and was given up there:
+        // then the faces are cut by the curve swept along that line, which follows it round.
+        self.mended.truncate(said);
+        let Some(d) = along else { return Err(why) };
+        let out = self.split_by_swept_curves(body, faces, plane, chains, d).map_err(|_| why)?;
+        self.now_right(FOLLOWED);
+        Ok(out)
     }
 
     fn silhouette_points(&self, body: BodyH, dir: DVec3) -> KResult<Vec<DVec3>> {

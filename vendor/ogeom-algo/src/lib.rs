@@ -114,7 +114,7 @@ pub use out_and_back::{
     Notch, OutAndBack, edge_uses, is_tail, notch_of, out_and_back, placed_edge_uses,
 };
 pub use pcurve_gap::{
-    edge_pcurve_gap, edges_apart, pcurve_gap, state_pcurve_gaps, state_pcurve_gaps_of,
+    edge_pcurve_gap, edges_apart, pcurve_gap, state_pcurve_gaps, state_claimed_gaps_of, state_pcurve_gaps_of,
 };
 pub use place::{copied, transformed};
 pub use planar_faces::{PlanarFaces, faces_from_planar_wires};

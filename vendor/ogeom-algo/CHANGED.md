@@ -118,3 +118,6 @@ A free-form face is made ready for rays at the tolerance the rays are cast at (`
 one its solid was read at, and where a boolean asked at another one, what was ready was not used, and the face was cut into
 its patches again for every ray. No answer changes by this. Construct's test is
 `a_round_where_two_rods_cross_is_not_taken_for_crossings` in `construct-kernel-ogeom/tests/rounding.rs`.
+
+New: `state_claimed_gaps_of` (`src/pcurve_gap.rs`), for the edges that a cut makes in ogeom-heal: as `state_pcurve_gaps_of`,
+and an edge that claims `same_parameter` states the distance at the same parameters too.

@@ -508,6 +508,41 @@ pub fn state_pcurve_gaps_of(
     Ok(())
 }
 
+/// Construct: as [`state_pcurve_gaps_of`], and an edge that claims `same_parameter` states how far its pcurves stand off its
+/// curve at the same parameters, which it is held to. (That is more than to the nearest point of the curve, where the two
+/// run at a slightly different pace.)
+///
+/// # Errors
+///
+/// As [`edge_pcurve_gap`].
+pub fn state_claimed_gaps_of(model: &mut Model, edges: &[Shape], tol: Tolerances) -> OgeomResult<()> {
+    state_pcurve_gaps_of(model, edges, tol)?;
+    for edge in edges {
+        let Some(data) = model.node(edge).and_then(|n| n.data().as_edge()) else { continue };
+        if !data.same_parameter() {
+            continue;
+        }
+        let stated = data.tolerance.get();
+        let paced = edge_gap_by(model, edge, tol, |(curve, range), (pcurve, along), surface, _, tol| {
+            // (as many places as the check looks at, and those between)
+            const PLACES: u32 = 256;
+            let mut widest: f64 = 0.0;
+            for i in 0..=PLACES {
+                let f = f64::from(i) / f64::from(PLACES);
+                let uv = pcurve.point_at((along.1 - along.0).mul_add(f, along.0), tol)?;
+                if let Ok(on) = surface.point_at(uv.x, uv.y, tol) {
+                    widest = widest.max(on.distance(curve.point_at((range.1 - range.0).mul_add(f, range.0), tol)?));
+                }
+            }
+            Ok(widest)
+        })?;
+        if let Some(gap) = paced.filter(|gap| *gap > stated) {
+            model.widen(edge, Tolerance::new_in(gap * (1.0 + MARGIN), tol)?)?;
+        }
+    }
+    Ok(())
+}
+
 /// [`state_pcurve_gaps_of`] over every edge of `shape`.
 ///
 /// # Errors

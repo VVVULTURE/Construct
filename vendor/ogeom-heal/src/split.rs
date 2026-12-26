@@ -351,6 +351,8 @@ fn split(
     let mut traversals = Traversals::default();
     let mut cut_from: FastSet<TShapeId> = FastSet::default();
     let mut corners = 0;
+    // Whether a closed path is walked from such a corner, whose cut then begins there.
+    let mut begun = false;
     let mut pending: Vec<usize> = (0..cutters.len()).collect();
     loop {
         let mut progressed = false;
@@ -368,7 +370,8 @@ fn split(
                     match next_stretch(model, &charts[&key], &cutters[k], &surface, tol)? {
                         Found::Nothing => {}
                         Found::Dangling => dangling = true,
-                        Found::Rebase(t) => {
+                        Found::Rebase(t, asked) => {
+                            begun |= asked;
                             found = Some(Next::Rebase(t));
                             break;
                         }
@@ -388,7 +391,7 @@ fn split(
                 };
                 let chart = &charts[&(face.node(), face.location().clone())];
                 if let Stretch::Open(a, b) = &stretch.stretch
-                    && (a.asked || b.asked)
+                    && (a.asked || b.asked || std::mem::take(&mut begun))
                 {
                     corners += 1;
                 }
@@ -463,7 +466,7 @@ fn split(
         .into_iter()
         .filter(|e| !held.contains(&e.node()))
         .collect();
-    ogeom_algo::state_pcurve_gaps_of(model, &made, tol)?;
+    ogeom_algo::state_claimed_gaps_of(model, &made, tol)?;
 
     let pieces = if origins {
         origins_of(model, &targets, &joined, traces, &surface, tol)?
@@ -1810,6 +1813,10 @@ fn landed_runs(
     Ok(runs)
 }
 
+/// Construct: how far off a curve carried along a direction may be fitted. (Nearly all are fitted to 1e-7, and those that
+/// are not are off by a hundredth and more.)
+const FITTED: f64 = 1e-3;
+
 /// The curve through the landings of `span` of the edge, fitted together
 /// with its chart trace, the first landing sought from `start`.
 fn projected(
@@ -1862,6 +1869,11 @@ fn projected(
         ogeom_geom::fit::fit_points_joint(&points, &chart, &chart, 3, tol.confusion(), tol)?;
     let trace = ogeom_geom::fit::unweighed_chart(&trace, weights, tol)?;
     let error = fitted.error;
+    // Construct: a curve that is not where it was carried to is none. Carried along a line onto a bent face it can turn so
+    // sharply that the fit misses it by a millimetre, which was only written down as the looseness of the cut.
+    if matches!(projection, Projection::Along(_)) && error > FITTED {
+        ogeom_bail!(Construction, "a curve to split along could not be followed onto the face: it was missed by {error:.1e}");
+    }
     let fitted: Curve = Curve::BSpline(fitted.curve);
     let range = fitted.domain();
     segment(
@@ -1934,7 +1946,8 @@ enum Found {
     Dangling,
     /// The closed path meets the boundary at this parameter: walk it from
     /// there.
-    Rebase(f64),
+    /// (and whether that is a corner found by asking it alone)
+    Rebase(f64, bool),
     Cut(Planned),
 }
 
@@ -2118,7 +2131,7 @@ fn next_stretch(
         return Ok(Found::Dangling);
     }
     if cutter.closed {
-        return Ok(Found::Rebase(meetings[0].t));
+        return Ok(Found::Rebase(meetings[0].t, meetings[0].asked));
     }
     // A span whose ends and middle stand within the path's own reach of
     // each other is no stretch: a closed path walked from where it crosses
@@ -2247,6 +2260,8 @@ fn meetings(
     let track = cutter.track(tol)?;
     let (points, spans, runs, whole) = (&track.points, &track.spans, &track.runs, track.whole);
     let mut found: Vec<Meeting> = Vec::new();
+    // Construct: spans of the path that cross an edge as polygons do, and exactly past the end of that edge.
+    let mut lost: Vec<(f64, f64)> = Vec::new();
     for (k, o) in chart.rings.iter().flatten().enumerate() {
         if cutter.own.contains(&o.edge.node()) {
             continue;
@@ -2279,6 +2294,8 @@ fn meetings(
                     let s = ((j - 1) as f64 + y) / LINE_SPANS as f64;
                     if let Some((t, s)) = polish(cutter, o, t, s, chart.eps, tol)? {
                         found.push(meeting(model, o, cutter, t, s, tol)?);
+                    } else {
+                        lost.push((points[i - 1].0, points[i].0));
                     }
                 }
             }
@@ -2321,11 +2338,22 @@ fn meetings(
                 }
             }
             let t = f64::midpoint(a, b);
-            let on = surface.point_at(corner.x, corner.y, tol)?;
-            if on.distance(cutter.point(t, tol)?) > boundary_reach(model, o, cutter, tol)? {
-                continue;
-            }
+            // (met where the path comes as near as the corner itself says it is known, which can be more than its edges say)
             let mut met = meeting(model, o, cutter, t, s, tol)?;
+            // And where a crossing was lost: past the end of the one edge, and the polygon of the next one was not crossed.
+            // Where the path grazes the outline it passes the corner by several times what it is known to.
+            if matches!(met.on, On::Inside(..)) && lost.iter().any(|(a, b)| (a - (b - a)..=b + (b - a)).contains(&t)) {
+                let edge = forward(&o.edge);
+                let near = edge_vertices(model, &edge)?.map(|(first, last)| if (s > 0.5) == o.reversed() { first } else { last });
+                if let Some(v) = near {
+                    let held = model.node(&v).and_then(|n| n.data().as_vertex()).map_or(0.0, |d| d.tolerance.get());
+                    let off = vertex_point(model, &v)?.distance(cutter.point(t, tol)?);
+                    let taken = found.iter().any(|m| (m.t - t).abs() <= cutter.resolution(tol) * 1e3);
+                    if !taken && off <= 30.0 * (held + cutter.tolerance() + tol.confusion()) {
+                        met.on = On::Vertex(v);
+                    }
+                }
+            }
             if matches!(met.on, On::Vertex(_)) {
                 met.asked = true;
                 found.push(met);
