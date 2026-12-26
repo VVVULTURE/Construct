@@ -1945,8 +1945,12 @@ mod tests {
         let meshes = vec![cube(Vec3::ZERO, 10.0)];
         let mut t = gpu::GpuTracer::new(&dev, &q, &Scene::new(&meshes), 1024, 1024).unwrap();
         t.restart(&Camera::fit(&meshes, -60.0, 30.0), &Settings { width: 1024, height: 1024, ..Default::default() }).unwrap();
-        t.step(16).unwrap();
-        let e = t.wait_at_most(std::time::Duration::ZERO).unwrap_err();
+        // (on a busy computer the card can be done before this goes on: then once more)
+        let e = (0..50).find_map(|_| {
+            t.step(16).unwrap();
+            t.wait_at_most(std::time::Duration::ZERO).err()
+        });
+        let e = e.expect("the card was done at once fifty times");
         assert_eq!(e, "the graphics card has not answered for 0 seconds");
         t.wait().unwrap();
         assert_eq!(t.read().unwrap().rgba.len(), 4 << 20);
