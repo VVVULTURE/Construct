@@ -355,7 +355,7 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 * Fixed: Replace Face cut off small rounds beside a face that was put higher, and left a stump of large ones. They go along whole now. Steps made before keep their shape and say so.
 * Split Face says where a curve passes over a face a second time without cutting it there.
 * Fixed: a cone cut by a plane and then over its side was called unsound.
-* Edit In Place: what stands round the part can be used in it. Begin a sketch on a neighbour's flat face, or project its edges and faces, by clicking them. The part follows when the neighbour changes and it is edited in place again.
+* Edit In Place: what stands round the part can be used in it. Begin a sketch on a neighbour's flat face, or project its edges and faces, by clicking them. The part follows when the neighbour changes and it is edited in place again. Extrude up to a face, planes, axes, points and Align take the neighbours as well.
 * Close Loop, under ASSEMBLE: joins the two ends of a chain of joints, so that the parts move as one mechanism: a linkage, a crank with a piston. Joints with a value drive it, those left blank go along, and where it locks it stops and says so.
 * Drag Joints, under ASSEMBLE: move the parts of a mechanism by hand. Drag one, and all that is joined to it goes along; the joint keeps the value.
 * Configurations keep the angles and offsets of joints: a lid open in one and shut in the other.

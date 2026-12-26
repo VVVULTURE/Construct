@@ -3753,15 +3753,18 @@ impl App {
                     self.hover = None;
                 }
             }
-            if self.pick_sketch_plane {
-                self.point_round(seen.filter(|p| rect.contains(*p)).map(local), size, false);
+            let by_dialog = self.round_for_dialog().filter(|_| self.over_vertex.is_none() && self.over_land.is_none());
+            if self.pick_sketch_plane || by_dialog.is_some() {
+                self.point_round(seen.filter(|p| rect.contains(*p)).map(local), size, by_dialog.unwrap_or(false));
             }
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
             {
                 let hit = self.hover.clone();
                 let plane = if self.wants_plane() { self.seen_plane(local(p), size) } else { None };
-                if plane.is_some_and(|x| self.take_plane(x.0)) {
+                if self.over_round.is_some() && by_dialog.is_some() {
+                    self.use_round();
+                } else if plane.is_some_and(|x| self.take_plane(x.0)) {
                 } else if let Some((on, _)) = self.over_land.take() {
                     self.land(on);
                 } else if wanted.is_some() && self.over_vertex.is_some() {

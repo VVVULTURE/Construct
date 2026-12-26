@@ -25,6 +25,8 @@ pub struct Wanted {
     edges: Vec<(String, Hint)>,
     /// The sketch it is projected into; none for one that is begun on it.
     into: Option<FeatureId>,
+    /// The open dialog asked for it.
+    dialog: bool,
 }
 
 /// What stands round the part, where it is seen from the part.
@@ -110,6 +112,17 @@ impl App {
         Some(self.outer.last()?.path.as_ref()?.file_name()?.to_string_lossy().into_owned())
     }
 
+    /// Whether the open dialog asks for something that can be measured from what stands round the part; and whether edges count.
+    pub(super) fn round_for_dialog(&self) -> Option<bool> {
+        self.outer.last()?;
+        let d = self.dialog.as_ref()?;
+        match (&d.kind, d.field) {
+            (_, Field::Spot(_)) | (FeatureKind::Align { .. }, Field::ToFace) | (FeatureKind::Revolve { .. }, Field::AxisEdge) => Some(true),
+            (_, Field::PlaneFace) | (FeatureKind::Extrude { extent: Extent::ToFace { .. }, .. }, Field::Face) => Some(false),
+            _ => None,
+        }
+    }
+
     /// Points at what stands round the part, where that is nearer than anything of the part itself.
     pub(super) fn point_round(&mut self, p: Option<DVec2>, size: DVec2, edges: bool) {
         self.over_round = None;
@@ -166,11 +179,12 @@ impl App {
             Hit::Edge { body, edge, .. } => (&s.bodies[body], None, self.halves(&s.bodies[body], edge)),
         };
         let into = if self.pick_sketch_plane { None } else { self.sketch.as_ref().map(|s| s.fid) };
-        let wanted = Wanted { of: b.id, called: b.name.clone(), face, edges, into };
+        let dialog = !self.pick_sketch_plane && into.is_none();
+        let wanted = Wanted { of: b.id, called: b.name.clone(), face, edges, into, dialog };
         let design = self.design_round();
         let kept = self.doc.active().iter().find(|f| matches!(&f.kind, FeatureKind::Around { of, design: d, .. } if *of == wanted.of && Some(d) == design.as_ref())).map(|f| f.id);
         // (one that comes after the sketch is of no use to it)
-        let before = |k: &FeatureId| wanted.into.is_none_or(|s| self.doc.index_of(*k) < self.doc.index_of(s));
+        let before = |k: &FeatureId| wanted.into.or(self.dialog.as_ref().filter(|_| dialog).and_then(|d| d.edit)).is_none_or(|s| self.doc.index_of(*k) < self.doc.index_of(s));
         if let Some(k) = kept.filter(before) {
             return self.take_round(k, wanted);
         }
@@ -182,6 +196,25 @@ impl App {
     /// Projects what was clicked, or begins a sketch on it.
     fn take_round(&mut self, kept: FeatureId, w: Wanted) {
         let body = BodyId(kept, 0);
+        if w.dialog {
+            let sel = match (w.face, w.edges.into_iter().next()) {
+                (Some((name, hint)), _) => Sel::Face { body, name, hint },
+                (None, Some((name, hint))) => Sel::Edge { body, name, hint },
+                _ => return,
+            };
+            // (it can have been closed since)
+            if self.round_for_dialog().is_none() {
+                return;
+            }
+            self.dialog_take(Some(sel), DVec2::ZERO);
+            // what is made on it is a body of its own: it cannot be joined to what is not in this design
+            if let Some(FeatureKind::Primitive { op, targets, .. } | FeatureKind::Text { op, targets, .. }) = self.dialog.as_mut().map(|d| &mut d.kind)
+                && targets.contains(&body)
+            {
+                (*op, *targets) = (BodyOp::NewBody, vec![]);
+            }
+            return;
+        }
         match (w.into, w.face) {
             (Some(id), face) => {
                 let face = face.map(|(name, hint)| ProjectRef::Face(FaceRef { body, name, hint: Some(hint) }));
@@ -225,7 +258,7 @@ impl App {
                 let attachment = free(&self.doc);
                 let id = FeatureId(self.doc.next_feature);
                 // before the sketch it is for
-                let index = w.into.and_then(|s| self.doc.index_of(s));
+                let index = w.into.or(self.dialog.as_ref().filter(|_| w.dialog).and_then(|d| d.edit)).and_then(|s| self.doc.index_of(s));
                 let cmds = [Command::Attach { name: attachment.clone(), bytes: text.into_bytes() }, Command::AddFeature { name: Some(format!("Around: {}", w.called)), kind: FeatureKind::Around { attachment, faces, called: w.called.clone(), of, design: design.clone() }, index }];
                 match self.hist.apply_all(&mut self.doc, "Take over what stands round", &cmds) {
                     Ok(_) => {
@@ -534,6 +567,95 @@ mod tests {
         r.a.reset_doc(alone, Some(part.clone()));
         r.shown();
         assert!((volume(&r) - 64.0 - 180.0 * std::f64::consts::PI).abs() < 1e-6 && r.a.scene.as_ref().unwrap().errors() == 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dialogs take what stands round the part: a post goes up to the underside of a neighbour, a plane lies on its side, an
+    /// axis runs through its bore, and a box put on it is a body of its own.
+    #[test]
+    fn dialogs_take_what_stands_round() {
+        let dir = std::env::temp_dir().join(format!("construct-round-dialogs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (whole, part) = (dir.join("whole.construct"), dir.join("post.construct"));
+        let mut inner = Document::new("post");
+        let mut s = Sketch2d::default();
+        s.add_rectangle([-2.0, -2.0], [2.0, 2.0]);
+        let sk = Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: s, projected: vec![] }, index: None }.apply(&mut inner).unwrap().feature.unwrap();
+        let post = Command::AddFeature { name: None, kind: FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None }, index: None }.apply(&mut inner).unwrap().feature.unwrap();
+        construct_io::save_fresh(&inner, &part).unwrap();
+        let mut r = Run::new();
+        let at = |p: [&str; 3]| p.map(String::from);
+        let prim = |kind, origin, op, targets| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin, op, targets };
+        // a plate 10 thick, 30 over the ground, with a bore of 8 beside the post
+        let plate = r.a.apply(Command::AddFeature { name: None, kind: prim(construct_model::PrimitiveKind::Box { x: "40".into(), y: "40".into(), z: "10".into() }, at(["-20", "-20", "30"]), BodyOp::NewBody, vec![]), index: None }).unwrap().feature.unwrap();
+        r.a.apply(Command::AddFeature { name: None, kind: prim(construct_model::PrimitiveKind::Cylinder { radius: "4".into(), height: "20".into() }, at(["12", "0", "25"]), BodyOp::Cut, vec![BodyId(plate, 0)]), index: None }).unwrap();
+        assert!(r.a.save_to(whole.clone()));
+        r.a.insert_design(&part);
+        r.shown();
+        r.frame(vec![]);
+        if r.a.dialog.is_some() {
+            r.key(egui::Key::Enter, Default::default());
+        }
+        r.shown();
+        let name = r.a.doc.components[0].name.clone();
+        assert!(r.a.save_to(whole.clone()));
+        r.a.edit_in_place(&name, &part);
+        r.shown();
+        let come = |r: &mut Run| {
+            let since = std::time::Instant::now();
+            while r.a.round_wants.is_some() && since.elapsed().as_secs() < 60 {
+                r.frame(vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            r.shown();
+            (0..2).for_each(|_| r.frame(vec![]));
+        };
+        let look = |r: &mut Run, pitch: f64| {
+            r.a.cam = crate::camera::Camera { target: DVec3::new(0.0, 0.0, 30.0), distance: 150.0, pitch, ..r.a.cam.clone() };
+            (0..4).for_each(|_| r.frame(vec![]));
+        };
+        // the post, edited: up to a face, and that is the plate's underside, seen from below
+        r.a.edit_feature(post);
+        if let Some(d) = &mut r.a.dialog
+            && let FeatureKind::Extrude { extent, .. } = &mut d.kind
+        {
+            *extent = Extent::ToFace { face: FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None }, reverse: false };
+            d.field = Field::Face;
+        }
+        look(&mut r, -0.6);
+        r.click_on(DVec3::new(-10.0, 10.0, 30.0));
+        come(&mut r);
+        assert!(matches!(&r.a.dialog, Some(Dialog { kind: FeatureKind::Extrude { extent: Extent::ToFace { face, .. }, .. }, .. }) if !face.name.is_empty()), "{:?} {:?}", r.a.dialog.as_ref().map(|d| &d.kind), r.a.log);
+        r.key(egui::Key::Enter, Default::default());
+        r.shown();
+        assert!((volume(&r) - 16.0 * 30.0).abs() < 1e-6, "{} {:?}", volume(&r), r.a.log);
+        // what it is measured from stands before it in the timeline
+        let kept = r.a.doc.features.iter().find(|f| matches!(f.kind, FeatureKind::Around { .. })).unwrap().id;
+        assert!(r.a.doc.index_of(kept) < r.a.doc.index_of(post));
+        // an axis through the bore's rim, from above: the body that is kept already serves again
+        look(&mut r, 0.9);
+        r.a.sel.clear();
+        r.a.open_dialog(FeatureKind::ConstructionPoint { def: construct_model::PointDef::On(points::no_spot()) }, Field::Spot(0));
+        (0..2).for_each(|_| r.frame(vec![]));
+        r.click_on(DVec3::new(12.0 - 4.0 * 0.6, -4.0 * 0.8, 40.0));
+        come(&mut r);
+        r.key(egui::Key::Enter, Default::default());
+        r.shown();
+        let p = *r.a.scene.as_ref().unwrap().points.values().next_back().unwrap_or_else(|| panic!("{:?}", r.a.log));
+        assert!((p.z - 40.0).abs() < 1e-6 && p.truncate().distance(DVec2::new(12.0, 0.0)) < 4.0 + 1e-6, "{p}");
+        // a box put on its top
+        r.a.sel.clear();
+        r.a.open_dialog(prim(construct_model::PrimitiveKind::Box { x: "3".into(), y: "3".into(), z: "3".into() }, at(["0", "0", "0"]), BodyOp::NewBody, vec![]), Field::PlaneFace);
+        (0..2).for_each(|_| r.frame(vec![]));
+        r.click_on(DVec3::new(-10.0, 5.0, 40.0));
+        come(&mut r);
+        r.key(egui::Key::Enter, Default::default());
+        r.shown();
+        let s = r.a.scene.as_ref().unwrap();
+        assert!(s.errors() == 0 && s.bodies.len() == 2 && (volume(&r) - 507.0).abs() < 1e-6, "{} {:?} {:?}", volume(&r), s.bodies.len(), r.a.log);
+        let low = s.bodies[1].mesh.positions.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
+        assert!((low - 40.0).abs() < 1e-4, "{low}");
+        assert_eq!(r.a.doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::Around { .. })).count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

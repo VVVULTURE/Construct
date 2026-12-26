@@ -416,7 +416,7 @@ instead.
 **Edit In Place** (right-click a component that was inserted from another file): its design opens in this window, with the rest of the assembly standing round it in grey. **Finish** saves it in its own file and brings the change into the assembly; **Leave** goes back without saving.
 
 What stands round the part can be used in it: click a flat face of a neighbour to begin a sketch on it, or tick **Project** in a sketch and click
-its edges and faces. The part keeps a copy of that neighbour to measure from (**Around: …** in the timeline), so it opens anywhere by itself. When the
+its edges and faces. Extrude *to a face*, planes, axes, points and Align take neighbours as well. The part keeps a copy of that neighbour to measure from (**Around: …** in the timeline), so it opens anywhere by itself. When the
 neighbour changes, edit the part in place again: it takes the change over and says so.
 
 ## Scripts
