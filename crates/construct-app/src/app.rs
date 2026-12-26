@@ -8407,7 +8407,17 @@ impl App {
                     }
                     ui.label(format!("on {}", s.body(edge.body).map(|b| b.name.as_str()).unwrap_or("?")));
                 }
-                Sel::Feature(_) => {}
+                Sel::Feature(f) => {
+                    let Some(x) = self.doc.feature(*f) else { continue };
+                    ui.strong(&x.name);
+                    ui.label(x.kind.type_name());
+                    let free = self.sketch.is_none() && self.dialog.is_none();
+                    let r = ui.push_id(f.0, |ui| ui.add_enabled(free, egui::Button::new("Edit Feature")).on_disabled_hover_text("Finish the current command first")).inner;
+                    self.mark_handles(vec![(format!("sel-edit-{}", f.0), r.rect)]);
+                    if r.clicked() {
+                        self.edit_feature(*f);
+                    }
+                }
                 Sel::Sketched { sketch, part } => self.part_info(ui, *sketch, part),
             }
             ui.separator();

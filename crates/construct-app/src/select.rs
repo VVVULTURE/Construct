@@ -625,6 +625,13 @@ mod tests {
         assert_eq!(r.a.sel, vec![Sel::Feature(drive)], "{:?}", r.a.over_feature);
         r.click_on(DVec3::new(-5.0, -5.0, 12.0));
         assert_eq!(r.a.sel, vec![Sel::Feature(axis)]);
+        // the panel beside the view names it and opens it
+        r.frame(vec![]);
+        let edit = r.a.handle_rects[&format!("sel-edit-{}", axis.0)].center();
+        r.click_at(edit);
+        assert!(r.a.dialog.is_some());
+        r.key(egui::Key::Escape, Default::default());
+        assert!(r.a.dialog.is_none());
         (r.a.ui_cfg.sel_joints, r.a.ui_cfg.sel_axes) = (false, false);
         r.click_on(DVec3::new(0.0, 0.0, 7.0));
         assert!(!r.a.sel.contains(&Sel::Feature(drive)));
