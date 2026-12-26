@@ -74,8 +74,8 @@ Download from [Releases](https://github.com/VVVULTURE/Construct/releases):
 | Debian, Ubuntu, Mint… | `construct-cad_…_amd64.deb` (`sudo apt install ./construct-cad_…_amd64.deb`) |
 | Any x86_64 Linux | `Construct-…-linux-x86_64.AppImage` (`chmod +x` and run; `./Construct….AppImage cli --help` runs the command-line tool) |
 
-Each push to `main` also builds these installers as workflow artifacts (Actions tab). The
-installers are unsigned, so Windows SmartScreen will warn on first run.
+The Windows files are built with `packaging/windows/release.sh`; the Linux ones are built on GitHub and
+added to a release an hour or two after it. The installers are unsigned, so Windows SmartScreen will warn on first run.
 
 ## Build and run
 

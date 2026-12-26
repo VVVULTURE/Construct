@@ -1,5 +1,5 @@
 ; Inno Setup script for Construct (Windows 10/11 x64).
-; Built by .github/workflows/release.yml:  iscc /DAppVersion=X.Y.Z /DSourceDir=..\..\target\release construct.iss
+; Built by release.sh beside this file:  iscc /DAppVersion=X.Y.Z /DSourceDir=..\..\target\release construct.iss
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
