@@ -350,7 +350,7 @@ fn pad_distance(s: &Spot, p: DVec3) -> Option<f64> {
 pub enum Smoothing {
     /// As up to version 0.1.0.245: dents in leaning sides are cut off, and arches end in a flat strip.
     First,
-    /// Up to version 0.1.0.252: dents are filled from beneath, and arches close in a ridge.
+    /// In no release, only between 0.1.0.245 and 0.1.0.253: dents are filled from beneath, and arches close in a ridge.
     Ridged,
     /// In version 0.1.0.253. And what the search only left a faint trace of, away from the design, does not come out as a limb.
     Clean,

@@ -349,6 +349,12 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 * Generative: **areas nothing of the new part may enter**, a box, a cylinder or a ball, without a body for them in the design (+ Area, under "Stay clear of"). They are shown red in the view.
 * Generating a part that cannot hold its loads says so much sooner.
 * Generated parts no longer have limbs that end in the air: faint streaks the search had left behind showed up as material when a part was made fuller.
+* Whether a generated part holds is decided by a study that follows its surface. Cubes had shown up to twice the true safety in thin members. Where the stress is too high in some places, the part gets thicker there. (Parts joined with bodies are still judged with cubes.)
+* Printed parts have an even surface, without the steps of the grid.
+* The middle mouse button pans and the right one orbits. Preferences has the way it was before.
+* Fixed: Replace Face cut off small rounds beside a face that was put higher, and left a stump of large ones. They go along whole now. Steps made before keep their shape and say so.
+* Split Face says where a curve passes over a face a second time without cutting it there.
+* Fixed: a cone cut by a plane and then over its side was called unsound.
 * Fixed: Split Face left a face whole, or made pieces that lay over each other, where the cut runs through a corner of the face. Nothing was said. Designs made with older versions come out right and say so once at that step.
 * Fixed: Split Face could turn a hollow body with free-form faces inside out.
 * Fixed: a Sweep that grows along a line and an arc was mostly refused, and once made with two faces missing.

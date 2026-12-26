@@ -195,19 +195,19 @@ Last updated 2026-12-25, Construct 0.1.0.
 
 | ID | Feature | Research stage | Priority | Status | Notes |
 |---|---|---|---|---|---|
-| CM-01 | Setups, WCS, stock | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
-| CM-02 | Tool, holder, machine, post libraries | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
-| CM-03 | 2D and drilling toolpaths | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
-| CM-04 | 3D milling toolpaths | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
-| CM-05 | Advanced 3-axis and 3+2 automation | 7 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
+| CM-01 | Setups, WCS, stock | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
+| CM-02 | Tool, holder, machine, post libraries | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
+| CM-03 | 2D and drilling toolpaths | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
+| CM-04 | 3D milling toolpaths | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
+| CM-05 | Advanced 3-axis and 3+2 automation | 7 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
 | CM-06 | Multi-axis (4/5-axis) toolpaths | 7 | Optional | **Not planned** | Taken out of the plan by the owner, 2026-12-24. |
-| CM-07 | Turning and turn-mill | 7 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
-| CM-08 | Cutting (waterjet, laser, plasma) | 5 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
-| CM-09 | Toolpath simulation and collision checking | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
-| CM-10 | Post-processing and NC programs | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
-| CM-11 | Setup sheets and machining time | 5 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
+| CM-07 | Turning and turn-mill | 7 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
+| CM-08 | Cutting (waterjet, laser, plasma) | 5 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
+| CM-09 | Toolpath simulation and collision checking | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
+| CM-10 | Post-processing and NC programs | 5 | Advanced | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
+| CM-11 | Setup sheets and machining time | 5 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
 | CM-12 | Probing, inspection, part alignment | 7 | Optional | **Partially supported** | Compare Scan (INSPECT, `construct compare`): a scanned part as a mesh, from a file or in the design, is laid onto the model however it is turned, or from about where it is, and measured: shares within, over and under a tolerance, 95 % of the area, the furthest places, painted on the scan. Says when it fits nearly as well another way round (tested: twelve turns found again within 0.001 mm; nearest places and their sides against a block by hand; the figures of a block too long and too low by hand; an extra boss does not pull; by clicks without a display). Measured from the scan to the model only: what the scan lacks is not told. Probing on a machine is not planned. |
-| CM-13 | Nesting and fabrication | 7 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.246. |
+| CM-13 | Nesting and fabrication | 7 | Optional | **Not planned** | Construct makes no programs for machines: taken out by the owner, 2026-12-25. It was there up to 0.1.0.245. |
 | CM-14 | Machine Connect | 7 | Optional | **Not planned** | Taken out of the plan by the owner, 2026-12-24. |
 
 ## Simulation

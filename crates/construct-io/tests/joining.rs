@@ -750,9 +750,13 @@ fn kept_results_open_as_they_were() {
     let new = JoinOutcome { smoothing: 1, ..o.clone() };
     let now = construct_io::generative::outcome_mesh(&sc, &doc, &new).unwrap();
     assert!((sizes(&now).0 - 5266.0).abs() < 0.1 && (sizes(&now).1 - 4070.2).abs() < 0.1, "{:?}", sizes(&now));
-    // and as one of today its steps are evened out: as much of it, with less of a surface
-    let even = construct_io::generative::outcome_mesh(&sc, &doc, &JoinOutcome { smoothing: 3, ..o.clone() }).unwrap();
-    assert!((sizes(&even).0 / 5266.0 - 1.0).abs() < 0.01 && sizes(&even).1 < 0.97 * 4070.2, "{:?}", sizes(&even));
+    // from 0.1.0.253 on there is as much of it as of its cells: faint streaks that fell off later had been counted as part of it, and
+    // it came out thinner. Then the steps are evened out: as much of it, with less of a surface
+    let [clean, even] = [2, 3].map(|smoothing| sizes(&construct_io::generative::outcome_mesh(&sc, &doc, &JoinOutcome { smoothing, ..o.clone() }).unwrap()));
+    let cells = o.shape.as_ref().unwrap().cells().unwrap().iter().filter(|c| **c).count() as f64 * o.shape.as_ref().unwrap().cell.powi(3);
+    println!("cells {cells:.1}, streaks counted {:.1}, clean {:.1}, even {:.1}", sizes(&now).0, clean.0, even.0);
+    assert!((clean.0 - cells).abs() < 0.5 * (sizes(&now).0 - cells).abs(), "{cells} {clean:?}");
+    assert!((even.0 / clean.0 - 1.0).abs() < 0.01 && even.1 < 0.97 * clean.1, "{clean:?} {even:?}");
     let text = serde_json::to_string(&new).unwrap();
     assert!(text.contains("smoothing") && !serde_json::to_string(o).unwrap().contains("smoothing") && serde_json::from_str::<JoinOutcome>(&text).unwrap() == new);
     // pads on points: of the foot's 200 cells the search had 37, of the top's 188

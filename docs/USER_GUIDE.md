@@ -338,9 +338,10 @@ type its middle and its size, or drag its knobs in the view (a dot on another ar
 past a third one between them: click the two end faces as places, hold one, push on the other, and choose the third rod under
 *Stay clear of*.
 
-**How sure is the safety?** It is worked out with small cubes. Where a thin member is bent, the true stress can be twice what they
-show with two cubes across it, and half as much again with three. When that could matter, Construct says so beside the result. Take a
-finer detail, and check the finished part in the Strength tab, whose elements follow the surface.
+**How sure is the safety?** The search works with small cubes, which can show half of the true stress in a thin member that is bent.
+So the finished part is judged by a study whose elements follow its surface, prints too, and gets thicker where the stress is too high.
+Beside the result it says what its figures come from. A part that is joined with bodies as its places is still judged with cubes:
+where that could matter Construct says so. Take a finer detail then, and check the finished part in the Strength tab.
 
 You do not know what it has to carry? Choose **I do not know: just connect them sensibly**, say how much of the room it may
 take, and *Suggest shapes* makes four: heavier and lighter, with thick and with thin members, each stiff every way. Take the
@@ -469,7 +470,7 @@ has a button of its own. You can keep several, and *Forget* takes one off the li
 instead. *Fineness* says how far the triangles may stand off round faces.
 
 Construct makes no programs for milling, turning or cutting machines: export STEP or DXF for the program that does. A design from
-version 0.1.0.252 or before that has milling setups opens as ever, says that it has them, and keeps them when it is saved.
+version 0.1.0.245 or before that has milling setups opens as ever, says that it has them, and keeps them when it is saved.
 
 ## When something goes wrong
 

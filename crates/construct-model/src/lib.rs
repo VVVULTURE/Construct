@@ -3665,7 +3665,7 @@ impl Document {
     /// open a newer one, so it is the newer one just where they would drop something without a word.
     pub fn format_needed(&self) -> u32 {
         // format 1 ends where studies that make shapes, named views, storyboards and annotations begin, and where there is something
-        // this version does not know, the milling setups of versions up to 0.1.0.252 too
+        // this version does not know, the milling setups of versions up to 0.1.0.245 too
         let since_2 = !self.joins.is_empty() || !self.outcomes.is_empty() || self.lightest.is_some() || !self.storyboards.is_empty() || !self.named_views.is_empty() || !self.callouts.is_empty() || !self.unknown.is_empty();
         // and format 2 where a view chooses its annotations
         let since_3 = self.named_views.iter().any(|v| v.shows.is_some());

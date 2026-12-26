@@ -564,7 +564,7 @@ pub struct Smoothed {
     /// Whether that study keeps all that was asked for as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finer_holds: Option<bool>,
-    /// What its figures come from and how far they go, in words. Up to version 0.1.0.246 nothing was said; they came from cubes.
+    /// What its figures come from and how far they go, in words. Up to version 0.1.0.253 nothing was said; they came from cubes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub judge: String,
 }
@@ -640,7 +640,7 @@ pub struct JoinOutcome {
     pub process: Vec<String>,
     #[serde(skip_serializing_if = "no")]
     pub process_off: bool,
-    /// Which way its smooth shape is made from its cells: 0 as up to version 0.1.0.245, 1 as up to 0.1.0.252, 2 in 0.1.0.253, 3 since. Its figures are of the shape it had.
+    /// Which way its smooth shape is made from its cells: 0 as up to version 0.1.0.245, 1 between that and the next release, 2 in 0.1.0.253, 3 since. Its figures are of the shape it had.
     #[serde(skip_serializing_if = "first")]
     pub smoothing: u32,
     /// It is printed, and something of it hangs in the air.
