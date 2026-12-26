@@ -24,6 +24,9 @@ pub struct Link {
     /// The body it is on; none for a place in space.
     pub on: Option<BodyId>,
     pub kind: JointKind,
+    /// An as-built joint whose part stands where it was made, though what it is on has moved since: the two belong together as
+    /// they were with every joint at rest.
+    pub apart: bool,
     /// Its frame in space, with the body it is on where that stands now.
     pub there: DMat4,
     /// Which way the offset goes in that frame.
@@ -59,6 +62,11 @@ pub struct Found {
 }
 
 impl Link {
+    /// How its bodies move when it goes from one place to another, seen from what it is on.
+    fn turned(&self, from: &Values, to: &Values) -> DMat4 {
+        self.there * self.motion(to) * self.motion(from).inverse() * self.there.inverse()
+    }
+
     fn motion(&self, v: &Values) -> DMat4 {
         DMat4::from_translation(DVec3::new(v.slide[0], v.slide[1], 0.0) + self.way * v.offset) * DMat4::from_rotation_z(v.angle) * DMat4::from_rotation_x(v.tilt) * DMat4::from_quat(v.round)
     }
@@ -79,6 +87,8 @@ struct Mechanism<'a> {
     same: Vec<f64>,
     /// The free motions: of which link, and which.
     free: Vec<(usize, usize)>,
+    /// How the bodies of every link move to where they are with every joint at rest.
+    home: Vec<DMat4>,
     /// How large it is, to weigh angles against lengths.
     size: f64,
 }
@@ -127,8 +137,13 @@ impl Mechanism<'_> {
     fn moves(&self, all: &[Values]) -> Vec<DMat4> {
         let mut out: Vec<DMat4> = vec![];
         for (i, l) in self.links.iter().enumerate() {
-            let own = l.there * l.motion(&all[i]) * l.motion(&l.at).inverse() * l.there.inverse();
-            out.push(self.carried[i].map_or(DMat4::IDENTITY, |c| out[c]) * own);
+            let with = self.carried[i].map_or(DMat4::IDENTITY, |c| out[c]);
+            out.push(if l.apart {
+                let from = self.carried[i].map_or(DMat4::IDENTITY, |c| self.home[c]);
+                with * l.turned(&l.rest, &all[i]) * from.inverse() * l.turned(&l.at, &l.rest)
+            } else {
+                with * l.turned(&l.at, &all[i])
+            });
         }
         out
     }
@@ -259,7 +274,12 @@ pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
     let mut all: Vec<DVec3> = closings.iter().flat_map(|c| c.at.map(|m| m.w_axis.truncate())).collect();
     all.extend(links.iter().zip(&used).filter(|u| *u.1).map(|(l, _)| l.there.w_axis.truncate()));
     let size = all.iter().fold(0.0, |m: f64, p| m.max(p.distance(all[0]))).max(1e-3);
-    let mut m = Mechanism { links, closings, carried, ends, same: vec![1.0; closings.len()], free, size };
+    let mut home: Vec<DMat4> = vec![];
+    for (l, c) in links.iter().zip(&carried) {
+        let own = l.turned(&l.at, &l.rest);
+        home.push(if l.apart { own } else { c.map_or(DMat4::IDENTITY, |c| home[c]) * own });
+    }
+    let mut m = Mechanism { links, closings, carried, ends, same: vec![1.0; closings.len()], free, home, size };
     let mut x: Vec<f64> = m.free.iter().map(|(i, k)| {
         let r = &links[*i].rest;
         match k {
@@ -327,7 +347,7 @@ mod tests {
 
     fn link(n: u32, on: Option<u32>, kind: JointKind, at: DVec3) -> Link {
         let b = |n| BodyId(FeatureId(n), 0);
-        Link { joint: FeatureId(100 + n), bodies: vec![b(n)], on: on.map(b), kind, there: DMat4::from_translation(at), way: DVec3::Z, rest: still(), at: still(), limits: [(f64::NEG_INFINITY, f64::INFINITY); 2], free: [true; 5], follows: None }
+        Link { joint: FeatureId(100 + n), bodies: vec![b(n)], on: on.map(b), kind, apart: false, there: DMat4::from_translation(at), way: DVec3::Z, rest: still(), at: still(), limits: [(f64::NEG_INFINITY, f64::INFINITY); 2], free: [true; 5], follows: None }
     }
 
     fn pin(a: u32, b: Option<u32>, at: [DVec3; 2], kind: JointKind) -> Closing {

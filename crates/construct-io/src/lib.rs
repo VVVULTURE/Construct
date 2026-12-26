@@ -1644,7 +1644,7 @@ pub fn bake_commands(engine: &mut Engine, scene: &Scene, doc: &Document) -> Resu
 /// What working without history leaves in the timeline.
 fn stays(f: &construct_model::Feature) -> bool {
     use construct_model::FeatureKind as K;
-    f.kind.is_reference() || matches!(f.kind, K::Joint { .. } | K::Constrain { .. })
+    f.kind.is_reference() || matches!(f.kind, K::Joint { .. } | K::CloseLoop { .. } | K::Constrain { .. })
 }
 
 /// Whether a design worked on without history has steps that would go into its base feature.
