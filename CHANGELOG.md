@@ -1,6 +1,6 @@
 # Changelog
 
-Every push to `main` publishes a GitHub Release, versioned `<crate version>.<build number>`.
+Releases on GitHub are versioned `<crate version>.<build number>`; what each brought is in its notes there.
 
 ## Unreleased (0.1.x builds)
 

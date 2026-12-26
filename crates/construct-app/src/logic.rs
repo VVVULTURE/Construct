@@ -1138,6 +1138,34 @@ fn the_fonts_have_every_sign_that_is_written() {
     assert!(missing.is_empty(), "{missing:#?}");
 }
 
+/// Construct works on its own computer: nothing but the look for a newer version (update.rs) reaches out to a network.
+#[test]
+fn only_the_update_check_goes_online() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let (mut looked, mut found, mut knows) = (0, vec![], false);
+    let mut folders: Vec<_> = std::fs::read_dir(crates).unwrap().flatten().map(|e| e.path().join("src")).filter(|p| p.is_dir()).collect();
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            looked += 1;
+            let update = path.ends_with("construct-app/src/update.rs");
+            // (put together here, so that this file does not find itself)
+            let ways = ["ur\u{65}q::", "re\u{71}west", "Tcp\u{53}tream", "Tcp\u{4c}istener", "Udp\u{53}ocket", "ToSocket\u{41}ddrs"];
+            for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate().filter(|l| ways.iter().any(|w| l.1.contains(w))) {
+                if update { knows = true } else { found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim())) }
+            }
+        }
+    }
+    assert!(looked > 60 && knows, "{looked}: this test can tell");
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// Bake replaces what is before the marker, and what comes after still finds its edge.
 #[test]
 fn baked_up_to_the_marker() {

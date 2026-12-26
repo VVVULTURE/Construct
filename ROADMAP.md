@@ -104,7 +104,9 @@ This needs a mesher and solver choice.
 
 ## Not planned
 
-* Cloud hubs (DM-01) and cloud rendering (RN-03): Construct is local-first.
+* Anything in a cloud (hubs, sharing, comments, working on one design together, rendering, generative outcomes): Construct
+  works on the computer it is on, without a network. Only the look for a newer version asks GitHub, and it can be switched off.
+* What was still missing of the features that FEATURE_STATUS.md has as "As far as it is wanted" or "Not planned" (owner, 2026-12-25).
 * Native import of proprietary formats such as f3d or sldprt (IO-05): no open specification.
 * A slicer of our own, printer connections and resin files (AM-03 to AM-07, AM-10): taken out on 2026-12-24.
 * Programs for machines: milling, turning, cutting, nesting and all that goes with them (CM-01 to CM-11, CM-13): taken out on
