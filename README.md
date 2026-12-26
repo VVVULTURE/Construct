@@ -96,8 +96,8 @@ Try the example: `construct new bracket.construct`, then
 
 | Action | How |
 |---|---|
-| Orbit | middle-drag, or left-drag on empty space |
-| Pan | right-drag or shift + middle-drag |
+| Orbit | right-drag |
+| Pan | middle-drag |
 | Zoom | mouse wheel (zooms at the cursor) |
 | Select | click a face or edge; shift adds to the selection; double-click selects the body |
 | Sketch | **S**, then click a planar face or an origin plane in the browser |

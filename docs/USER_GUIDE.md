@@ -66,8 +66,8 @@ Outside a sketch:
 
 ## The mouse
 
-- **Middle-drag** orbits. **Shift + middle-drag**, or **right-drag**, pans. The wheel zooms.
-  Edit → Preferences can make the middle button pan instead; the Help menu says which is set.
+- **Middle-drag** pans, **right-drag** orbits; with Shift held it is the other way round. The wheel zooms.
+  Edit → Preferences can swap them, as it was up to 0.1.0.253; the Help menu says which is set.
 - **Left-drag on empty space** selects: drag towards the right for a window selection (only what is
   fully inside), towards the left for a crossing selection (anything touched).
   Where nothing of a body is caught, it takes what is drawn there: profiles, points or lines of

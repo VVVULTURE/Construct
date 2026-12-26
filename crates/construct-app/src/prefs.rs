@@ -23,7 +23,7 @@ impl App {
             egui::Grid::new("prefs").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
                 ui.label("Mouse");
                 ui.vertical(|ui| {
-                    for (pans, label, key) in [(false, "Middle drag orbits, Shift+middle pans", "pref-orbit"), (true, "Middle drag pans, Shift+middle orbits (Fusion)", "pref-pan")] {
+                    for (pans, label, key) in [(true, "Middle drag pans, right drag orbits", "pref-pan"), (false, "Middle drag orbits, right drag pans", "pref-orbit")] {
                         let r = ui.radio_value(&mut c.middle_pans, pans, label);
                         marks.push((key.to_string(), r.rect));
                     }

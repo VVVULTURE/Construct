@@ -502,7 +502,10 @@ pub struct UiSettings {
     /// The only one, as older versions kept it.
     #[serde(skip_serializing)]
     pub slicer: Option<std::path::PathBuf>,
-    /// Middle-drag pans and Shift+middle orbits, as in Fusion (else the other way round).
+    /// Middle-drag pans and right-drag orbits, and the other way round with Shift. Else, as up to 0.1.0.253, middle-drag orbits,
+    /// and right-drag or Shift+middle-drag pans. (Under a name of its own in the file: what older versions wrote there was their
+    /// way, whether it had been chosen or not.)
+    #[serde(rename = "pan_with_middle")]
     pub middle_pans: bool,
     /// Turning the wheel away zooms out.
     pub zoom_reversed: bool,
@@ -582,7 +585,7 @@ impl Default for UiSettings {
             sel_vertices: true,
             slicers: vec![],
             slicer: None,
-            middle_pans: false,
+            middle_pans: true,
             zoom_reversed: false,
             zoom_speed: 1.0,
             scale: 1.0,
@@ -626,6 +629,16 @@ impl UiSettings {
         let old = s.slicer.take();
         s.slicers.extend(old.filter(|p| !s.slicers.contains(p)).into_iter().collect::<Vec<_>>());
         Some(s)
+    }
+
+    /// Whether a drag with the middle or the right button turns the view; else it moves it.
+    pub fn orbits(&self, middle: bool, shift: bool) -> bool {
+        if self.middle_pans { middle == shift } else { middle && !shift }
+    }
+
+    /// What the mouse does to the view, in words.
+    pub fn mouse_words(&self) -> &'static str {
+        if self.middle_pans { "middle-drag: pan · right-drag: orbit · wheel: zoom" } else { "middle-drag: orbit · right-drag: pan · wheel: zoom" }
     }
 
     /// How much bigger or smaller a wheel turn makes the view's width.
@@ -756,13 +769,13 @@ mod tests {
 
     #[test]
     fn preferences_reset_alone_and_hold_bad_values() {
-        let mut s = UiSettings { middle_pans: true, scale: 1.5, new_units: construct_params::LengthUnit::Inch, zoom_reversed: true, ..Default::default() };
+        let mut s = UiSettings { middle_pans: false, scale: 1.5, new_units: construct_params::LengthUnit::Inch, zoom_reversed: true, ..Default::default() };
         s.set_on_bar(Space::Design, "web", true);
         assert_eq!(s.new_design().units, construct_params::LengthUnit::Inch);
         assert!(s.zoom_by(100.0) > 1.0);
         let bar = s.bar(Space::Design);
         s.reset_prefs();
-        assert_eq!((s.middle_pans, s.scale, s.bar(Space::Design)), (false, 1.0, bar));
+        assert_eq!((s.middle_pans, s.scale, s.bar(Space::Design)), (true, 1.0, bar));
         assert!(s.zoom_by(100.0) < 1.0);
         // a settings file edited by hand
         (s.scale, s.zoom_speed) = (90.0, f32::NAN);

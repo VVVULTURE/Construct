@@ -995,9 +995,9 @@ impl Run {
             Step::Orbit(x, y) => {
                 let (a, b) = (self.at(Aim::At(0.5, 0.5)), self.at(Aim::At(*x, *y)));
                 self.frame(vec![Event::PointerMoved(a)]);
-                self.frame(vec![Event::PointerButton { pos: a, button: PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE }]);
+                self.frame(vec![Event::PointerButton { pos: a, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE }]);
                 self.frame(vec![Event::PointerMoved(b)]);
-                self.frame(vec![Event::PointerButton { pos: b, button: PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE }]);
+                self.frame(vec![Event::PointerButton { pos: b, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }]);
             }
             Step::Dialog(x, y) => {
                 if self.a.dialog.is_some() {

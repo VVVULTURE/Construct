@@ -1226,7 +1226,7 @@ fn words_that_stand_aside_are_dragged_from_there() {
     assert_ne!(r.a.doc.callouts[0].offset, r.a.doc.callouts[1].offset);
 }
 
-/// The view is turned with the middle button and moved with the right one from anywhere in it, also from
+/// The view is moved with the middle button and turned with the right one from anywhere in it, also from
 /// on top of a symbol or a handle: that stays as it is, and only the left button takes hold of it.
 #[test]
 fn looking_around_takes_nothing_along() {
@@ -1259,6 +1259,39 @@ fn looking_around_takes_nothing_along() {
             r.shown();
             assert_eq!(state(&r) != was, takes, "{handle} {with:?}");
             assert_eq!(eye(&r) != looked, !takes, "{handle} {with:?}");
+        }
+    }
+}
+
+/// Middle-drag moves the view and right-drag turns it, the other way round with Shift; the older way can be chosen. Settings of
+/// older versions, which all say theirs, get the new one. A right-click that does not drag still opens the menu.
+#[test]
+fn the_middle_button_pans_and_the_right_one_orbits() {
+    use egui::PointerButton::{Middle, Secondary};
+    let old: crate::workspace::UiSettings = serde_json::from_str(r#"{"middle_pans": false, "zoom_speed": 2.0}"#).unwrap();
+    assert!(old.middle_pans && old.zoom_speed == 2.0);
+    let kept: crate::workspace::UiSettings = serde_json::from_str(&serde_json::to_string(&crate::workspace::UiSettings { middle_pans: false, ..Default::default() }).unwrap()).unwrap();
+    assert!(!kept.middle_pans);
+    for (new, button, shift, turns) in [(true, Middle, false, false), (true, Secondary, false, true), (true, Middle, true, true), (true, Secondary, true, false), (false, Middle, false, true), (false, Secondary, false, false), (false, Middle, true, false), (false, Secondary, true, false)] {
+        let mut r = Run::new();
+        r.add("20");
+        r.shown();
+        assert!(r.a.ui_cfg.middle_pans);
+        r.a.ui_cfg.middle_pans = new;
+        (0..4).for_each(|_| r.frame(vec![]));
+        let eye = |r: &Run| r.a.cam.ray(r.a.viewport_size / 2.0, r.a.viewport_size);
+        let (o, d) = eye(&r);
+        let mid = r.a.viewport_rect.center();
+        let held = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        r.drag_with(button, mid, mid + egui::vec2(80.0, 30.0), held);
+        let (o2, d2) = eye(&r);
+        assert!(o.distance(o2) > 1e-3, "{new} {button:?} {shift}: nothing moved");
+        assert_eq!(d.distance(d2) > 1e-6, turns, "{new} {button:?} {shift}");
+        assert!(r.a.radial.is_none(), "{new} {button:?} {shift}: a drag opened the menu");
+        if button == Secondary && !shift {
+            r.frame(vec![egui::Event::PointerButton { pos: mid, button, pressed: true, modifiers: held }]);
+            r.frame(vec![egui::Event::PointerButton { pos: mid, button, pressed: false, modifiers: held }]);
+            assert!(r.a.radial.is_some(), "a right-click opens the menu");
         }
     }
 }

@@ -3525,7 +3525,7 @@ impl App {
             .as_ref()
             .map(|s| s.params.clone())
             .unwrap_or_default();
-        // navigation: middle-drag orbit (shift: pan; the other way round if so chosen), right-drag pan, wheel zoom; left-drag orbits when nothing else uses it
+        // navigation: middle-drag pans, right-drag orbits (`UiSettings::orbits`), the wheel zooms; left-drag orbits when nothing else uses it
         if resp.hovered()
             && scroll != 0.0
             && let Some(p) = pointer
@@ -3564,7 +3564,7 @@ impl App {
         }
         if resp.dragged() {
             let (dx, dy) = (delta.x as f64, delta.y as f64);
-            if middle_down && modifiers.shift == self.ui_cfg.middle_pans
+            if (middle_down || secondary_down) && self.ui_cfg.orbits(middle_down, modifiers.shift)
                 || (primary_down && self.sketch.is_none() && !sketch_drag && !drawing)
             {
                 self.cam.orbit(dx, dy);
@@ -8040,7 +8040,7 @@ impl App {
                 finish = Some(false);
             }
         });
-        ui.label(RichText::new("Left-click: draw/select · drag a point to move it · right-click: end line · middle-drag: orbit · right-drag: pan · wheel: zoom").weak().small());
+        ui.label(RichText::new(format!("Left-click: draw/select · drag a point to move it · right-click: end line · {}", self.ui_cfg.mouse_words())).weak().small());
         if let Some(k) = finish {
             self.finish_sketch(k);
         }
@@ -10358,7 +10358,7 @@ impl App {
                     self.look_for_update(ui.ctx(), true);
                 }
                 ui.label("Geometry kernel: ogeom 0.24.3 (LGPL-2.1)");
-                ui.label(if self.ui_cfg.middle_pans { "Mouse: middle or right-drag pan · shift+middle orbit · wheel zoom" } else { "Mouse: middle-drag orbit · shift+middle or right-drag pan · wheel zoom" });
+                ui.label(format!("Mouse: {} · with Shift {}", self.ui_cfg.mouse_words(), if self.ui_cfg.middle_pans { "the other way round" } else { "middle-drag pans too" }));
                 ui.label("Left-drag on empty space: drag right for a window selection, left for a crossing selection (Select menu: or orbit instead).");
                 ui.label("Keys: S command search (S then Enter starts a sketch) · E extrude · F fit · Del delete · Esc cancel");
                 ui.label("Right-click the model for the marking menu (repeat last command). Alt while sketching places points freely.");
