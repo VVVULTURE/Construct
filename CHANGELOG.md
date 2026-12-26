@@ -355,6 +355,8 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 * Fixed: Replace Face cut off small rounds beside a face that was put higher, and left a stump of large ones. They go along whole now. Steps made before keep their shape and say so.
 * Split Face says where a curve passes over a face a second time without cutting it there.
 * Fixed: a cone cut by a plane and then over its side was called unsound.
+* Edit In Place: what stands round the part can be used in it. Begin a sketch on a neighbour's flat face, or project its edges and faces, by clicking them. The part follows when the neighbour changes and it is edited in place again.
+* Fixed: Project took only half of a round rim that was clicked.
 * Fixed: Split Face left a face whole, or made pieces that lay over each other, where the cut runs through a corner of the face. Nothing was said. Designs made with older versions come out right and say so once at that step.
 * Fixed: Split Face could turn a hollow body with free-form faces inside out.
 * Fixed: a Sweep that grows along a line and an arc was mostly refused, and once made with two faces missing.

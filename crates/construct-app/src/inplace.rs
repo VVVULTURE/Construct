@@ -16,10 +16,25 @@ pub struct Outer {
     around: Arc<Around>,
 }
 
+/// What a face or an edge that stands round the part was clicked for.
+pub struct Wanted {
+    of: BodyId,
+    called: String,
+    /// A face, or an edge with its other half.
+    face: Option<(String, Hint)>,
+    edges: Vec<(String, Hint)>,
+    /// The sketch it is projected into; none for one that is begun on it.
+    into: Option<FeatureId>,
+}
+
 /// What stands round the part, where it is seen from the part.
 #[derive(Default)]
 pub struct Around {
     pub bodies: Vec<Beside>,
+    /// The same, to point at.
+    pub scene: Scene,
+    /// Where the part stands in the design round it.
+    pub at: Option<construct_geom::Frame3>,
 }
 
 pub struct Beside {
@@ -62,7 +77,8 @@ impl App {
         self.reset_doc(inner, Some(file.to_path_buf()));
         self.outer = outer;
         self.home = false;
-        self.info(format!("{component} is worked on in place. What stands round it cannot be picked."));
+        self.info(format!("{component} is worked on in place. Project, and a new sketch, can take edges and faces of what stands round it."));
+        self.renew_round();
     }
 
     /// The other bodies on show, as they stand to the component's own design.
@@ -78,7 +94,179 @@ impl App {
             triangles: b.mesh.indices.clone(),
             edges: b.mesh.edges.iter().map(|(_, l)| l.iter().map(to).collect()).collect(),
         });
-        Ok(Around { bodies: bodies.collect() })
+        let turned = |b: &SceneBody| {
+            let m = &b.mesh;
+            let way = |v: &[f32; 3]| back.transform_vector3(DVec3::from(v.map(f64::from))).as_vec3().to_array();
+            let mesh = construct_geom::BodyMesh { positions: m.positions.iter().map(to).collect(), normals: m.normals.iter().map(way).collect(), edges: m.edges.iter().map(|(e, l)| (*e, l.iter().map(to).collect())).collect(), ..(**m).clone() };
+            SceneBody { mesh: Arc::new(mesh), ..b.clone() }
+        };
+        // (a mesh has no edges or faces to be exact about)
+        let there = s.bodies.iter().filter(|b| b.visible && !own.contains(&b.id) && !matches!(b.kind, SceneBodyKind::Mesh)).map(turned).collect();
+        Ok(Around { bodies: bodies.collect(), scene: Scene { bodies: there, ..Default::default() }, at: Some(*f) })
+    }
+
+    /// The file of the design round the part, by its name alone: it can be on another computer the next time.
+    fn design_round(&self) -> Option<String> {
+        Some(self.outer.last()?.path.as_ref()?.file_name()?.to_string_lossy().into_owned())
+    }
+
+    /// Points at what stands round the part, where that is nearer than anything of the part itself.
+    pub(super) fn point_round(&mut self, p: Option<DVec2>, size: DVec2, edges: bool) {
+        self.over_round = None;
+        let (Some(o), Some(p)) = (self.outer.last(), p) else { return };
+        let s = &o.around.scene;
+        let (from, way) = self.cam.ray(p, size);
+        let hit = if edges { pick::pick_edge(s, &self.cam, p, size, 6.0) } else { None };
+        let Some(hit) = hit.or_else(|| pick::pick_face(s, from, way)) else { return };
+        let far = |h: &Hit| match h {
+            Hit::Face { point, .. } | Hit::Edge { point, .. } => (*point - from).dot(way),
+        };
+        // an edge that lies on a face is meant, not the face
+        let room = 1e-3 * self.cam.distance;
+        if self.hover.as_ref().is_some_and(|own| far(own) <= far(&hit) + if matches!(own, Hit::Edge { .. }) { room } else { -room }) {
+            return;
+        }
+        (self.over_round, self.hover) = (Some(hit), None);
+    }
+
+    /// Lines round what is pointed at there.
+    pub(super) fn mark_round(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        let (Some(o), Some(h)) = (self.outer.last(), &self.over_round) else { return };
+        let to = |p: &[f32; 3]| self.cam.project(DVec3::from(p.map(f64::from)), size).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32));
+        let (body, edges): (usize, Vec<usize>) = match h {
+            Hit::Edge { body, edge, .. } => {
+                let b = &o.around.scene.bodies[*body];
+                (*body, [Some(*edge), self.rims_of(b.id, &b.mesh).get(*edge).copied().flatten()].into_iter().flatten().collect())
+            }
+            Hit::Face { body, face, .. } => {
+                let b = &o.around.scene.bodies[*body];
+                let Some(name) = b.face_names.get(*face) else { return };
+                (*body, (0..b.edge_names.len()).filter(|e| b.edge_names[*e].split(['&', '#']).any(|n| n == name)).collect())
+            }
+        };
+        for e in edges {
+            let line: Vec<egui::Pos2> = o.around.scene.bodies[body].mesh.edges[e].1.iter().filter_map(to).collect();
+            painter.add(egui::Shape::line(line, egui::Stroke::new(3.0, Color32::from_rgb(255, 170, 60))));
+        }
+    }
+
+    /// What is pointed at round the part is clicked: the part keeps that body, if it does not yet, and measures from it.
+    pub(super) fn use_round(&mut self) {
+        let (Some(o), Some(hit)) = (self.outer.last(), self.over_round.take()) else { return };
+        let s = &o.around.scene;
+        let (b, face, edges) = match hit {
+            Hit::Face { body, face, point, normal, .. } => {
+                let b = &s.bodies[body];
+                let Some(n) = b.face_names.get(face) else { return };
+                if self.pick_sketch_plane && !flat_face(&b.mesh, face as u32, normal) {
+                    return self.error("A sketch is drawn on a flat face.");
+                }
+                (b, Some((n.clone(), Hint { of: construct_model::naming::pieces(&b.face_names, n), point, dir: normal })), vec![])
+            }
+            Hit::Edge { body, edge, .. } => (&s.bodies[body], None, self.halves(&s.bodies[body], edge)),
+        };
+        let into = if self.pick_sketch_plane { None } else { self.sketch.as_ref().map(|s| s.fid) };
+        let wanted = Wanted { of: b.id, called: b.name.clone(), face, edges, into };
+        let design = self.design_round();
+        let kept = self.doc.active().iter().find(|f| matches!(&f.kind, FeatureKind::Around { of, design: d, .. } if *of == wanted.of && Some(d) == design.as_ref())).map(|f| f.id);
+        // (one that comes after the sketch is of no use to it)
+        let before = |k: &FeatureId| wanted.into.is_none_or(|s| self.doc.index_of(*k) < self.doc.index_of(s));
+        if let Some(k) = kept.filter(before) {
+            return self.take_round(k, wanted);
+        }
+        let Some(at) = o.around.at else { return };
+        self.worker.send(Job::Seen { doc: Box::new(o.doc.clone()), bodies: vec![wanted.of], at, had: vec![] });
+        self.round_wants = Some(wanted);
+    }
+
+    /// Projects what was clicked, or begins a sketch on it.
+    fn take_round(&mut self, kept: FeatureId, w: Wanted) {
+        let body = BodyId(kept, 0);
+        match (w.into, w.face) {
+            (Some(id), face) => {
+                let face = face.map(|(name, hint)| ProjectRef::Face(FaceRef { body, name, hint: Some(hint) }));
+                let edges = w.edges.into_iter().map(|(name, hint)| ProjectRef::Edge(EdgeRef { body, name, hint: Some(hint) }));
+                self.project_into(id, face.into_iter().chain(edges).collect());
+            }
+            (None, Some((name, hint))) => {
+                let fr = construct_model::engine::face_frame(hint.point, hint.dir);
+                self.begin_sketch(PlaneRef::Face(FaceRef { body, name, hint: Some(hint) }), fr);
+            }
+            _ => {}
+        }
+    }
+
+    /// Bodies round the part have come as it sees them.
+    pub(super) fn seen_round(&mut self, found: Vec<(BodyId, crate::worker::SeenBody)>) {
+        let Some(design) = self.design_round() else { return };
+        for (of, got) in found {
+            let kept: Vec<(FeatureId, String)> = self.doc.features.iter().filter_map(|f| match &f.kind {
+                FeatureKind::Around { called, of: o, design: d, .. } if *o == of && *d == design => Some((f.id, called.clone())),
+                _ => None,
+            }).collect();
+            let wants = self.round_wants.take_if(|w| w.of == of);
+            let (text, faces) = match got {
+                Ok(x) => x,
+                Err(e) => {
+                    let what = kept.first().map(|k| k.1.clone()).or(wants.map(|w| w.called)).unwrap_or_else(|| of.to_string());
+                    self.error(format!("{what}, round this part: {e}. What was taken from it stays as it was."));
+                    continue;
+                }
+            };
+            let mut n = 1;
+            let mut free = |doc: &Document| loop {
+                let name = if n == 1 { "around.og".to_string() } else { format!("around-{n}.og") };
+                n += 1;
+                if !doc.attachments.contains_key(&name) {
+                    break name;
+                }
+            };
+            if let Some(w) = wants {
+                let attachment = free(&self.doc);
+                let id = FeatureId(self.doc.next_feature);
+                // before the sketch it is for
+                let index = w.into.and_then(|s| self.doc.index_of(s));
+                let cmds = [Command::Attach { name: attachment.clone(), bytes: text.into_bytes() }, Command::AddFeature { name: Some(format!("Around: {}", w.called)), kind: FeatureKind::Around { attachment, faces, called: w.called.clone(), of, design: design.clone() }, index }];
+                match self.hist.apply_all(&mut self.doc, "Take over what stands round", &cmds) {
+                    Ok(_) => {
+                        self.want += 1;
+                        self.take_round(id, w);
+                    }
+                    Err(e) => self.error(e.to_string()),
+                }
+                continue;
+            }
+            // what was kept before is as it is there now
+            let mut cmds = vec![];
+            for (id, called) in &kept {
+                let attachment = free(&self.doc);
+                cmds.push(Command::Attach { name: attachment.clone(), bytes: text.clone().into_bytes() });
+                cmds.push(Command::EditFeature { id: *id, kind: FeatureKind::Around { attachment, faces: faces.clone(), called: called.clone(), of, design: design.clone() } });
+            }
+            if cmds.is_empty() {
+                continue;
+            }
+            match self.hist.apply_all(&mut self.doc, "Take over what stands round", &cmds) {
+                Ok(_) => {
+                    self.want += 1;
+                    self.info(format!("{} has changed round this part: what is drawn after it follows.", kept[0].1));
+                }
+                Err(e) => self.error(e.to_string()),
+            }
+        }
+    }
+
+    /// Asks for what the part keeps of the design round it, as it is there now.
+    fn renew_round(&mut self) {
+        let (Some(o), Some(design)) = (self.outer.last(), self.design_round()) else { return };
+        let had: Vec<(BodyId, String, Vec<String>)> = self.doc.features.iter().filter_map(|f| match &f.kind {
+            FeatureKind::Around { attachment, faces, of, design: d, .. } if *d == design => Some((*of, String::from_utf8_lossy(self.doc.attachments.get(attachment)?).into_owned(), faces.clone())),
+            _ => None,
+        }).collect();
+        let bodies: std::collections::BTreeSet<BodyId> = had.iter().map(|h| h.0).collect();
+        if let Some(at) = o.around.at.filter(|_| !bodies.is_empty()) {
+            self.worker.send(Job::Seen { doc: Box::new(o.doc.clone()), bodies: bodies.into_iter().collect(), at, had });
+        }
     }
 
     /// Adds what stands round the part to what is drawn.
@@ -145,6 +333,15 @@ impl App {
             }
         }
     }
+}
+
+/// Whether a face of a mesh is flat: all of its triangles lie one way.
+fn flat_face(m: &construct_geom::BodyMesh, face: u32, n: DVec3) -> bool {
+    let at = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));
+    m.indices.chunks_exact(3).zip(&m.tri_face).filter(|(_, f)| **f == face).all(|(t, _)| {
+        let c = (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0]));
+        c.length() < 1e-12 || c.normalize().dot(n.normalize()).abs() > 1.0 - 1e-6
+    })
 }
 
 #[cfg(test)]
@@ -228,6 +425,115 @@ mod tests {
         r.shown();
         assert!(r.a.outer.is_empty() && !r.a.dirty());
         assert!((volume(&r) - 9728.0).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plate with a bore, and a small part inserted 60 mm beside it. In place a sketch is begun on the plate's top by a click, the
+    /// bore's rim projected by another, and a pin drawn from that. With the bore made wider the pin follows, the next time the part
+    /// is worked on in place; opened alone it needs the plate no more.
+    #[test]
+    fn a_part_is_drawn_after_what_is_clicked_round_it() {
+        let dir = std::env::temp_dir().join(format!("construct-round-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (whole, part) = (dir.join("whole.construct"), dir.join("pin.construct"));
+        let mut inner = Document::new("pin");
+        Command::AddFeature { name: None, kind: sized("4"), index: None }.apply(&mut inner).unwrap();
+        construct_io::save_fresh(&inner, &part).unwrap();
+        let mut r = Run::new();
+        let at = |p: [&str; 3]| p.map(String::from);
+        let prim = |kind, origin, op, targets| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin, op, targets };
+        let bore = |radius: &str, b: BodyId| prim(construct_model::PrimitiveKind::Cylinder { radius: radius.into(), height: "10".into() }, at(["20", "20", "0"]), BodyOp::Cut, vec![b]);
+        let plate = r.a.apply(Command::AddFeature { name: None, kind: prim(construct_model::PrimitiveKind::Box { x: "40".into(), y: "40".into(), z: "10".into() }, at(["0", "0", "0"]), BodyOp::NewBody, vec![]), index: None }).unwrap().feature.unwrap();
+        let hole = r.a.apply(Command::AddFeature { name: None, kind: bore("4", BodyId(plate, 0)), index: None }).unwrap().feature.unwrap();
+        assert!(r.a.save_to(whole.clone()));
+        r.a.insert_design(&part);
+        r.shown();
+        if let Some(d) = &mut r.a.dialog {
+            if let FeatureKind::ComponentOrigin { translate, .. } = &mut d.kind {
+                translate[0] = "60".into();
+            }
+            r.a.want += 1;
+            r.shown();
+            r.frame(vec![]);
+            r.key(egui::Key::Enter, Default::default());
+        }
+        r.shown();
+        let name = r.a.doc.components[0].name.clone();
+        assert!(r.a.save_to(whole.clone()));
+        let look = |r: &mut Run| {
+            (r.a.cam.target, r.a.cam.distance) = (DVec3::new(-40.0, 20.0, 10.0), 120.0);
+            (0..4).for_each(|_| r.frame(vec![]));
+        };
+        let come = |r: &mut Run| {
+            let since = std::time::Instant::now();
+            while r.a.round_wants.is_some() && since.elapsed().as_secs() < 60 {
+                r.frame(vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            r.shown();
+        };
+        r.a.edit_in_place(&name, &part);
+        r.shown();
+        look(&mut r);
+        // a sketch on the plate's top, 60 to the left here
+        r.a.sel.clear();
+        r.a.run_tool("sketch");
+        r.frame(vec![]);
+        assert!(r.a.pick_sketch_plane, "{:?}", r.a.log);
+        r.click_on(DVec3::new(-55.0, 5.0, 10.0));
+        come(&mut r);
+        let id = r.a.sketch.as_ref().unwrap_or_else(|| panic!("{:?}", r.a.log)).fid;
+        let on = r.a.scene.as_ref().unwrap().sketches[&id].frame;
+        assert!((on.origin.z - 10.0).abs() < 1e-9 && on.z().z > 0.999, "{on:?}");
+        // the rim, clicked at one place, comes whole; and a second click adds nothing
+        look(&mut r);
+        r.a.project_mode = true;
+        r.frame(vec![]);
+        for _ in 0..2 {
+            r.click_on(DVec3::new(-40.0 + 4.0 * 0.6, 20.0 - 4.0 * 0.8, 10.0));
+            come(&mut r);
+        }
+        let round = |r: &Run| r.a.scene.as_ref().unwrap().sketches[&id].regions.iter().map(|x| x.outer.signed_area().abs()).sum::<f64>();
+        assert!((round(&r) - 16.0 * std::f64::consts::PI).abs() < 0.1, "{} {:?} {:?}", round(&r), r.a.log, r.a.doc.feature(id));
+        let kept = |r: &Run| r.a.doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::Around { .. })).count();
+        assert_eq!(kept(&r), 1);
+        r.a.finish_sketch(true);
+        r.shown();
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Extrude { sketch: id, profiles: vec![], extent: Extent::Distance("5".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None }, index: None }).unwrap();
+        r.shown();
+        assert!((volume(&r) - 64.0 - 80.0 * std::f64::consts::PI).abs() < 1e-6, "{}", volume(&r));
+        (0..2).for_each(|_| r.frame(vec![]));
+        r.click("place-finish");
+        r.shown();
+        assert!(r.a.outer.is_empty(), "{:?}", r.a.log);
+        assert!((volume(&r) - 16000.0 + 160.0 * std::f64::consts::PI - 64.0 - 80.0 * std::f64::consts::PI).abs() < 1e-6, "{}", volume(&r));
+        // nothing has changed round it: nothing to take over
+        assert!(r.a.save_to(whole.clone()));
+        r.a.edit_in_place(&name, &part);
+        r.shown();
+        let settle = |r: &mut Run| for _ in 0..60 { r.frame(vec![]); std::thread::sleep(std::time::Duration::from_millis(10)); };
+        settle(&mut r);
+        assert!(!r.a.dirty(), "{:?}", r.a.log);
+        r.click("place-leave");
+        r.shown();
+        // the bore is made wider: the pin is, too
+        r.a.apply(Command::EditFeature { id: hole, kind: bore("6", BodyId(plate, 0)) }).unwrap();
+        r.shown();
+        assert!(r.a.save_to(whole.clone()));
+        r.a.edit_in_place(&name, &part);
+        r.shown();
+        settle(&mut r);
+        r.shown();
+        assert!((volume(&r) - 64.0 - 180.0 * std::f64::consts::PI).abs() < 1e-6, "{} {:?}", volume(&r), r.a.log);
+        assert!(r.a.log.iter().any(|l| l.0.contains("has changed round this part")) && r.a.dirty() && kept(&r) == 1);
+        r.click("place-finish");
+        r.shown();
+        // opened alone it is all there
+        let alone = construct_io::load(&part).unwrap();
+        r.a.outer.clear();
+        r.a.reset_doc(alone, Some(part.clone()));
+        r.shown();
+        assert!((volume(&r) - 64.0 - 180.0 * std::f64::consts::PI).abs() < 1e-6 && r.a.scene.as_ref().unwrap().errors() == 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

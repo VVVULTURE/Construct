@@ -585,6 +585,28 @@ impl Engine {
         Ok((self.kernel.write_bodies(&[out.body]).map_err(ke)?, called))
     }
 
+    /// Whether two bodies that [`Engine::seen_from`] gave are one and the same: every face, by its name, where it was and as it
+    /// was. (The same body is not always written with the same letters.)
+    pub fn same_seen(&mut self, a: (&str, &[String]), b: (&str, &[String])) -> bool {
+        let mut read = |(text, names): (&str, &[String])| -> Option<BTreeMap<String, FaceInfo>> {
+            let hs = self.kernel.read_bodies(text).ok()?;
+            let [h] = hs[..] else { return None };
+            let faces = self.kernel.faces(h).ok()?;
+            (faces.len() == names.len()).then_some(())?;
+            faces.iter().zip(names).map(|(f, n)| Some((n.clone(), self.kernel.face_info(*f).ok()?))).collect()
+        };
+        let (Some(a), Some(b)) = (read(a), read(b)) else { return false };
+        a.len() == b.len() && a.iter().zip(&b).all(|((n, x), (m, y))| {
+            let long = 1.0 + x.centroid.length() + x.area.sqrt();
+            let round = match (&x.axis, &y.axis) {
+                (Some((_, _, r)), Some((_, _, q))) => (r - q).abs() < 1e-8 * long,
+                (None, None) => true,
+                _ => false,
+            };
+            n == m && x.kind == y.kind && round && x.centroid.distance(y.centroid) < 1e-8 * long && x.normal.distance(y.normal) < 1e-8 && (x.area - y.area).abs() < 1e-8 * long * long
+        })
+    }
+
     /// The names of a body's edges in the last recompute.
     pub fn edge_names(&self, body: BodyId) -> HashMap<EdgeH, String> {
         self.last.bodies.get(&body).map(|b| b.names.each_edge().map(|(h, n)| (h, n.clone())).collect()).unwrap_or_default()

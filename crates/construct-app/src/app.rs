@@ -322,6 +322,9 @@ pub struct App {
     finder: finder::Finder,
     /// The designs put aside while a part of the last of them is worked on.
     outer: Vec<inplace::Outer>,
+    /// What is pointed at round the part that is worked on in place, and what was clicked there and is on its way.
+    over_round: Option<Hit>,
+    round_wants: Option<inplace::Wanted>,
     motion: motion::MotionUi,
     stage: animate::Stage,
     convert: Option<sheetrule::ConvertUi>,
@@ -640,6 +643,8 @@ impl App {
             parts: Default::default(),
             finder: Default::default(),
             outer: vec![],
+            over_round: None,
+            round_wants: None,
             motion: Default::default(),
             stage: Default::default(),
             convert: None,
@@ -941,6 +946,7 @@ impl App {
                 }
                 Done::Stopped { rev } => self.work_stopped(rev),
                 Done::Sheet { face, result } => self.sheet_checked(face, result),
+                Done::Seen(found) => self.seen_round(found),
                 Done::Settled { rev, result } => self.settled(rev, result),
                 Done::Measured { number, result } => self.measured(number, result),
                 Done::Fine { number, result } => self.scan_model(number, result),
@@ -3595,6 +3601,7 @@ impl App {
         self.over_part = None;
         self.over_vertex = None;
         self.over_land = None;
+        self.over_round = None;
         // sketch interaction
         if self.sketch.is_some() && self.project_mode {
             self.hover = seen.filter(|p| rect.contains(*p)).and_then(|p| {
@@ -3605,21 +3612,24 @@ impl App {
                     pick::pick_face(s, o, d)
                 })
             });
-            if resp.clicked() {
+            self.point_round(seen.filter(|p| rect.contains(*p)).map(local), size, true);
+            if resp.clicked() && self.over_round.is_some() {
+                self.use_round();
+            } else if resp.clicked() {
                 let hit = self.hover.clone();
                 let fid = self.sketch.as_ref().map(|se| se.fid);
-                let r = match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
-                    Some(Sel::Face { body, name, hint }) => Some(ProjectRef::Face(FaceRef { body, name, hint: Some(hint) })),
-                    Some(Sel::Edge { body, name, hint }) => Some(ProjectRef::Edge(EdgeRef { body, name, hint: Some(hint) })),
-                    _ => None,
+                let mut r = match hit.as_ref().and_then(|h| self.hit_to_sel(h)) {
+                    Some(Sel::Face { body, name, hint }) => vec![ProjectRef::Face(FaceRef { body, name, hint: Some(hint) })],
+                    Some(Sel::Edge { body, name, hint }) => vec![ProjectRef::Edge(EdgeRef { body, name, hint: Some(hint) })],
+                    _ => vec![],
                 };
-                if let (Some(fid), Some(r)) = (fid, r)
-                    && let Some(FeatureKind::Sketch { plane, sketch, mut projected }) = self.doc.feature(fid).map(|f| f.kind.clone())
-                {
-                    if !projected.contains(&r) {
-                        projected.push(r);
-                        self.apply(Command::EditFeature { id: fid, kind: FeatureKind::Sketch { plane, sketch, projected } });
-                    }
+                // a round rim is two halves, and pointed at as one
+                if let (Some(Hit::Edge { body, edge, .. }), Some(s)) = (&hit, &self.scene) {
+                    let b = &s.bodies[*body];
+                    r = self.halves(b, *edge).into_iter().map(|(name, hint)| ProjectRef::Edge(EdgeRef { body: b.id, name, hint: Some(hint) })).collect();
+                }
+                if let Some(fid) = fid {
+                    self.project_into(fid, r);
                 }
             }
         } else if let Some(se) = &mut self.sketch {
@@ -3709,6 +3719,9 @@ impl App {
                     self.hover = None;
                 }
             }
+            if self.pick_sketch_plane {
+                self.point_round(seen.filter(|p| rect.contains(*p)).map(local), size, false);
+            }
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
             {
@@ -3720,6 +3733,8 @@ impl App {
                 } else if wanted.is_some() && self.over_vertex.is_some() {
                     let corner = self.over_vertex.take();
                     self.dialog_take(corner, local(p));
+                } else if self.pick_sketch_plane && self.over_round.is_some() {
+                    self.use_round();
                 } else if self.pick_sketch_plane {
                     if let Some(Hit::Face { point, normal, .. }) = &hit
                         && let Some(Sel::Face { body, name, hint }) =
@@ -4014,6 +4029,7 @@ impl App {
                 painter.add(egui::Shape::closed_line(at, egui::Stroke::new(2.5, Color32::from_rgb(255, 170, 60))));
             }
         }
+        self.mark_round(&painter, rect, size);
         if self.pick_sketch_plane {
             painter.text(
                 rect.center_top() + egui::vec2(0.0, 18.0),
@@ -4972,6 +4988,38 @@ impl App {
                 kept.insert(id, (m.clone(), f.clone()));
                 Some(f)
             }
+        }
+    }
+
+    /// An edge of a body, and where it is half of a round rim the other half too: their names and where they are.
+    fn halves(&self, b: &construct_model::engine::SceneBody, edge: usize) -> Vec<(String, Hint)> {
+        let rims = self.rims_of(b.id, &b.mesh);
+        let all = [Some(edge), rims.get(edge).copied().flatten()];
+        all.into_iter().flatten().filter_map(|e| {
+            let (name, l) = (b.edge_names.get(e)?, &b.mesh.edges.get(e)?.1);
+            let at = |i: usize| DVec3::from(l[i].map(f64::from));
+            let i = (l.len() / 2).max(1);
+            Some((name.clone(), Hint { of: construct_model::naming::pieces(&b.edge_names, name), point: (at(i - 1) + at(i)) / 2.0, dir: (at(i) - at(i - 1)).normalize_or_zero() }))
+        }).collect()
+    }
+
+    /// Projects more into a sketch.
+    fn project_into(&mut self, id: FeatureId, more: Vec<ProjectRef>) {
+        let Some(FeatureKind::Sketch { plane, sketch, mut projected }) = self.doc.feature(id).map(|f| f.kind.clone()) else { return };
+        // the same name is the same edge, wherever it was clicked
+        let same = |a: &ProjectRef, b: &ProjectRef| match (a, b) {
+            (ProjectRef::Edge(a), ProjectRef::Edge(b)) => a.body == b.body && a.name == b.name,
+            (ProjectRef::Face(a), ProjectRef::Face(b)) => a.body == b.body && a.name == b.name,
+            _ => a == b,
+        };
+        let had = projected.len();
+        for r in more {
+            if !projected.iter().any(|p| same(p, &r)) {
+                projected.push(r);
+            }
+        }
+        if projected.len() > had {
+            self.apply(Command::EditFeature { id, kind: FeatureKind::Sketch { plane, sketch, projected } });
         }
     }
 
@@ -6194,6 +6242,7 @@ impl App {
                     }
                     FeatureKind::Sketch { .. }
                     | FeatureKind::Base { .. }
+                    | FeatureKind::Around { .. }
                     | FeatureKind::ImportStep { .. }
                     | FeatureKind::ImportMesh { .. } => {
                         ui.label("Nothing to edit here.");
@@ -7778,7 +7827,7 @@ impl App {
             };
             ui.horizontal(|ui| {
                 ui.toggle_value(&mut self.project_mode, "Project")
-                    .on_hover_text("Click faces (their outlines) or edges of bodies to project them into this sketch. They follow the model.");
+                    .on_hover_text("Click faces (their outlines) or edges of bodies to project them into this sketch. They follow the model. While a part is edited in place, what stands round it can be clicked too.");
                 ui.label(format!("{n} projected"));
                 if n > 0
                     && ui.button("Clear").clicked()
@@ -12240,7 +12289,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::OffsetBody { .. } => "offsetbody",
         FeatureKind::OffsetSurface { .. } => "surf_offset",
         FeatureKind::Text { .. } => "text",
-        FeatureKind::Base { .. } => "bake",
+        FeatureKind::Base { .. } | FeatureKind::Around { .. } => "bake",
         FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } => "import",
         FeatureKind::Derive { .. } => "derive",
         FeatureKind::Insert { .. } => "insert_design",

@@ -31,6 +31,14 @@ pub enum Job {
         rev: u64,
         doc: Box<Document>,
     },
+    /// Bodies of a design as a part sees them that stands so in it.
+    Seen {
+        doc: Box<Document>,
+        bodies: Vec<construct_model::BodyId>,
+        at: construct_geom::Frame3,
+        /// What the part has of them already: one that is still so is not told of.
+        had: Vec<(construct_model::BodyId, String, Vec<String>)>,
+    },
     /// What the body of a face is as a sheet.
     Sheet {
         doc: Box<Document>,
@@ -56,11 +64,15 @@ pub enum Done {
     Stopped { rev: u64 },
     Message(Result<String, String>),
     Sheet { face: construct_model::FaceRef, result: Result<construct_model::engine::SheetCheck, String> },
+    Seen(Vec<(construct_model::BodyId, SeenBody)>),
     Settled { rev: u64, result: Result<Option<construct_model::command::Command>, String> },
     Fine { number: u64, result: Result<construct_mesh::TriMesh, String> },
     Analysed { number: u64, result: Result<construct_io::analysis::Found, String> },
     Measured { number: u64, result: Result<construct_model::measure::Measured, String> },
 }
+
+/// A body as text, and what its faces are called.
+pub type SeenBody = Result<(String, Vec<String>), String>;
 
 pub struct Worker {
     tx: Sender<Job>,
@@ -169,6 +181,23 @@ fn run(engine: &mut Engine, job: Job, done: &Sender<Done>, now: &Mutex<Now>) {
                 Err("the geometry kernel failed".into())
             });
             let _ = done.send(Done::Settled { rev, result });
+        }
+        Job::Seen { doc, bodies, at, had } => {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.recompute(&doc);
+                let mut found: Vec<_> = bodies.iter().map(|b| (*b, engine.seen_from(*b, &at))).collect();
+                found.retain(|(b, got)| {
+                    let Ok((text, faces)) = got else { return true };
+                    let mut of = had.iter().filter(|h| h.0 == *b).peekable();
+                    of.peek().is_none() || !of.all(|h| engine.same_seen((&h.1, &h.2), (text, faces)))
+                });
+                found
+            }));
+            let found = r.unwrap_or_else(|_| {
+                engine.reset();
+                bodies.iter().map(|b| (*b, Err("the geometry kernel failed".into()))).collect()
+            });
+            let _ = done.send(Done::Seen(found));
         }
         Job::Sheet { doc, face } => {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
