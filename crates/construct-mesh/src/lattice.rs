@@ -871,7 +871,8 @@ mod tests {
         fill_until(&part, &s, &|| { asked.fetch_add(1, Ordering::Relaxed); false }).unwrap();
         let all = asked.load(Ordering::Relaxed);
         assert!(all > 100, "{all}");
-        let threads = std::thread::available_parallelism().map_or(4, |t| t.get());
+        // (as many at once as there are processors, or slabs to thin)
+        let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).max(SLABS as usize);
         for part_of in 0..10 {
             let after = all * part_of / 10;
             let asked = AtomicUsize::new(0);
