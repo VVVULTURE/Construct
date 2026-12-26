@@ -89,6 +89,9 @@ const CORNERS: &str = "Older versions of Construct cut faces wrongly here: where
 /// What Split Face did up to 0.1.0.252 with a curve that turns back or turns sharply on a bent face.
 const FOLLOWED: &str = "Older versions of Construct refused this cut, or did not cut along the curve all the way. The faces are cut along it now; look at the steps after this one";
 
+/// Where Split Face cuts a face at one of two places.
+const AGAIN: &str = "The curves pass over a face a second time further on, and it is not cut there. To cut it at both places, extrude the curves as a surface and split the face with that body";
+
 /// What cutting the faces of a hollow body did up to 0.1.0.252.
 const OUTSIDE: &str = "Older versions of Construct turned the body inside out here, which spoiled what was added to it or cut from it afterwards. It is right now; look at the steps after this one";
 
@@ -661,8 +664,32 @@ impl OgeomSession {
         self.unharmed(out, &was)
     }
 
+    /// Whether curves carried along `d` onto faces cross what these were cut into once more: each point of a curve was taken
+    /// to one place of a face, and the line through it can meet that face again further on.
+    fn crossed_again(&mut self, out: &OpOut, faces: &[FaceH], plane: &Frame3, chains: &[Vec<PSeg>], d: DVec3) -> bool {
+        // (a line meets a plane once)
+        let bent: Vec<FaceH> = out.lineage.faces.iter().filter(|(f, from)| from.iter().any(|p| matches!(p, Parent::Face(p) if faces.contains(p))) && self.face_info(*f).is_ok_and(|i| i.kind != SurfaceKind::Plane)).map(|(f, _)| *f).collect();
+        if bent.is_empty() {
+            return false;
+        }
+        let Ok(tool) = self.swept_curves(out.body, plane, chains, d) else { return false };
+        bent.iter().any(|f| {
+            let Ok(f) = self.shape(*f).cloned() else { return false };
+            let Ok(got) = ogeom::boolean::split_sheet(&mut self.model, &f, &tool, T) else { return false };
+            // (along the cut just made a sliver can come off, as wide as that is fitted)
+            let parts = self.faces_of(&got.shape).unwrap_or_default();
+            parts.len() > 1 && parts.iter().filter(|q| ogeom::algo::surface_properties(&self.model, q, Deflection::default(), T).is_ok_and(|m| m.mass > 1e-3)).count() > 1
+        })
+    }
+
     /// Cuts faces by what curves pass over when they are moved along `d`, through all of the body.
     fn split_by_swept_curves(&mut self, body: BodyH, faces: &[FaceH], plane: &Frame3, chains: &[Vec<PSeg>], d: DVec3) -> KResult<OpOut> {
+        let tool = self.swept_curves(body, plane, chains, d)?;
+        let out = self.divide_by_tool(body, faces, &tool, None, false)?;
+        if self.check(out.body)?.is_empty() { Ok(out) } else { Err(KernelError::Failed("the faces could not be divided along the curves".into())) }
+    }
+
+    fn swept_curves(&mut self, body: BodyH, plane: &Frame3, chains: &[Vec<PSeg>], d: DVec3) -> KResult<Shape> {
         let (lo, hi) = self.bounds(body)?;
         let (fr, d) = (plane.normalized(), d.normalize_or_zero());
         let mut sheet = Vec::new();
@@ -679,9 +706,7 @@ impl OgeomSession {
                 sheet.push(ogeom::algo::make_prism(&mut self.model, &e, v3(d * 2.0 * reach), T).map_err(err)?.shape);
             }
         }
-        let tool = ogeom::algo::make_compound(&mut self.model, &sheet).map_err(err)?.shape;
-        let out = self.divide_by_tool(body, faces, &tool, None, false)?;
-        if self.check(out.body)?.is_empty() { Ok(out) } else { Err(KernelError::Failed("the faces could not be divided along the curves".into())) }
+        Ok(ogeom::algo::make_compound(&mut self.model, &sheet).map_err(err)?.shape)
     }
 
     /// Cuts the faces of a body where they turn away from `dir`.
@@ -4264,7 +4289,15 @@ impl KernelSession for OgeomSession {
         let said = self.mended.len();
         let why = match self.split_by_curves(body, faces, plane, chains, along) {
             Err(why @ KernelError::Failed(_)) => why,
-            done => return done,
+            Ok(mut out) => {
+                if let Some(d) = along
+                    && self.crossed_again(&out, faces, plane, chains, d)
+                {
+                    out.warnings.push(AGAIN.into());
+                }
+                return Ok(out);
+            }
+            Err(why) => return Err(why),
         };
         // A curve carried along a line turns back on a bent face where that stands upright to it, and was given up there:
         // then the faces are cut by the curve swept along that line, which follows it round.

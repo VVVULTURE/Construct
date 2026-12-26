@@ -168,3 +168,46 @@ fn a_circle_through_a_whole_bar_cuts_its_ends_too() {
         assert!(sides.iter().all(|s| s.0.min(s.1) < 1e-3), "{x} {y}: {sides:.3?}");
     }
 }
+
+/// A curve carried along a line is put on a face at one place. Where the line meets the face a second time that is said, with
+/// a way to cut both places: by the curve extruded as a surface. That one works.
+#[test]
+fn a_face_crossed_twice_is_cut_at_one_place_and_that_is_said() {
+    let circle = |c: [f64; 2], r: f64| vec![PSeg::Circle { c: DVec2::from(c), r, tag: 9 }];
+    let below = Frame3 { origin: DVec3::new(0.0, 0.0, -9.0), ..Frame3::WORLD };
+    let front = Frame3 { origin: DVec3::new(0.0, -20.0, 10.0), x: DVec3::X, y: DVec3::Z };
+    for (what, plane, chain, twice) in [
+        ("rod", front, circle([0.0, 0.0], 2.0), true),
+        ("ball", below, circle([0.5, 0.5], 2.0), true),
+        ("bar", below, circle([0.45, 0.03], 2.5), true),
+        // past the rod's side it turns back on itself: that is followed round, both places at once
+        ("rod", front, circle([4.0, 0.0], 2.0), false),
+        ("block", front, circle([0.0, 0.0], 2.0), false),
+        ("rod from above", below, circle([1.0, 0.0], 2.0), false),
+    ] {
+        let mut k = OgeomSession::new();
+        let b = match what {
+            "ball" => k.primitive(&Primitive::Sphere { r: 5.0 }, &Frame3::WORLD).unwrap().body,
+            "block" => k.primitive(&Primitive::Box { dx: 20.0, dy: 20.0, dz: 20.0 }, &Frame3 { origin: DVec3::new(-10.0, -10.0, 0.0), ..Frame3::WORLD }).unwrap().body,
+            "bar" => {
+                let up = (Frame3 { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Z }, vec![line([0.0, 0.0], [0.0, 13.1], 1)]);
+                k.sweep(&Frame3::WORLD, &[slab(1.79, 3.86)], &up, &SweepHow { twist: f64::to_radians(33.0), scales: vec![(1.0, 1.56)], ..Default::default() }).unwrap().body
+            }
+            _ => k.primitive(&Primitive::Cylinder { r: 5.0, h: 20.0 }, &Frame3::WORLD).unwrap().body,
+        };
+        let faces: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| what != "block" || k.face_info(*f).unwrap().normal.y < -0.9).collect();
+        let along = plane.z();
+        let out = k.split_faces(b, &faces, &plane, std::slice::from_ref(&chain), Some(along)).unwrap();
+        assert_eq!(out.warnings.iter().filter(|w| w.contains("a second time")).count(), usize::from(twice), "{what}: {:?}", out.warnings);
+        if twice {
+            let sheet = k.sheet_extrude(&plane, &chain, -40.0, 40.0).unwrap().body;
+            let by = FaceCut::Faces(k.faces(sheet).unwrap());
+            let whole = k.split_faces_by(b, &faces, &by).unwrap().body;
+            let n = k.faces(whole).unwrap().len();
+            assert!(n > k.faces(out.body).unwrap().len(), "{what}: {n}");
+            assert!(k.check(whole).unwrap().is_empty());
+            let again = k.split_faces(whole, &k.faces(whole).unwrap(), &plane, std::slice::from_ref(&chain), Some(along));
+            assert!(again.is_err() || again.unwrap().warnings.is_empty(), "{what}");
+        }
+    }
+}
