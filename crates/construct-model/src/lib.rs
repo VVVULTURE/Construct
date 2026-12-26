@@ -25,6 +25,7 @@ pub mod rules;
 pub mod material;
 pub mod measure;
 pub mod animation;
+pub mod mechanism;
 pub mod motion;
 pub mod rendering;
 pub mod views;

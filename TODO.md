@@ -48,6 +48,13 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
       engine (`State::around`), which only `face`, `edge`, `plane_frame`, `axis`, `spot` look into: nothing that changes, counts, exports or draws
       bodies meets them. In place, clicks in Project, a sketch's plane, measuring and "to object" reach them; editing in place again takes over
       how they are now, by their names, and says what is gone. A format of its own, as older versions would lose it.
+- [ ] **Joints that work as one mechanism (AS-01)**: `mechanism.rs` solves a chain of joints whose ends are joined too. A feature of its own closes
+      the chain (`CloseLoop { a, b, kind }`: two places, a pin in a hole, a ball, a slot, a plane), after the joints that place the parts. Joints with a
+      typed value drive, blank ones go along, linked ones follow, limits hold. From rest to the typed value it goes by small steps, so that it does not
+      jump to its mirror image; where it locks it stops and says at which value. Older designs are not touched: no joint of theirs is solved anew.
+      Refused where a part was moved by something else after its joint. Then the app: dialog, Play Motion, motion studies, guide.
+- [ ] `typing_goes_on_in_every_box` lost the first of two digits once on a helper's computer under full load (Design, m_size picked 2, box 1, focus
+      still there). 705 runs of that tool alone here, 211 of them twelve at a time on two cores: nothing lost. Cause not known.
 - [ ] Order after that (owner's list of 2026-12-25): joints solved together (AS-01), finer elements by themselves (SI-01) and contacts (SI-02) are the
       helpers', then the rest of what FEATURE_STATUS.md has as partially supported
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
