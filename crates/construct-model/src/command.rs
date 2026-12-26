@@ -552,7 +552,7 @@ impl Command {
                 forget(doc, &all, |b| all.contains(&b.0) && !kept.contains(b));
                 // files only what is gone has read
                 let files = |f: &Feature| match &f.kind {
-                    FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Base { attachment, .. } | FeatureKind::Derive { attachment, .. } | FeatureKind::Insert { attachment, .. } => Some(attachment.clone()),
+                    FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Base { attachment, .. } | FeatureKind::Around { attachment, .. } | FeatureKind::Derive { attachment, .. } | FeatureKind::Insert { attachment, .. } => Some(attachment.clone()),
                     _ => None,
                 };
                 let still: BTreeSet<String> = doc.features.iter().filter_map(files).collect();
@@ -1139,7 +1139,7 @@ fn check_refs(doc: &Document, kind: &FeatureKind, at: usize) -> Result<(), Comma
                 .validate()
                 .map_err(|e| CommandError::Invalid(e.to_string()))?;
         }
-        FeatureKind::Base { attachment, .. } | FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } => {
+        FeatureKind::Base { attachment, .. } | FeatureKind::Around { attachment, .. } | FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } => {
             if !doc.attachments.contains_key(attachment) {
                 return Err(CommandError::Invalid(format!(
                     "no embedded file named {attachment}"
@@ -1536,6 +1536,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
         | FeatureKind::SurfaceSweep { .. }
         | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles | MeshOp::CombineGroups { .. } | MeshOp::DeleteGroups { .. }, .. }
         | FeatureKind::Base { .. }
+        | FeatureKind::Around { .. }
         | FeatureKind::ImportStep { .. }
         | FeatureKind::Derive { .. }
         | FeatureKind::Insert { .. }

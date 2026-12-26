@@ -119,6 +119,9 @@ enum Onto {
 #[derive(Debug, Clone, Default)]
 struct State {
     bodies: BTreeMap<BodyId, BodyState>,
+    /// Bodies of the design round this one, only to be measured from ([`FeatureKind::Around`]): apart from the others, so that
+    /// nothing takes them for bodies of this design.
+    around: BTreeMap<BodyId, BodyState>,
     meshes: BTreeMap<BodyId, Arc<MeshBody>>,
     sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     planes: BTreeMap<FeatureId, Frame3>,
@@ -154,6 +157,14 @@ struct Inserted {
 }
 
 impl State {
+    /// A body of this design or of the one round it, to measure from.
+    fn seen(&self, b: BodyId) -> FResult<&BodyState> {
+        self.bodies.get(&b).or_else(|| self.around.get(&b)).ok_or_else(|| self.none(b))
+    }
+    /// Why there is no such body to work on.
+    fn none(&self, b: BodyId) -> String {
+        if self.around.contains_key(&b) { "that is a body of the design round this one: it can be measured from, not worked on".into() } else { format!("body {b} is not available") }
+    }
     fn has(&self, b: BodyId) -> bool {
         self.bodies.contains_key(&b) || self.meshes.contains_key(&b)
     }
@@ -288,6 +299,8 @@ pub struct RecomputeStats {
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     pub bodies: Vec<SceneBody>,
+    /// Bodies of the design round this one, which sketches and planes can be measured from.
+    pub around: Vec<SceneBody>,
     pub sketches: BTreeMap<FeatureId, Arc<SolvedSketch>>,
     pub planes: BTreeMap<FeatureId, Frame3>,
     pub axes: BTreeMap<FeatureId, (DVec3, DVec3)>,
@@ -555,6 +568,23 @@ impl Engine {
         Ok((self.kernel.write_bodies(&hs).map_err(ke)?, bodies))
     }
 
+    /// One body as a design sees it that stands so in this one: what an [`Around`](crate::FeatureKind::Around) keeps of it.
+    pub fn seen_from(&mut self, body: BodyId, at: &Frame3) -> Result<(String, Vec<String>), String> {
+        let b = self.last.bodies.get(&body).ok_or_else(|| format!("body {body} is not available"))?.clone();
+        let faces = self.kernel.faces(b.h).map_err(ke)?;
+        let out = self.kernel.transform(b.h, &stands(at).inverse()).map_err(ke)?;
+        let now = self.kernel.faces(out.body).map_err(ke)?;
+        // the name of the face each was
+        let called = now.iter().map(|f| {
+            let of = out.lineage.faces.iter().find(|(n, _)| n == f).and_then(|(_, p)| p.iter().find_map(|p| if let Parent::Face(p) = p { Some(*p) } else { None }))?;
+            b.names.faces.get(&of).cloned()
+        }).collect::<Option<Vec<_>>>().ok_or("a face has no name")?;
+        if called.len() != faces.len() {
+            return Err("the body came out with other faces".into());
+        }
+        Ok((self.kernel.write_bodies(&[out.body]).map_err(ke)?, called))
+    }
+
     /// The names of a body's edges in the last recompute.
     pub fn edge_names(&self, body: BodyId) -> HashMap<EdgeH, String> {
         self.last.bodies.get(&body).map(|b| b.names.each_edge().map(|(h, n)| (h, n.clone())).collect()).unwrap_or_default()
@@ -656,7 +686,7 @@ impl Engine {
             }
         }
         match &f.kind {
-            FeatureKind::Base { attachment, .. } | FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Derive { attachment, .. } | FeatureKind::Insert { attachment, .. } => {
+            FeatureKind::Base { attachment, .. } | FeatureKind::Around { attachment, .. } | FeatureKind::ImportStep { attachment } | FeatureKind::ImportMesh { attachment } | FeatureKind::Derive { attachment, .. } | FeatureKind::Insert { attachment, .. } => {
                 doc.attachments.get(attachment).hash(&mut h);
             }
             _ => {}
@@ -922,6 +952,27 @@ impl Engine {
                 problems,
             });
         }
+        for (id, b) in &state.around {
+            let mesh = match self.mesh_cache.get(&b.h) {
+                Some(m) => m.clone(),
+                None => {
+                    let m = Arc::new(self.kernel.tessellate(b.h, self.quality).unwrap_or_default());
+                    self.mesh_cache.insert(b.h, m.clone());
+                    m
+                }
+            };
+            let called = doc.feature(id.0).map_or_else(String::new, |f| if let FeatureKind::Around { called, .. } = &f.kind { called.clone() } else { f.name.clone() });
+            scene.around.push(SceneBody {
+                id: *id,
+                name: called,
+                visible: true,
+                kind: if self.kernel.is_sheet(b.h) { SceneBodyKind::Sheet { h: b.h, area: 0.0, about: false } } else { SceneBodyKind::Solid { h: b.h, mass: None } },
+                face_names: mesh.faces.iter().map(|f| b.names.face(*f).cloned().unwrap_or_default()).collect(),
+                edge_names: mesh.edges.iter().map(|(e, _)| b.names.edge(*e).cloned().unwrap_or_default()).collect(),
+                mesh,
+                problems: vec![],
+            });
+        }
         for (id, m) in &state.meshes {
             n += 1;
             let name = doc
@@ -1003,11 +1054,11 @@ impl Engine {
                 Ok(Frame3 { origin: fi.centroid, ..fr })
             }
             JointOrigin::Circle(e) => {
-                let h = self.edge(st, e, status)?;
+                let h = self.seen_edge(st, e, status)?;
                 let info = self.kernel.edge_info(h).map_err(ke)?;
                 let (c, mut axis, _) = info.circle.ok_or("a joint attaches to a planar face or a circular edge")?;
                 // point the axis out of the material: along the normal of the planar face it bounds
-                let bh = st.bodies.get(&e.body).ok_or_else(|| format!("body {} is not available", e.body))?.h;
+                let bh = st.seen(e.body)?.h;
                 for fh in self.kernel.edge_faces(bh, h).map_err(ke)? {
                     let fi = self.kernel.face_info(fh).map_err(ke)?;
                     if fi.kind == construct_geom::SurfaceKind::Plane && fi.normal.cross(axis).length() < 1e-6 {
@@ -1256,7 +1307,7 @@ impl Engine {
         }
         match on {
             AlignOn::Face(f) => {
-                let h = self.face(st, f, status)?;
+                let h = self.seen_face(st, f, status)?;
                 let i = self.kernel.face_info(h).map_err(ke)?;
                 match (i.kind, i.axis) {
                     (SurfaceKind::Plane, _) => Ok(i.centroid),
@@ -1285,7 +1336,7 @@ impl Engine {
     fn align_on(&mut self, on: &AlignOn, ev: &Evaluated, st: &State, status: &mut FeatureStatus) -> FResult<(DVec3, Option<DVec3>)> {
         match on {
             AlignOn::Face(f) => {
-                let h = self.face(st, f, status)?;
+                let h = self.seen_face(st, f, status)?;
                 let fi = self.kernel.face_info(h).map_err(ke)?;
                 match (fi.kind, fi.axis) {
                     (SurfaceKind::Plane, _) => Ok((fi.centroid, Some(fi.normal.normalize()))),
@@ -1299,7 +1350,7 @@ impl Engine {
                 }
             }
             AlignOn::Edge { edge, at } => {
-                let h = self.edge(st, edge, status)?;
+                let h = self.seen_edge(st, edge, status)?;
                 let i = self.kernel.edge_info(h).map_err(ke)?;
                 if i.circle.is_some() {
                     let f = self.joint_frame(&JointOrigin::Circle(edge.clone()), false, st, &Evaluated::default(), status)?;
@@ -1324,7 +1375,7 @@ impl Engine {
                 Ok((p, Some(d.normalize())))
             }
             AlignOn::Corner { corner, end } => {
-                let h = self.edge(st, corner, status)?;
+                let h = self.seen_edge(st, corner, status)?;
                 let i = self.kernel.edge_info(h).map_err(ke)?;
                 Ok((if *end { i.end } else { i.start }, None))
             }
@@ -1786,7 +1837,7 @@ impl Engine {
                 .ok_or_else(|| format!("construction plane {id} is not available"))?,
             PlaneRef::Copy(id, n) => *st.plane_copies.get(&(*id, *n)).ok_or_else(|| format!("the pattern {id} makes no plane number {n}"))?,
             PlaneRef::Face(fr) => {
-                let h = self.face(st, fr, status)?;
+                let h = self.seen_face(st, fr, status)?;
                 let info = self.kernel.face_info(h).map_err(ke)?;
                 if info.kind != SurfaceKind::Plane {
                     return Err(format!("face {} is not planar", fr.name));
@@ -1882,10 +1933,16 @@ impl Engine {
     }
 
     fn face(&self, st: &State, r: &FaceRef, status: &mut FeatureStatus) -> FResult<FaceH> {
-        let b = st
-            .bodies
-            .get(&r.body)
-            .ok_or_else(|| format!("body {} is not available", r.body))?;
+        let b = st.bodies.get(&r.body).ok_or_else(|| st.none(r.body))?;
+        self.face_in(b, r, status)
+    }
+
+    /// A face to measure from, which can be of the design round this one.
+    fn seen_face(&self, st: &State, r: &FaceRef, status: &mut FeatureStatus) -> FResult<FaceH> {
+        self.face_in(st.seen(r.body)?, r, status)
+    }
+
+    fn face_in(&self, b: &BodyState, r: &FaceRef, status: &mut FeatureStatus) -> FResult<FaceH> {
         let res = naming::resolve_face(self.kernel.as_ref(), &b.names, r);
         if let Some(w) = res.warning(&format!("face {}", r.name)) {
             if matches!(res, Resolution::Lost) {
@@ -1897,10 +1954,16 @@ impl Engine {
     }
 
     fn edge(&self, st: &State, r: &EdgeRef, status: &mut FeatureStatus) -> FResult<EdgeH> {
-        let b = st
-            .bodies
-            .get(&r.body)
-            .ok_or_else(|| format!("body {} is not available", r.body))?;
+        let b = st.bodies.get(&r.body).ok_or_else(|| st.none(r.body))?;
+        self.edge_in(b, r, status)
+    }
+
+    /// An edge to measure from, which can be of the design round this one.
+    fn seen_edge(&self, st: &State, r: &EdgeRef, status: &mut FeatureStatus) -> FResult<EdgeH> {
+        self.edge_in(st.seen(r.body)?, r, status)
+    }
+
+    fn edge_in(&self, b: &BodyState, r: &EdgeRef, status: &mut FeatureStatus) -> FResult<EdgeH> {
         let res = naming::resolve_edge(self.kernel.as_ref(), &b.names, r);
         if let Some(w) = res.warning(&format!("edge {}", r.name)) {
             if matches!(res, Resolution::Lost) {
@@ -1936,12 +1999,12 @@ impl Engine {
                 (wa, (wb - wa).normalize())
             }
             AxisRef::Edge(er) => {
-                let h = self.edge(st, er, status)?;
+                let h = self.seen_edge(st, er, status)?;
                 let info = self.kernel.edge_info(h).map_err(ke)?;
                 match info.kind {
                     CurveKind::Line => (info.start, (info.end - info.start).normalize()),
                     CurveKind::Circle => {
-                        let b = &st.bodies[&er.body];
+                        let b = st.seen(er.body)?;
                         let faces = self.kernel.edge_faces(b.h, h).map_err(ke)?;
                         faces
                             .iter()
@@ -3805,9 +3868,9 @@ impl Engine {
                     let mut edges = Vec::new();
                     for r in projected {
                         match r {
-                            ProjectRef::Edge(e) => edges.push(self.edge(st, e, status)?),
+                            ProjectRef::Edge(e) => edges.push(self.seen_edge(st, e, status)?),
                             ProjectRef::Face(f) => {
-                                let h = self.face(st, f, status)?;
+                                let h = self.seen_face(st, f, status)?;
                                 edges.extend(self.kernel.face_edges(h).map_err(ke)?);
                             }
                             ProjectRef::MeshSection { body, offset, tolerance } => {
@@ -3888,12 +3951,12 @@ impl Engine {
                     }
                     AxisDef::Along(a) => self.axis(a, st, status)?,
                     AxisDef::ThroughFace(f) => {
-                        let fi = self.kernel.face_info(self.face(st, f, status)?).map_err(ke)?;
+                        let fi = self.kernel.face_info(self.seen_face(st, f, status)?).map_err(ke)?;
                         let (o, d, _) = fi.axis.ok_or("the face has no axis: pick a cylindrical, conical, spherical or toroidal face")?;
                         (o, d.normalize())
                     }
                     AxisDef::NormalToFace(f) => {
-                        let fi = self.kernel.face_info(self.face(st, f, status)?).map_err(ke)?;
+                        let fi = self.kernel.face_info(self.seen_face(st, f, status)?).map_err(ke)?;
                         if fi.kind != SurfaceKind::Plane {
                             return Err("pick a flat face".into());
                         }
@@ -4154,7 +4217,7 @@ impl Engine {
                 let mut tools = Vec::new();
                 for (frame, regions) in &sets {
                     tools.push(if let Extent::ToFace { face, reverse } = extent {
-                        let h = self.face(st, face, status)?;
+                        let h = self.seen_face(st, face, status)?;
                         self.kernel.extrude_to_faces(frame, regions, &[h], *reverse, taper).map_err(no)?
                     } else {
                         if (span.1 - span.0).abs() < 1e-9 {
@@ -6041,6 +6104,20 @@ impl Engine {
                     naming::name_edges(self.kernel.as_ref(), h, &mut names).map_err(ke)?;
                     st.bodies.insert(b.id, BodyState { h, names: Arc::new(names) });
                 }
+            }
+            FeatureKind::Around { attachment, faces: called, .. } => {
+                let bytes = doc.attachments.get(attachment).ok_or_else(|| format!("the embedded file {attachment} is missing"))?;
+                let text = std::str::from_utf8(bytes).map_err(|_| "the embedded body cannot be read")?;
+                let hs = self.kernel.read_bodies(text).map_err(ke)?;
+                let [h] = hs[..] else { return Err("the embedded file is not of one body".into()) };
+                let faces = self.kernel.faces(h).map_err(ke)?;
+                if faces.len() != called.len() {
+                    return Err("the embedded file does not have the faces the feature names".into());
+                }
+                let mut names = Names::default();
+                names.faces.extend(faces.into_iter().zip(called.iter().cloned()));
+                naming::name_edges(self.kernel.as_ref(), h, &mut names).map_err(ke)?;
+                st.around.insert(BodyId(fid, 0), BodyState { h, names: Arc::new(names) });
             }
             FeatureKind::ImportStep { attachment } => {
                 let bytes = doc

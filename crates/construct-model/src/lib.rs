@@ -61,7 +61,7 @@ pub fn version() -> String {
 
 /// The newest document format this build knows. Readers accept this and older; what is written is
 /// what the design needs, see [`Document::format_needed`].
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 
 /// The newest rules a step can be made under. A step keeps those it was made under for good, so that no design comes out
 /// otherwise than when it was drawn; only what is made anew goes by the newest. Set where a step enters a design, in
@@ -617,7 +617,7 @@ impl FeatureKind {
             | K::BoundaryPatch { .. } | K::Blend { .. } | K::Ruled { .. } | K::Untrim { .. } | K::Constrain { .. }
             | K::Unstitch { .. } | K::ReverseNormal { .. } | K::Rib { .. } | K::Joint { .. }
             | K::OffsetSurface { .. } | K::OffsetBody { .. } | K::Unfold { .. } | K::MeshToBrep { .. }
-            | K::Scale { .. } | K::Derive { .. } | K::Insert { .. } | K::Base { .. } | K::ImportStep { .. }
+            | K::Scale { .. } | K::Derive { .. } | K::Insert { .. } | K::Base { .. } | K::Around { .. } | K::ImportStep { .. }
             | K::ImportMesh { .. } => false,
         }
     }
@@ -2489,6 +2489,18 @@ pub enum FeatureKind {
         attachment: String,
         bodies: Vec<BaseBody>,
     },
+    /// A body of a design this one is used in, as it stands to this one: exactly, and kept here, so that nothing else is needed to
+    /// open it. It is there to be measured from: sketches, planes, axes and points can take its faces and edges. It is no body
+    /// of this design; nothing changes, counts or exports it.
+    Around {
+        attachment: String,
+        /// The names of its faces, in the order they are in the file.
+        faces: Vec<String>,
+        /// What it is called there, which body it is, and the file of that design.
+        called: String,
+        of: BodyId,
+        design: String,
+    },
     /// A STEP file embedded in the document; bodies come in as dumb solids.
     ImportStep {
         attachment: String,
@@ -2618,6 +2630,7 @@ impl FeatureKind {
             FeatureKind::OffsetSurface { .. } => "Offset Surface",
             FeatureKind::Text { .. } => "Text",
             FeatureKind::Base { .. } => "Base",
+            FeatureKind::Around { .. } => "Around",
             FeatureKind::ImportStep { .. } => "Import STEP",
             FeatureKind::Derive { .. } => "Derive",
             FeatureKind::Insert { .. } => "Design",
@@ -2856,6 +2869,7 @@ impl FeatureKind {
             | FeatureKind::SurfaceSweep { .. }
             | FeatureKind::MeshEdit { op: MeshOp::Repair | MeshOp::FillHoles | MeshOp::CombineGroups { .. } | MeshOp::DeleteGroups { .. }, .. }
             | FeatureKind::Base { .. }
+            | FeatureKind::Around { .. }
             | FeatureKind::ImportStep { .. }
             | FeatureKind::Derive { .. }
             | FeatureKind::Insert { .. }
@@ -2882,7 +2896,7 @@ impl FeatureKind {
 
     /// A sketch, or a plane, axis, point or origin: what has no body.
     pub fn is_reference(&self) -> bool {
-        matches!(self, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. } | FeatureKind::ConstructionPoint { .. } | FeatureKind::ConstructionPattern { .. } | FeatureKind::ComponentOrigin { .. })
+        matches!(self, FeatureKind::Sketch { .. } | FeatureKind::ConstructionPlane { .. } | FeatureKind::ConstructionPlaneBy { .. } | FeatureKind::ConstructionAxis { .. } | FeatureKind::ConstructionPoint { .. } | FeatureKind::ConstructionPattern { .. } | FeatureKind::ComponentOrigin { .. } | FeatureKind::Around { .. })
     }
 
     /// For a feature that holds a copy of another design: the embedded file, and where it came
@@ -3317,7 +3331,7 @@ impl FeatureKind {
                 d.extend(path.from());
                 d.extend(targets.iter().map(|b| b.0));
             }
-            FeatureKind::Base { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } | FeatureKind::Derive { .. } => {}
+            FeatureKind::Base { .. } | FeatureKind::Around { .. } | FeatureKind::ImportStep { .. } | FeatureKind::ImportMesh { .. } | FeatureKind::Derive { .. } => {}
             FeatureKind::MeshToBrep { body, .. } => {
                 d.insert(body.0);
             }
@@ -3677,7 +3691,9 @@ impl Document {
         let since_5 = self.joins.iter().any(|j| !j.areas.is_empty()) || self.outcomes.iter().any(|o| o.smoothing > 1);
         // and format 5 where one has the even surface that came after
         let since_6 = self.outcomes.iter().any(|o| o.smoothing > 2);
-        if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
+        // and format 6 where a body of the design round it is used, which it cannot read at all
+        let since_7 = self.features.iter().any(|f| matches!(f.kind, FeatureKind::Around { .. }));
+        if since_7 { 7 } else if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 
     /// Whether a step in it, or in a design within it, comes out otherwise by the rules it was made under than by the oldest.
