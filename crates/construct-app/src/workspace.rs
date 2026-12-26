@@ -55,7 +55,7 @@ impl Space {
             Space::Mesh => "Repair and convert imported meshes",
             Space::Simulation => "Stress, thermal, interference",
             Space::Generative => "New parts between places, from their loads",
-            Space::Manufacture => "Look parts over for printing, and hand them to your slicing program",
+            Space::Manufacture => "Review & transfer for slicing",
             Space::Render => "Appearance and images",
             Space::Animation => "Exploded views and videos",
             Space::Drawing => "2D drawings from the model",

@@ -25,7 +25,8 @@ designs is sent.
 1. **Sketch.** Press `S`, then `Enter`. `S` opens the command search, where Sketch stands first, and
    `Enter` starts it. Then click a plane or a flat face to draw on. (Or click the face first, then
    Sketch.)
-2. **Extrude.** Press `E`. This gives thickness to a closed profile in a sketch.
+2. **Extrude.** Press `E`. This gives thickness to a closed profile in a sketch. Every shape that lines enclose
+   can be clicked, also a circle in a rectangle or what lies between lines that cross. Click several to take them together.
 3. **Fit.** Press `F` at any time to fit the model to the window.
 
 Type into the command search to find any other command; the arrow keys choose and `Enter` runs it.

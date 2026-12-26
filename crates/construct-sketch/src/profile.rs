@@ -5,9 +5,8 @@
 //! connected. A connected group in which every junction joins exactly two curves is one closed
 //! loop; a circle is a loop by itself. Loops nest into regions by containment (even-odd).
 //!
-//! Known limitation (tracked in FEATURE_STATUS.md, SK-05): curves that cross without a shared
-//! point are not split at the crossing, and branching junctions (three or more curves at one
-//! point) do not form profiles. Both are reported as issues rather than guessed at.
+//! Curves that cross without a shared point, and junctions of three or more, are no loops of that kind and are reported as
+//! issues. What they enclose is found by `cells`, and is taken only where it is picked: [`Sketch2d::shapes`].
 
 use crate::{Geom, Id, Kind, Sketch2d, dist};
 use serde::{Deserialize, Serialize};
@@ -134,6 +133,32 @@ pub struct Region {
     pub centroid: [f64; 2],
 }
 
+/// What a sketch encloses.
+#[derive(Debug, Clone, Default)]
+pub struct Shapes {
+    /// The regions of the even-odd rule, which is what a step takes that names no profile.
+    pub regions: Vec<Region>,
+    /// What that rule leaves open, as the area in a circle in a rectangle, and what lies between curves that cross or
+    /// branch. A step takes these only where it names them.
+    pub open: Vec<Region>,
+    /// The keys of regions that other curves cut into several of `open`.
+    pub divided: Vec<String>,
+    pub issues: Vec<SketchIssue>,
+}
+
+impl Shapes {
+    /// The shapes to pick from: none lies over another.
+    pub fn picks(&self) -> impl Iterator<Item = &Region> {
+        self.regions.iter().filter(|r| !self.divided.contains(&r.key)).chain(&self.open)
+    }
+
+    /// The shapes a step takes that names these profiles; none named means all regions.
+    pub fn chosen<'a>(&'a self, profiles: &'a [String]) -> impl Iterator<Item = &'a Region> {
+        let open = if profiles.is_empty() { &[][..] } else { &self.open };
+        self.regions.iter().chain(open).filter(|r| profiles.is_empty() || profiles.contains(&r.key))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SketchIssue {
     OpenChain { curves: Vec<Id> },
@@ -153,18 +178,18 @@ impl std::fmt::Display for SketchIssue {
             ),
             SketchIssue::Branching { point } => write!(
                 f,
-                "three or more curves meet at point {point}; branches do not form profiles"
+                "three or more curves meet at point {point}: click the shapes between them one by one, as they do not count as profiles by themselves"
             ),
             SketchIssue::Double { a, b } => write!(f, "curve {b} lies on curve {a}, so it is left out"),
             SketchIssue::Crossing { a, b } => write!(
                 f,
-                "curves {a} and {b} cross without a shared point; regions are not split at crossings"
+                "curves {a} and {b} cross: click the shapes between them one by one; with all profiles, each outline counts whole"
             ),
         }
     }
 }
 
-fn polygon_area(p: &[[f64; 2]]) -> f64 {
+pub(crate) fn polygon_area(p: &[[f64; 2]]) -> f64 {
     let n = p.len();
     (0..n)
         .map(|i| {
@@ -175,7 +200,7 @@ fn polygon_area(p: &[[f64; 2]]) -> f64 {
         * 0.5
 }
 
-fn polygon_centroid(p: &[[f64; 2]]) -> [f64; 2] {
+pub(crate) fn polygon_centroid(p: &[[f64; 2]]) -> [f64; 2] {
     let a = polygon_area(p);
     if a.abs() < 1e-300 {
         return p.first().copied().unwrap_or([0.0, 0.0]);
@@ -372,6 +397,16 @@ impl Sketch2d {
         (loops, issues)
     }
 
+    /// The segment for a curve, the way it was drawn; a closed one whole.
+    pub(crate) fn natural(&self, cid: Id) -> Option<Seg> {
+        let c = self.curve(cid)?;
+        match (&c.geom, c.geom.ends()) {
+            (Geom::Circle { c, r }, _) => Some(Seg::Circle { c: self.pos(*c)?, r: *r, curve: cid }),
+            (_, None) => Some(Seg::Spline { n: self.nurbs(cid)?, curve: cid }),
+            (_, Some((a, _))) => self.oriented_seg(cid, a, &mut Dsu(BTreeMap::new())),
+        }
+    }
+
     /// The segment for curve `cid`, oriented to start at junction node `from`.
     fn oriented_seg(&self, cid: Id, from: Id, dsu: &mut Dsu) -> Option<Seg> {
         let c = self.curve(cid)?;
@@ -438,8 +473,38 @@ impl Sketch2d {
         }
     }
 
-    /// Regions (outer loop with holes) under the even-odd rule, in a deterministic order.
+    /// Regions (outer loop with holes) under the even-odd rule, in a deterministic order. This is what "all profiles" means.
     pub fn regions(&self) -> (Vec<Region>, Vec<SketchIssue>) {
+        let (all, _, issues) = self.nested();
+        (all, issues)
+    }
+
+    /// Every enclosed shape, each less the shapes in it.
+    pub fn shapes(&self) -> Shapes {
+        let (regions, mut open, issues) = self.nested();
+        let mut divided = vec![];
+        if issues.iter().any(|i| !matches!(i, SketchIssue::Double { .. })) {
+            // the same shape whichever way its holes are told
+            let same = |k: &str| {
+                let mut parts: Vec<String> = k.split('|').map(String::from).collect();
+                parts[1..].sort();
+                parts
+            };
+            let cells = self.cells();
+            let known: BTreeSet<Vec<String>> = cells.iter().map(|c| same(&c.key)).collect();
+            divided = regions.iter().filter(|r| !known.contains(&same(&r.key))).map(|r| r.key.clone()).collect();
+            let old: BTreeMap<Vec<String>, String> = regions.iter().chain(&open).map(|r| (same(&r.key), r.key.clone())).collect();
+            let taken: BTreeSet<Vec<String>> = regions.iter().map(|r| same(&r.key)).collect();
+            open = cells
+                .into_iter()
+                .filter(|c| !taken.contains(&same(&c.key)))
+                .map(|c| Region { key: old.get(&same(&c.key)).cloned().unwrap_or(c.key), ..c })
+                .collect();
+        }
+        Shapes { regions, open, divided, issues }
+    }
+
+    fn nested(&self) -> (Vec<Region>, Vec<Region>, Vec<SketchIssue>) {
         let (loops, issues) = self.loops();
         let polys: Vec<Vec<[f64; 2]>> = loops.iter().map(|l| l.polygon()).collect();
         let areas: Vec<f64> = polys.iter().map(|p| polygon_area(p).abs()).collect();
@@ -450,11 +515,8 @@ impl Sketch2d {
         let depth: Vec<usize> = (0..loops.len())
             .map(|i| (0..loops.len()).filter(|&o| contains(o, i)).count())
             .collect();
-        let mut regions = Vec::new();
+        let (mut regions, mut open) = (Vec::new(), Vec::new());
         for i in 0..loops.len() {
-            if depth[i] % 2 != 0 {
-                continue;
-            }
             let holes: Vec<usize> = (0..loops.len())
                 .filter(|&h| depth[h] == depth[i] + 1 && contains(i, h))
                 .collect();
@@ -483,7 +545,8 @@ impl Sketch2d {
             for hl in hole_loops.iter_mut() {
                 hl.reverse(); // holes clockwise
             }
-            regions.push(Region {
+            let of = if depth[i] % 2 == 0 { &mut regions } else { &mut open };
+            of.push(Region {
                 key,
                 outer: loops[i].clone(),
                 holes: hole_loops,
@@ -493,7 +556,8 @@ impl Sketch2d {
             });
         }
         regions.sort_by(|a, b| a.key.cmp(&b.key));
-        (regions, issues)
+        open.sort_by(|a, b| a.key.cmp(&b.key));
+        (regions, open, issues)
     }
 }
 
@@ -503,7 +567,7 @@ fn bounds(p: &[[f64; 2]]) -> [f64; 4] {
 }
 
 /// The box a segment surely lies in.
-fn seg_box(s: &Seg) -> [f64; 4] {
+pub(crate) fn seg_box(s: &Seg) -> [f64; 4] {
     match s {
         Seg::Line { a, b, .. } => bounds(&[*a, *b]),
         Seg::Circle { c, r, .. } => [c[0] - r, c[1] - r, c[0] + r, c[1] + r],
@@ -580,7 +644,7 @@ fn crosses_itself(l: &Loop) -> Option<(Id, Id)> {
 
 /// Whether a loop lies within another that it does not cross. The outer one is taken as a
 /// polygon, so only places farther from it than its chords are from its arcs can tell.
-fn lies_inside(outer: &Loop, poly: &[[f64; 2]], inner: &[[f64; 2]]) -> bool {
+pub(crate) fn lies_inside(outer: &Loop, poly: &[[f64; 2]], inner: &[[f64; 2]]) -> bool {
     let (o, i) = (outer.segs.iter().map(seg_box).fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |m, b| [m[0].min(b[0]), m[1].min(b[1]), m[2].max(b[2]), m[3].max(b[3])]), bounds(inner));
     if apart(&o, &i) {
         return false;
@@ -641,6 +705,26 @@ mod tests {
         let (r, _) = s.regions();
         assert_eq!(r.len(), 3);
         assert_eq!(r.iter().filter(|x| x.holes.len() == 1).count(), 1);
+    }
+
+    #[test]
+    fn every_enclosed_shape_is_there_once() {
+        let mut s = Sketch2d::default();
+        s.add_rectangle([0.0, 0.0], [40.0, 20.0]);
+        let (ring, _) = s.add_circle([20.0, 10.0], 8.0);
+        let (mid, _) = s.add_circle([20.0, 10.0], 5.0);
+        let (dot, _) = s.add_circle([20.0, 10.0], 2.0);
+        let Shapes { regions: r, open, issues, .. } = s.shapes();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(s.regions().0, r);
+        let keys = |v: &[Region]| v.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+        assert!(keys(&open).contains(&format!("{ring}|{mid}")) && keys(&open).contains(&dot.to_string()) && open.len() == 2, "{:?}", keys(&open));
+        // together they fill the rectangle
+        let all: f64 = r.iter().chain(&open).map(|r| r.area).sum();
+        assert!((all - 800.0).abs() < 1e-6, "{all}");
+        // the shape keeps its key when what is round it goes
+        s.curves.retain(|c| ![ring, mid].contains(&c.id));
+        assert_eq!(keys(&s.shapes().open), [dot.to_string()]);
     }
 
     #[test]

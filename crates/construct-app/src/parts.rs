@@ -51,7 +51,7 @@ pub fn region_parts(sc: &Scene, cam: &Camera, size: DVec2, region: Option<&pick:
     let mut out = Vec::new();
     if t.profiles {
         for (f, s) in shown() {
-            for r in &s.regions {
+            for r in s.shapes.picks() {
                 let tri: Vec<[DVec3; 3]> = sketcher::region_triangles(std::slice::from_ref(r)).into_iter().map(|t| t.map(|p| s.frame.to_world(DVec2::new(p[0], p[1])))).collect();
                 if filled(&tri) && seen(&across(&tri)) {
                     out.push(Sel::Sketched { sketch: *f, part: Part::Profile(r.key.clone()) });
@@ -249,7 +249,7 @@ impl App {
             return;
         }
         let (Some((_, sketch, key)), Some(Dialog { kind: FeatureKind::Loft { sections, .. }, .. })) = (found, &mut self.dialog) else { return };
-        let one = sc.sketches[&sketch].regions.len() == 1;
+        let one = sc.sketches[&sketch].shapes.picks().count() == 1;
         match sections.iter().position(|s| s.face.is_none() && s.sketch == sketch) {
             Some(i) if one || sections[i].profile.as_ref() == Some(&key) => drop(sections.remove(i)),
             Some(i) => sections[i].profile = Some(key),
@@ -287,7 +287,7 @@ impl App {
                     painter.line(sketcher::curve_poly(&s.sketch, c).into_iter().filter_map(px).collect(), egui::Stroke::new(3.0, col));
                 }
                 Part::Profile(key) => {
-                    let Some(r) = s.regions.iter().find(|r| r.key == *key) else { continue };
+                    let Some(r) = s.shapes.regions.iter().chain(&s.shapes.open).find(|r| r.key == *key) else { continue };
                     let mut m = egui::Mesh::default();
                     for t in sketcher::region_triangles(std::slice::from_ref(r)) {
                         let [Some(a), Some(b), Some(c)] = t.map(px) else { continue };
@@ -314,7 +314,7 @@ impl App {
         match part {
             Part::Profile(key) => {
                 ui.strong("Profile");
-                if let Some(r) = s.regions.iter().find(|r| r.key == *key) {
+                if let Some(r) = s.shapes.regions.iter().chain(&s.shapes.open).find(|r| r.key == *key) {
                     let u = self.doc.units;
                     ui.label(format!("Area {:.3} {}²", r.area / u.factor().powi(2), u.symbol()));
                 }

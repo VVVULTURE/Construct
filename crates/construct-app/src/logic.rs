@@ -1088,6 +1088,90 @@ fn ruled_stands_on_sketch_curves() {
     assert!(r.a.dialog.is_none() && (area(&r) - 600.0).abs() < 1e-6, "{} {:?}", area(&r), r.a.log);
 }
 
+/// A circle in a rectangle: the disc is a profile like the plate round it, clicked before the tool or after it.
+#[test]
+fn a_shape_within_a_shape_is_picked() {
+    use std::f64::consts::PI;
+    // (the view goes to the first body by itself)
+    let look = |r: &mut Run| {
+        r.a.cam = crate::camera::Camera { target: DVec3::new(20.0, 10.0, 0.0), distance: 120.0, ..r.a.cam.clone() };
+        (0..3).for_each(|_| r.frame(vec![]));
+    };
+    for first in [true, false] {
+        let mut r = Run::new();
+        let mut s = Sketch2d::default();
+        s.add_rectangle([0.0, 0.0], [40.0, 20.0]);
+        let disc = s.add_circle([20.0, 10.0], 5.0).0.to_string();
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: s, projected: vec![] }, index: None }).unwrap();
+        r.shown();
+        look(&mut r);
+        if first {
+            r.click_on(DVec3::new(21.0, 11.0, 0.0));
+            assert!(matches!(&r.a.sel[..], [Sel::Sketched { part: Part::Profile(k), .. }] if *k == disc), "{:?}", r.a.sel);
+        }
+        r.a.run_tool("extrude");
+        r.shown();
+        (0..2).for_each(|_| r.frame(vec![]));
+        look(&mut r);
+        if !first {
+            r.click_on(DVec3::new(21.0, 11.0, 0.0));
+            r.shown();
+        }
+        let Some(Dialog { kind: FeatureKind::Extrude { profiles, extent, .. }, .. }) = &mut r.a.dialog else { panic!("{:?}", r.a.log) };
+        assert_eq!(*profiles, [disc.clone()], "first {first}");
+        *extent = Extent::Distance("4".into());
+        r.a.want += 1;
+        r.shown();
+        let volume = |r: &Run| r.a.scene.as_ref().unwrap().bodies.iter().map(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { m.volume } else { 0.0 }).sum::<f64>();
+        assert!((volume(&r) - 100.0 * PI).abs() < 1e-6, "{first}: {}", volume(&r));
+        // the plate as well, and the hole is gone
+        look(&mut r);
+        r.click_on(DVec3::new(2.0, 2.0, 0.0));
+        r.shown();
+        assert!((volume(&r) - 3200.0).abs() < 1e-6, "{first}: {} {:?}", volume(&r), r.a.dialog.as_ref().map(|d| &d.kind));
+        r.key(egui::Key::Enter, Default::default());
+        r.shown();
+        assert!(r.a.dialog.is_none() && (volume(&r) - 3200.0).abs() < 1e-6, "{:?}", r.a.log);
+    }
+}
+
+/// A plate with a line across and a disc over its edge: each piece is clicked, and what the line parts comes together again.
+#[test]
+fn shapes_between_curves_are_picked() {
+    use std::f64::consts::PI;
+    let look = |r: &mut Run| {
+        r.a.cam = crate::camera::Camera { target: DVec3::new(20.0, 10.0, 0.0), distance: 120.0, ..r.a.cam.clone() };
+        (0..3).for_each(|_| r.frame(vec![]));
+    };
+    let mut r = Run::new();
+    let mut s = Sketch2d::default();
+    s.add_rectangle([0.0, 0.0], [40.0, 20.0]);
+    s.add_line_xy([10.0, 0.0], [10.0, 20.0]);
+    s.add_circle([40.0, 10.0], 6.0);
+    r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: s, projected: vec![] }, index: None }).unwrap();
+    r.shown();
+    look(&mut r);
+    r.a.run_tool("extrude");
+    r.shown();
+    (0..2).for_each(|_| r.frame(vec![]));
+    let volume = |r: &Run| r.a.scene.as_ref().unwrap().bodies.iter().map(|b| if let SceneBodyKind::Solid { mass: Some(m), .. } = &b.kind { m.volume } else { 0.0 }).sum::<f64>();
+    let half = 18.0 * PI;
+    // left of the line; right of it, less half the disc; that half; the half outside
+    let mut want = 0.0;
+    for (at, area) in [([5.0, 10.0], 200.0), ([20.0, 10.0], 600.0 - half), ([37.0, 10.0], half), ([43.0, 10.0], half)] {
+        look(&mut r);
+        r.click_on(DVec3::new(at[0], at[1], 0.0));
+        r.shown();
+        want += 10.0 * area;
+        assert!((volume(&r) - want).abs() < 1e-6 * want, "{at:?}: {} for {want}, {:?}", volume(&r), r.a.scene.as_ref().unwrap().status);
+    }
+    // and one of them out again
+    r.click_on(DVec3::new(5.0, 10.0, 0.0));
+    r.key(egui::Key::Enter, Default::default());
+    r.shown();
+    assert!(r.a.dialog.is_none() && (volume(&r) - want + 2000.0).abs() < 1e-6 * want, "{} {:?}", volume(&r), r.a.log);
+}
+
 /// A skeleton: only its sketch is ticked, and comes as a step of its own that Extrude works on; one undo takes all of it back.
 #[test]
 fn a_sketch_of_another_design_is_brought() {

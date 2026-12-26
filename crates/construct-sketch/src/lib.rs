@@ -5,6 +5,7 @@
 //! Coordinates are in millimetres in the sketch plane. Which plane in 3D a sketch lies on is
 //! the model's business, not this crate's.
 
+mod cells;
 pub mod profile;
 pub mod solve;
 pub mod tools;

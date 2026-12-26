@@ -451,7 +451,23 @@ impl Sketch2d {
 
     /// Where other curves cross `curve`, as sorted parameters strictly inside it.
     fn cuts_on(&self, curve: Id) -> Result<Vec<f64>, String> {
-        let others = self.curves.iter().map(|o| o.id).filter(|o| *o != curve);
+        let others: Vec<Id> = self.curves.iter().map(|o| o.id).filter(|o| *o != curve).collect();
+        self.cuts_by(curve, &others)
+    }
+
+    /// The same as parts of the way along the curve, from 0 to 1; none on a curve that cannot be made.
+    pub(crate) fn cuts_along(&self, curve: Id, others: &[Id]) -> Vec<f64> {
+        let Ok(ts) = self.cuts_by(curve, others) else { return vec![] };
+        let (lo, hi) = match (self.prim(curve), self.nurbs(curve)) {
+            (Ok(p), _) => (0.0, p.span()),
+            (_, Some(n)) => n.domain(),
+            _ => return vec![],
+        };
+        ts.into_iter().map(|t| (t - lo) / (hi - lo)).collect()
+    }
+
+    fn cuts_by(&self, curve: Id, others: &[Id]) -> Result<Vec<f64>, String> {
+        let others = others.iter().copied();
         let mut ts: Vec<f64> = match self.prim(curve) {
             Ok(me) => {
                 let span = me.span();

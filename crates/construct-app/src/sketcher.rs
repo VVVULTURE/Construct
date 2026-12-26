@@ -113,6 +113,8 @@ fn minor_of(c: [f64; 2], a: [f64; 2], w: [f64; 2]) -> f64 {
 }
 
 pub struct SketchEdit {
+    /// See `enclosed`.
+    counted: Option<(Sketch2d, usize, Vec<construct_sketch::profile::SketchIssue>)>,
     pub fid: FeatureId,
     pub original: Sketch2d,
     pub sketch: Sketch2d,
@@ -171,10 +173,21 @@ pub fn fmt_len(v: f64) -> String {
 }
 
 impl SketchEdit {
+    /// How many shapes the drawing encloses, and what is wrong with it. Asked for with every frame, and worked out anew only
+    /// for another drawing.
+    pub fn enclosed(&mut self) -> (usize, Vec<construct_sketch::profile::SketchIssue>) {
+        if self.counted.as_ref().is_none_or(|c| c.0 != self.sketch) {
+            let all = self.sketch.shapes();
+            self.counted = Some((self.sketch.clone(), all.picks().count(), all.issues));
+        }
+        self.counted.as_ref().map(|c| (c.1, c.2.clone())).unwrap_or_default()
+    }
+
     pub fn new(fid: FeatureId, sketch: Sketch2d, frame: Frame3, exact: bool, is_new: bool) -> Self {
         SketchEdit {
             fid,
             original: sketch.clone(),
+            counted: None,
             settled: (sketch.clone(), None),
             back: vec![],
             ahead: vec![],

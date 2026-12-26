@@ -2862,6 +2862,19 @@ impl App {
     }
 
     fn dialog_pick(&mut self, hit: Option<Hit>, px: DVec2) {
+        // what the feature makes lies over the profiles it is made from: those are taken through it
+        if self.dialog.as_ref().is_some_and(|d| d.field == Field::Profiles) && hit.as_ref().and_then(|h| self.hit_to_sel(h)).is_some_and(|s| self.own_result(&s)) {
+            let was = self.dialog.as_ref().map(|d| d.kind.clone());
+            self.pick_for_dialog(None, px);
+            if self.dialog.as_ref().map(|d| &d.kind) == was.as_ref() {
+                self.info("That is what this feature makes: it cannot also be made from it.");
+            }
+            return;
+        }
+        self.pick_for_dialog(hit, px);
+    }
+
+    fn pick_for_dialog(&mut self, hit: Option<Hit>, px: DVec2) {
         if let Some(s) = hit.as_ref().and_then(|h| self.hit_to_sel(h))
             && self.flanged_again(&s)
         {
@@ -3033,7 +3046,7 @@ impl App {
                     .to_local(o + dir * ((ss.frame.origin - o).dot(n) / den));
                 // the smallest region containing the point
                 let mut best: Option<(f64, String)> = None;
-                for r in &ss.regions {
+                for r in ss.shapes.picks() {
                     if construct_sketch::profile::point_in_polygon([p.x, p.y], &r.outer.polygon())
                         && !r.holes.iter().any(|h| {
                             construct_sketch::profile::point_in_polygon([p.x, p.y], &h.polygon())
@@ -3897,7 +3910,7 @@ impl App {
             for (fid, ss) in &s.sketches {
                 let key = Arc::as_ptr(ss) as usize;
                 if self.profile_tris.get(fid).is_none_or(|(k, _)| *k != key) {
-                    self.profile_tris.insert(*fid, (key, Arc::new(sketcher::region_triangles(&ss.regions))));
+                    self.profile_tris.insert(*fid, (key, Arc::new(sketcher::region_triangles(&ss.shapes.picks().cloned().collect::<Vec<_>>()))));
                 }
             }
         }
@@ -3987,8 +4000,8 @@ impl App {
             | FeatureKind::Patch { sketch, profiles } = &d.kind
                 && let Some(ss) = s.sketches.get(sketch)
             {
-                for r in &ss.regions {
-                    let on = profiles.is_empty() || profiles.contains(&r.key);
+                for r in ss.shapes.picks() {
+                    let on = ss.shapes.chosen(profiles).any(|c| c.key == r.key);
                     let col = if on {
                         Color32::from_rgb(255, 160, 40)
                     } else {
@@ -4628,7 +4641,7 @@ impl App {
             let Some(ss) = sc.sketches.get(sketch) else { return };
             // area-weighted centre of the chosen profiles
             let (mut cx, mut cy, mut a) = (0.0, 0.0, 0.0);
-            for rg in ss.regions.iter().filter(|r| profiles.is_empty() || profiles.contains(&r.key)) {
+            for rg in ss.shapes.chosen(profiles) {
                 cx += rg.centroid[0] * rg.area;
                 cy += rg.centroid[1] * rg.area;
                 a += rg.area;
@@ -8237,8 +8250,8 @@ impl App {
                 );
             }
         }
-        let (regions, issues) = se.sketch.regions();
-        ui.label(format!("{} closed profile(s)", regions.len()));
+        let (count, issues) = se.enclosed();
+        ui.label(format!("{count} closed profile(s)"));
         for i in issues.iter().take(4) {
             ui.label(
                 RichText::new(i.to_string())
@@ -11189,8 +11202,8 @@ fn region_under_ray(ss: &construct_model::engine::SolvedSketch, o: DVec3, dir: D
         return None;
     }
     let p = ss.frame.to_local(o + dir * t);
-    ss.regions
-        .iter()
+    ss.shapes
+        .picks()
         .filter(|r| point_in_polygon([p.x, p.y], &r.outer.polygon()) && !r.holes.iter().any(|h| point_in_polygon([p.x, p.y], &h.polygon())))
         .min_by(|a, b| a.area.total_cmp(&b.area))
         .map(|r| (t, r.key.clone()))

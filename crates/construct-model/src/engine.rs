@@ -101,6 +101,8 @@ pub struct SolvedSketch {
     pub sketch: construct_sketch::Sketch2d,
     pub report: SolveReport,
     pub regions: Vec<Region>,
+    /// With what can only be picked, see `Sketch2d::shapes`.
+    pub shapes: construct_sketch::profile::Shapes,
     pub issues: Vec<SketchIssue>,
 }
 
@@ -3950,7 +3952,7 @@ impl Engine {
         } else {
             let mut v = Vec::new();
             for k in keys {
-                match s.regions.iter().find(|r| &r.key == k) {
+                match s.shapes.chosen(keys).find(|r| &r.key == k) {
                     Some(r) => v.push(r),
                     None => {
                         return Err(format!(
@@ -3961,6 +3963,9 @@ impl Engine {
             }
             v
         };
+        if chosen.is_empty() && !s.shapes.open.is_empty() {
+            return Err("the curves of the sketch meet at branches, so it has no profile that is meant by itself: click the shapes between them that you want".into());
+        }
         if chosen.is_empty() {
             return Err("the sketch has no closed profile (Extrude can make a thin wall along open lines)".into());
         }
@@ -4086,7 +4091,8 @@ impl Engine {
                     }
                     _ => {}
                 }
-                let (regions, issues) = s.regions();
+                let shapes = s.shapes();
+                let (regions, issues) = (shapes.regions.clone(), shapes.issues.clone());
                 for i in &issues {
                     status.warnings.push(i.to_string());
                 }
@@ -4097,6 +4103,7 @@ impl Engine {
                         sketch: s,
                         report,
                         regions,
+                        shapes,
                         issues,
                     }),
                 );
@@ -4408,7 +4415,7 @@ impl Engine {
                 let start = if faces.is_empty() {
                     let s = &st.sketches[sketch];
                     let (mut c, mut area) = (DVec2::ZERO, 0.0);
-                    for r in s.regions.iter().filter(|r| profiles.is_empty() || profiles.contains(&r.key)) {
+                    for r in s.shapes.chosen(profiles) {
                         c += DVec2::from(r.centroid) * r.area;
                         area += r.area;
                     }
@@ -5277,9 +5284,9 @@ impl Engine {
                 }
                 let turn = if turn.trim().is_empty() { 0.0 } else { Self::ang(ev, turn)? };
                 // the middle of the profiles by their area, which a turn leaves in its place
-                let of = &st.sketches[sketch].regions;
+                let of = &st.sketches[sketch];
                 let (mut c, mut all) = (DVec2::ZERO, 0.0);
-                for r in of.iter().filter(|r| profiles.is_empty() || profiles.contains(&r.key)) {
+                for r in of.shapes.chosen(profiles) {
                     c += DVec2::from(r.centroid) * r.area;
                     all += r.area;
                 }

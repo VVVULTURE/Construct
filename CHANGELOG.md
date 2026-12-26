@@ -277,6 +277,8 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 
 ### Sketcher
 
+* Every enclosed shape of a sketch can be clicked as a profile: the circle in a rectangle, the parts of a plate with a line across, and what lies between curves that cross. Click several, and they come out as one. With no profile picked, a sketch is taken as before.
+* Fixed: while Extrude, Revolve and other tools showed their preview, a profile under it could not be clicked.
 * New tools: centre rectangle, 3-point circle and arc, regular polygon, slot, fillet, chamfer, trim, break, offset, mirror and circular pattern.
 
 * Pipe (solid or hollow) and Rib.
