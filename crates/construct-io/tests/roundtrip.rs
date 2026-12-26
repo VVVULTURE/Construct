@@ -2023,6 +2023,25 @@ fn single_faces_have_appearances_of_their_own() {
     assert!(doc.face_looks.is_empty());
     h.apply(&mut doc, &Command::ApplyConfiguration { name: "Red top".into() }).unwrap();
     shown(&doc, 45.0);
+    // with the history baked, or done without from here on, the top is red still: the faces keep their names
+    for direct in [false, true] {
+        let mut d = doc.clone();
+        let mut e = engine();
+        let cmds = if direct {
+            Command::SetDirect { on: true }.apply(&mut d).unwrap();
+            let s = e.recompute(&d);
+            construct_io::settle_commands(&mut e, &s, &d).unwrap().into_iter().collect()
+        } else {
+            let s = e.recompute(&d);
+            construct_io::bake_commands(&mut e, &s, &d).unwrap()
+        };
+        History::new().apply_all(&mut d, "Bake", &cmds).unwrap();
+        assert!(d.features.len() == 1 && matches!(d.features[0].kind, FeatureKind::Base { .. }) && d.face_looks == doc.face_looks && !d.face_looks.is_empty(), "{direct}: {:?}", d.features);
+        shown(&d, 45.0);
+        let p = p.with_file_name("baked.construct");
+        construct_io::save(&d, &p).unwrap();
+        shown(&construct_io::load(&p).unwrap(), 45.0);
+    }
     // a colour out of range is refused, and one undo takes a look off again
     let before = doc.clone();
     let bad = construct_model::look::Look { rgb: [2.0, 0.0, 0.0], ..red.clone() };
