@@ -157,7 +157,7 @@ pub use thickness::{Thickness, thickness, thickness_of_shape};
 pub use tight::{FaceBoundsEdges, extent_along, face_bounds, face_bounds_sharing, tight_bounds};
 pub use upgrade::{
     UnifyOptions, merge_edges, reduce_tolerances, same_domain, unify_same_domain,
-    unify_same_domain_around, unify_same_domain_with, unify_same_domain_within,
+    unify_same_domain_around, unify_same_domain_with, unify_pieces, unify_same_domain_within,
 };
 // The healing's and the many-operand union's side of the upgrade: edges
 // joined at named vertices only, an edge's measured deviation, and the map

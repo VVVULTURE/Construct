@@ -35,9 +35,12 @@ pub(super) struct Curved {
 /// The carrier of a face on a cylinder, cone, sphere, torus or extrusion,
 /// or `None` for any other face, a face placed by a scaling, or one whose
 /// boundary is not all pcurves or seams on its surface.
+/// (Construct: where `any`, a face on any surface: see
+/// [`super::unify_pieces`].)
 pub(super) fn carrier_of(
     model: &Model,
     face: &Shape,
+    any: bool,
     tol: Tolerances,
 ) -> OgeomResult<Option<Curved>> {
     let Some(NodeData::Face(data)) = model.node(face).map(|n| n.data().clone()) else {
@@ -46,7 +49,7 @@ pub(super) fn carrier_of(
     let Some(surface) = model.geometry().surface(data.surface).cloned() else {
         return Ok(None);
     };
-    if !matches!(
+    if !any && !matches!(
         surface,
         SurfaceGeometry::Cylinder(_)
             | SurfaceGeometry::Cone(_)
@@ -227,7 +230,14 @@ fn chart_map_of(from: &Curved, to: &Curved, tol: Tolerances) -> Option<(ChartMap
     use SurfaceGeometry as S;
     let close = |a: f64, b: f64| (a - b).abs() <= tol.confusion();
     let mut plain = true;
+    let placed_alike = || {
+        [Point::ORIGIN, Point::ORIGIN + Vector::X, Point::ORIGIN + Vector::Y, Point::ORIGIN + Vector::Z]
+            .iter()
+            .all(|p| from.placement.apply(*p) == to.placement.apply(*p))
+    };
     let map = match (&from.surface, &to.surface) {
+        // (Construct: two pieces of one surface)
+        _ if from.id == to.id && placed_alike() => return Some((ChartMap::IDENTITY, true)),
         (S::Cylinder(a), S::Cylinder(b)) => {
             let (a, b) = (a.cylinder(), b.cylinder());
             if !close(a.radius(), b.radius()) {
@@ -386,7 +396,8 @@ fn world_point(c: &Curved, at: Point2, tol: Tolerances) -> Option<Point> {
         SurfaceGeometry::Extrusion(s) => {
             s.curve().point_at(at.x, tol).ok()? + s.direction().vector() * at.y
         }
-        _ => return None,
+        // (Construct: only of a piece, see `carrier_of`)
+        other => other.point_at(at.x, at.y, tol).ok()?,
     };
     Some(c.placement.apply(local))
 }

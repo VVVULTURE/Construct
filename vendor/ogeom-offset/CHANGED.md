@@ -125,3 +125,12 @@ rest far away. The border was then said to be loose by up to 13 mm, and sewing w
 nothing was made ("the cornered loft did not close"), and once a body with two of its six faces missing. Where a search ends
 further away than the border is known to lie, the whole wall is searched. The test is
 `a_sweep_grows_along_a_line_and_an_arc` in `construct-model/tests/lofts.rs`.
+
+Pieces of one wall (`walls_of`, `edge_within_wall` in `src/shape.rs`; `moved_free_form` in `src/freeform.rs`). Two faces on one
+cone or free-form surface that move alike get one moved surface, and the edge between them is moved within it. Each had a fit
+of its own, and the two, the same all over, were cut against each other for the edge: refused, often after minutes. Their
+boundaries are read as those of seamed faces are, so that both have one trace of the edge.
+
+What goes all round a closed wall is fitted over one turn, no more, so that the moved wall closes too. The fit ran on by a
+fiftieth past the seam on each side: a point beside the seam had two places in it, and a turned round bar could not be
+hollowed at all ("the curve does not close"). The tests are in `construct-kernel-ogeom/tests/divided.rs`.

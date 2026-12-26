@@ -138,9 +138,76 @@ pub fn unify_same_domain_within(
         model,
         shape,
         &groups.concat(),
-        |model, shape, parts| unify_own(model, shape, Some(parts), Some(&sizes), tol),
+        |model, shape, parts| unify_own(model, shape, Some(parts), Some(&sizes), false, tol),
         |(built, _)| &mut built.history,
     )
+}
+
+/// Construct: [`unify_same_domain_within`] for the pieces one face was divided into, whatever surface it is on: a B-spline
+/// wall cut in two is one wall again. Two faces on different surfaces of no plain kind are never one, however alike.
+///
+/// # Errors
+///
+/// As [`unify_same_domain`].
+pub fn unify_pieces(
+    model: &mut Model,
+    shape: &Shape,
+    groups: &[Vec<Shape>],
+    tol: Tolerances,
+) -> OgeomResult<(Built, usize)> {
+    let sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+    crate::on_own_nodes_with(
+        model,
+        shape,
+        &groups.concat(),
+        |model, shape, parts| {
+            let mut parts_left = parts;
+            for n in &sizes {
+                let (group, rest) = parts_left.split_at(*n);
+                on_one_surface(model, group)?;
+                parts_left = rest;
+            }
+            unify_own(model, shape, Some(parts), Some(&sizes), true, tol)
+        },
+        |(built, _)| &mut built.history,
+    )
+}
+
+/// Construct: faces on equal copies of one surface, on the first one's: a face divided twice has pieces on two.
+fn on_one_surface(model: &mut Model, faces: &[Shape]) -> OgeomResult<()> {
+    let on = |model: &Model, face: &Shape| {
+        model.node(face).and_then(|n| n.data().as_face()).map(|d| d.surface)
+    };
+    let Some(keep) = faces.first().and_then(|f| on(model, f)) else {
+        return Ok(());
+    };
+    let copies: FastSet<SurfaceId> = faces
+        .iter()
+        .filter_map(|f| on(model, f))
+        .filter(|s| *s != keep && model.geometry().surface(*s) == model.geometry().surface(keep))
+        .collect();
+    if copies.is_empty() {
+        return Ok(());
+    }
+    for face in faces {
+        for edge in explore_unique(model, face, ShapeType::Edge)? {
+            if let Some(NodeData::Edge(data)) = model.node_mut(&edge).map(|n| n.data_mut()) {
+                for r in &mut data.representations {
+                    if let EdgeRepr::PCurve { surface, .. } | EdgeRepr::Seam { surface, .. } = r
+                        && copies.contains(surface)
+                    {
+                        *surface = keep;
+                    }
+                }
+            }
+        }
+        if let Some(NodeData::Face(data)) = model.node_mut(face).map(|n| n.data_mut())
+            && copies.contains(&data.surface)
+        {
+            data.surface = keep;
+        }
+    }
+    Ok(())
 }
 
 /// Whether faces `a` and `b` lie on one carrier facing one way: the pair
@@ -153,7 +220,7 @@ pub fn unify_same_domain_within(
 /// As the model's own readers, where a face does not resolve in `model`.
 pub fn same_domain(model: &Model, a: &Shape, b: &Shape, tol: Tolerances) -> OgeomResult<bool> {
     Ok(
-        match (carrier_of(model, a, tol)?, carrier_of(model, b, tol)?) {
+        match (carrier_of(model, a, false, tol)?, carrier_of(model, b, false, tol)?) {
             (Some(a), Some(b)) => same_carrier(&a, &b, tol),
             _ => false,
         },
@@ -173,7 +240,7 @@ fn unify(
         model,
         shape,
         around.unwrap_or_default(),
-        |model, shape, parts| unify_own(model, shape, around.map(|_| parts), None, tol),
+        |model, shape, parts| unify_own(model, shape, around.map(|_| parts), None, false, tol),
         |(built, _)| &mut built.history,
     )
 }
@@ -183,6 +250,7 @@ fn unify_own(
     shape: &Shape,
     around: Option<&[Shape]>,
     groups: Option<&[usize]>,
+    any: bool,
     tol: Tolerances,
 ) -> OgeomResult<(Built, usize)> {
     let faces = explore_unique(model, shape, ShapeType::Face)?;
@@ -218,7 +286,7 @@ fn unify_own(
             }
             while let Some(i) = queue.pop() {
                 if let ogeom_core::collections::hash_map::Entry::Vacant(slot) = carriers.entry(i) {
-                    slot.insert(carrier_of(model, &faces[i], tol)?);
+                    slot.insert(carrier_of(model, &faces[i], any, tol)?);
                 }
                 for edge in explore_unique(model, &faces[i], ShapeType::Edge)? {
                     for &j in edge_users.get(&edge.node()).map_or(&[][..], Vec::as_slice) {
@@ -228,7 +296,7 @@ fn unify_own(
                         if let ogeom_core::collections::hash_map::Entry::Vacant(slot) =
                             carriers.entry(j)
                         {
-                            slot.insert(carrier_of(model, &faces[j], tol)?);
+                            slot.insert(carrier_of(model, &faces[j], any, tol)?);
                         }
                         if let (Some(Some(ci)), Some(Some(cj))) =
                             (carriers.get(&i), carriers.get(&j))
@@ -253,7 +321,7 @@ fn unify_own(
             ogeom_core::progress::checkpoint()?;
         }
         carriers.push(if playing {
-            carrier_of(model, face, tol)?
+            carrier_of(model, face, any, tol)?
         } else {
             None
         });
@@ -777,12 +845,17 @@ fn same_plain_carrier(a: &Carrier, b: &Carrier, tol: Tolerances) -> bool {
 }
 
 /// The carrier of a face, if it lies on one.
-fn carrier_of(model: &Model, face: &Shape, tol: Tolerances) -> OgeomResult<Option<Carrier>> {
+fn carrier_of(
+    model: &Model,
+    face: &Shape,
+    any: bool,
+    tol: Tolerances,
+) -> OgeomResult<Option<Carrier>> {
     let Some(NodeData::Face(data)) = model.node(face).map(|n| n.data().clone()) else {
         return Ok(None);
     };
     let Some(SurfaceGeometry::Plane(p)) = model.geometry().surface(data.surface) else {
-        return Ok(curved::carrier_of(model, face, tol)?.map(Carrier::Curved));
+        return Ok(curved::carrier_of(model, face, any, tol)?.map(Carrier::Curved));
     };
     let stored = p.plane();
     let placement = face.transform(model.datums())?;

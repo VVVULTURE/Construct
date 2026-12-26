@@ -200,6 +200,56 @@ pub(crate) fn walls_in_one(m: &mut Model, solid: &Shape) -> OgeomResult<Option<B
     Ok(Some(Built::new(whole, history)))
 }
 
+/// The pieces a face was divided into in one again, whatever surface they are on. None where no face is divided.
+pub(crate) fn pieces_in_one(m: &mut Model, solid: &Shape) -> OgeomResult<Option<Built>> {
+    let mut groups: Vec<(SurfaceId, Vec<Shape>)> = vec![];
+    for f in ogeom::topo::explore_unique(m, solid, ShapeType::Face)? {
+        let Some(on) = m.node(&f).and_then(|n| n.data().as_face()).map(|d| d.surface) else { continue };
+        match groups.iter_mut().find(|g| g.0 == on || m.geometry().surface(g.0) == m.geometry().surface(on)) {
+            Some(g) => g.1.push(f),
+            None => groups.push((on, vec![f])),
+        }
+    }
+    groups.retain(|g| g.1.len() > 1);
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let groups: Vec<Vec<Shape>> = groups.into_iter().map(|g| g.1).collect();
+    let (built, joined) = ogeom_algo::unify_pieces(m, solid, &groups, T)?;
+    if joined == 0 {
+        return Ok(None);
+    }
+    same_curves_once(m, &built.shape)?;
+    Ok(Some(built))
+}
+
+/// Edges on equal copies of one curve, on that curve: the pieces of an edge that was cut each have their own, and are taken
+/// for one again only where they share it.
+fn same_curves_once(m: &mut Model, s: &Shape) -> OgeomResult<()> {
+    let (mut curves, mut traces) = (vec![], vec![]);
+    for e in ogeom::topo::explore_unique(m, s, ShapeType::Edge)? {
+        let Some(mut data) = m.node(&e).and_then(|n| n.data().as_edge()).cloned() else { continue };
+        let store = m.geometry();
+        for r in &mut data.representations {
+            match r {
+                EdgeRepr::Curve3d { curve, .. } => match curves.iter().find(|c| store.curve(**c) == store.curve(*curve)) {
+                    Some(c) => *curve = *c,
+                    None => curves.push(*curve),
+                },
+                EdgeRepr::PCurve { curve, surface, .. } => match traces.iter().find(|c: &&(SurfaceId, _)| c.0 == *surface && store.pcurve(c.1) == store.pcurve(*curve)) {
+                    Some(c) => *curve = c.1,
+                    None => traces.push((*surface, *curve)),
+                },
+                _ => {}
+            }
+        }
+        if let Some(NodeData::Edge(d)) = m.node_mut(&e).map(|n| n.data_mut()) {
+            **d = data;
+        }
+    }
+    Ok(())
+}
+
 /// A face on a cylinder, plainly placed: its surface and how blurred it is.
 fn round_face(m: &Model, face: &Shape) -> Option<(SurfaceId, ogeom::geom::CylinderSurface, ogeom::core::Tolerance)> {
     let data = m.node(face)?.data().as_face()?;

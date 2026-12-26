@@ -21,7 +21,7 @@ use glam::{DMat4, DVec2, DVec3};
 use ogeom::algo::{Built, History};
 use ogeom::core::Tolerances;
 use ogeom::geom::{Curve, SurfaceGeometry};
-use ogeom::math::{Axis, Direction, Frame, Point, Vector};
+use ogeom::math::{Axis, Direction, Frame, Point, Point2, Vector};
 use ogeom::mesh::Deflection;
 use ogeom::topo::{Model, PartnerKey, SameKey, Shape, ShapeType, explore_unique};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -543,6 +543,7 @@ impl OgeomSession {
 
     /// Where two pieces of one face are sewn, the edge between them has its trace on their surface from both of them, the same
     /// one twice. One is enough: a piece of a cone cut again over the seam was taken for one that does not close in its chart.
+    /// Nor is one a turn over of use to anybody: every face reads the first.
     fn one_trace_each(&mut self, shape: &Shape) -> KResult<()> {
         use ogeom::geom::Curve2d as _;
         use ogeom::topo::{EdgeRepr, NodeData};
@@ -551,10 +552,15 @@ impl OgeomSession {
             let traces: Vec<_> = data.representations.iter().enumerate().filter_map(|(i, r)| if let EdgeRepr::PCurve { curve, range, surface, location } = r { Some((i, *curve, *range, *surface, location.clone())) } else { None }).collect();
             let same = |a: ogeom::topo::PCurveId, b: ogeom::topo::PCurveId, range: (f64, f64)| {
                 let (Some(a), Some(b)) = (self.model.geometry().pcurve(a), self.model.geometry().pcurve(b)) else { return false };
-                (0..=8).all(|k| {
+                // (or as far apart all along: a turn round the surface)
+                let off = |k: i32| {
                     let t = range.0 + (range.1 - range.0) * f64::from(k) / 8.0;
-                    matches!((a.point_at(t, T), b.point_at(t, T)), (Ok(p), Ok(q)) if p.distance(q) <= T.parametric())
-                })
+                    match (a.point_at(t, T), b.point_at(t, T)) {
+                        (Ok(p), Ok(q)) => Some(q - p),
+                        _ => None,
+                    }
+                };
+                off(0).is_some_and(|by| (0..=8).all(|k| off(k).is_some_and(|d| (d - by).magnitude() <= T.parametric())))
             };
             let mut spare = Vec::new();
             for (n, b) in traces.iter().enumerate() {
@@ -917,8 +923,12 @@ impl OgeomSession {
         in_edges: &[(Shape, u32)],
     ) -> KResult<OpOut> {
         let mut lineage = self.lineage(&built.shape, &built.history, in_faces, in_edges)?;
-        if self.runs_twice_on_one_curve(&built.shape)? {
+        let apart = self.a_turn_apart(&built.shape)?;
+        if apart || self.runs_twice_on_one_curve(&built.shape)? {
             ogeom::algo::join_seam_columns(&mut self.model, &built.shape, T).map_err(err)?;
+            if apart {
+                self.one_trace_each(&built.shape)?;
+            }
             // what other bodies hold as well was copied for that: the same faces in the same order
             for (known, f) in lineage.faces.iter_mut().zip(self.faces_of(&built.shape)?) {
                 known.0 = self.intern(&f);
@@ -932,6 +942,27 @@ impl OgeomSession {
             lineage,
             warnings: Vec::new(),
         })
+    }
+
+    /// Whether an edge between two pieces of one closed wall has a trace for each of them, a turn or so apart: a cut lays out
+    /// the rings of the two for itself. Both pieces would read the first.
+    fn a_turn_apart(&self, s: &Shape) -> KResult<bool> {
+        use ogeom::geom::Curve2d as _;
+        use ogeom::topo::EdgeRepr;
+        for e in explore_unique(&self.model, s, ShapeType::Edge).map_err(err)? {
+            let Some(data) = self.model.node(&e).and_then(|n| n.data().as_edge()) else { continue };
+            let mut met: Vec<(ogeom::topo::SurfaceId, &ogeom::topo::Location, Point2)> = vec![];
+            for repr in &data.representations {
+                let EdgeRepr::PCurve { curve, surface, location, range } = repr else { continue };
+                let Some(at) = self.model.geometry().pcurve(*curve) else { continue };
+                let at = at.point_at((range.0 + range.1) / 2.0, T).map_err(err)?;
+                if met.iter().any(|m| m.0 == *surface && m.1 == location && m.2.distance(at) > 1.0) {
+                    return Ok(true);
+                }
+                met.push((*surface, location, at));
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a face goes along an edge there and back, as a ring does along its seam, and has only
@@ -1827,7 +1858,13 @@ impl OgeomSession {
             Ok(built) => return Ok(built),
             Err(e) => err(e),
         };
-        let way = seams::walls_in_one(&mut self.model, s).ok().flatten();
+        let mut way = seams::walls_in_one(&mut self.model, s).ok().flatten();
+        if let Ok(Some(next)) = seams::pieces_in_one(&mut self.model, way.as_ref().map_or(s, |w| &w.shape)) {
+            way = Some(match way {
+                Some(way) => Built::new(next.shape, way.history.then(&next.history)),
+                None => next,
+            });
+        }
         let Ok((mut one, _)) = ogeom::heal::unify_same_domain(&mut self.model, way.as_ref().map_or(s, |w| &w.shape), T) else { return Err(refused) };
         if let Some(way) = way {
             one = Built::new(one.shape, way.history.then(&one.history));

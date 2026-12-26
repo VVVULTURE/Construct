@@ -35,6 +35,8 @@ const SAMPLES: u32 = 24;
 /// The parallel of `face`'s free-form `surface` at `amount` along the
 /// face's outward side (`sign` relating it to the surface's own normal),
 /// opened by `reach` in space past the face so moved neighbours meet it.
+/// Construct: `beside` are other faces of the same wall, moved as this one
+/// is, which the fit covers too.
 /// Where `continued`, an opened fit that fails is asked again turning only
 /// at the face's own corners before the reach is narrowed. Returns the fit
 /// and its measured deviation.
@@ -49,6 +51,7 @@ const SAMPLES: u32 = 24;
 pub(crate) fn moved_free_form(
     model: &Model,
     face: &Shape,
+    beside: &[Shape],
     surface: &SurfaceGeometry,
     (sign, amount): (f64, f64),
     reach: f64,
@@ -67,7 +70,27 @@ pub(crate) fn moved_free_form(
     let Some(NodeData::Face(data)) = model.node(face).map(|n| n.data()) else {
         ogeom_bail!(Construction, "face node holds no face data");
     };
-    let own = face_window(model, face, surface, data.natural_restriction, tol)?;
+    let mut own = face_window(model, face, surface, data.natural_restriction, tol)?;
+    for other in beside {
+        let Some(NodeData::Face(data)) = model.node(other).map(|n| n.data()) else {
+            ogeom_bail!(Construction, "face node holds no face data");
+        };
+        let ((u0, u1), (v0, v1)) =
+            face_window(model, other, surface, data.natural_restriction, tol)?;
+        own.0 = (own.0.0.min(u0), own.0.1.max(u1));
+        own.1 = (own.1.0.min(v0), own.1.1.max(v1));
+    }
+    // Construct: what goes all round a closed wall is on a closed one again:
+    // the fit covers one turn, no more, and its ends meet. An overlap would
+    // give each point beside the seam two places in the chart, and a rim
+    // would not close.
+    let ((ua, ub), (va, vb)) = base.domain();
+    if base.is_closed_u(tol) && own.0.1 - own.0.0 >= ub - ua {
+        own.0 = (ua, ub);
+    }
+    if base.is_closed_v(tol) && own.1.1 - own.1.0 >= vb - va {
+        own.1 = (va, vb);
+    }
     crate::thick::folds_within(base, total, amount, own, tol)?;
 
     let target = tol.approximation();

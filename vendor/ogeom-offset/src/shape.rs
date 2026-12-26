@@ -1777,7 +1777,9 @@ fn rebuilt_in(
     let span = ogeom_algo::shape_bounds(model, solid, tol)?.diagonal();
     let mut prepared: Vec<Prepared> = Vec::with_capacity(faces.len());
     let mut went: Vec<bool> = Vec::with_capacity(faces.len());
-    for face in &faces {
+    // Construct: the pieces a wall is divided into, by the first of each.
+    let walls = walls_of(model, &faces, amount_of, instead_of)?;
+    for (at, face) in faces.iter().enumerate() {
         let amount = amount_of(face);
         let Some(node) = model.node(face) else {
             ogeom_bail!(Dangling, "face is not in this model");
@@ -1929,10 +1931,20 @@ fn rebuilt_in(
                     )?
                     .into()
                 }
+                // (Construct: the first piece's fit covers the wall)
+                _ if walls[at] < at => {
+                    fit_deviation = prepared[walls[at]].fit_deviation;
+                    prepared[walls[at]].surface.clone()
+                }
                 free_form => {
+                    let beside: Vec<Shape> = (at + 1..faces.len())
+                        .filter(|k| walls[*k] == at)
+                        .map(|k| faces[k].clone())
+                        .collect();
                     let (fitted, deviation) = crate::freeform::moved_free_form(
                         model,
                         face,
+                        &beside,
                         free_form,
                         (sign, amount),
                         grow,
@@ -2387,7 +2399,13 @@ fn rebuilt_in(
                 if !matches!(prepared[sides[0]].surface, SurfaceGeometry::BSpline(_))
                     && !matches!(prepared[sides[1]].surface, SurfaceGeometry::BSpline(_)) =>
             {
-                moved_circle(
+                // (Construct: two pieces of one wall touch along all of it)
+                let found = if walls[sides[0]] == walls[sides[1]] {
+                    tangent_circle
+                } else {
+                    moved_circle
+                };
+                found(
                     &c.circle(),
                     range,
                     &prepared[sides[0]].surface,
@@ -2636,7 +2654,26 @@ fn rebuilt_in(
                 // kept and trimmed between the re-solved ends. The section's
                 // stated slop widens the edge; nothing pretends the fit is
                 // exact.
-                let nearly_tangent = if near {
+                // Construct: two pieces of one wall meet all over; the edge
+                // between them goes along with the wall.
+                let within = if walls[sides[0]] == walls[sides[1]] {
+                    edge_within_wall(
+                        model,
+                        &edge,
+                        &forward,
+                        (&curve, range),
+                        (sides[0], sides[1]),
+                        &prepared,
+                        &constraint,
+                        &new_vertices,
+                        tol,
+                    )?
+                } else {
+                    None
+                };
+                let nearly_tangent = if within.is_some() {
+                    within
+                } else if near {
                     near_tangent_edge(
                         model,
                         &edge,
@@ -2914,7 +2951,10 @@ fn rebuilt_in(
     // Faces: bands wholesale, everything else wire by wire with exact
     // pcurves on the moved surface.
     let mut rebuilt_faces: Vec<Shape> = Vec::with_capacity(prepared.len());
-    for prep in &prepared {
+    for (at, prep) in prepared.iter().enumerate() {
+        // Construct: two pieces of one wall read the edge between them alike.
+        // Traces laid out ring by ring can stand a whole turn apart there.
+        let divided = (0..prepared.len()).any(|k| k != at && walls[k] == walls[at]);
         let built = if let (true, SurfaceGeometry::Torus(t)) = (prep.whole_torus, &prep.surface) {
             // The moved torus whole, built as a torus primitive's face is:
             // nothing but its seams bounds it, and the wire assembly has no
@@ -2969,7 +3009,7 @@ fn rebuilt_in(
                 }
                 wires.push(edges);
             }
-            let face = if face_uses.values().any(|c| *c >= 2) {
+            let face = if divided || face_uses.values().any(|c| *c >= 2) {
                 // A seam in a wire-assembled face: a band a boolean split
                 // into arc rings. Every ordinary pcurve is recomputed on the
                 // moved surface; the seam's columns carry over, which the
@@ -3960,6 +4000,137 @@ fn near_tangent_edge(
                  leave between them"
             );
         }
+        return Ok(None);
+    }
+    if miss > tol.confusion() {
+        for v in [&v_from, &v_to] {
+            model.widen(v, ogeom_core::Tolerance::new_in(miss * 2.0, tol)?)?;
+        }
+    }
+    let built = make_edge_between(model, moved, (t0, t1), &v_from, &v_to, tol)?.shape;
+    if slop > tol.confusion() {
+        model.widen(&built, ogeom_core::Tolerance::new_in(slop, tol)?)?;
+    }
+    Ok(Some(built))
+}
+
+/// Construct: for each face the first one that is a piece of the same wall:
+/// on the same surface at the same place, and moved the same way by as much.
+/// Itself where there is none, and for a plane or a cylinder, whose pieces
+/// have edges of their own family.
+fn walls_of(
+    model: &Model,
+    faces: &[Shape],
+    amount_of: &dyn Fn(&Shape) -> f64,
+    instead_of: &dyn Fn(&Shape) -> Option<SurfaceGeometry>,
+) -> OgeomResult<Vec<usize>> {
+    let mut firsts: Vec<usize> = Vec::with_capacity(faces.len());
+    for (i, face) in faces.iter().enumerate() {
+        let on = |f: &Shape| {
+            model
+                .node(f)
+                .and_then(|n| n.data().as_face())
+                .map(|d| (d.surface, d.location.clone()))
+        };
+        let Some(own) = on(face) else {
+            ogeom_bail!(Construction, "face node holds no face data");
+        };
+        let plain = matches!(
+            model.geometry().surface(own.0),
+            Some(SurfaceGeometry::Plane(_) | SurfaceGeometry::Cylinder(_))
+        );
+        let amount = amount_of(face);
+        let first = if plain || amount == 0.0 || instead_of(face).is_some() {
+            None
+        } else {
+            (0..i).find(|&k| {
+                firsts[k] == k
+                    && on(&faces[k]).is_some_and(|other| {
+                        other.1 == own.1
+                            && (other.0 == own.0
+                                || model.geometry().surface(other.0)
+                                    == model.geometry().surface(own.0))
+                    })
+                    && faces[k].location() == face.location()
+                    && faces[k].orientation() == face.orientation()
+                    && (amount_of(&faces[k]) - amount).abs() <= f64::EPSILON * amount.abs()
+                    && instead_of(&faces[k]).is_none()
+            })
+        };
+        firsts.push(first.unwrap_or(i));
+    }
+    Ok(firsts)
+}
+
+/// Construct: the edge between two pieces of one wall, moved along the
+/// wall's normal point by point, its ends carried to the re-solved corners,
+/// and laid on the moved wall. The edge and its ends own how far the fit
+/// stands off the wall. `None` where a point has no normal, or the fit
+/// misses the share of the move a nearly tangent rebuild is held to.
+#[allow(clippy::too_many_arguments, reason = "the rebuild's shared state")]
+fn edge_within_wall(
+    model: &mut Model,
+    edge: &Shape,
+    forward: &Shape,
+    (curve, range): (&Curve, (f64, f64)),
+    (fa, _): (usize, usize),
+    prepared: &[Prepared],
+    constraint: &Displacement<'_>,
+    new_vertices: &FastMap<TShapeId, (Shape, Point)>,
+    tol: Tolerances,
+) -> OgeomResult<Option<Shape>> {
+    const SAMPLES: u32 = 48;
+    let Some((sv, ev)) = edge_vertices(model, forward)? else {
+        return Ok(None);
+    };
+    let (Some((v_from, p_from)), Some((v_to, p_to))) = (
+        new_vertices.get(&sv.node()).cloned(),
+        new_vertices.get(&ev.node()).cloned(),
+    ) else {
+        return Ok(None);
+    };
+    let Some(data) = model.node(edge).and_then(|n| n.data().as_edge()) else {
+        return Ok(None);
+    };
+    let reach = (tol.confusion() * 100.0).max(data.tolerance.get());
+    let mut points = Vec::with_capacity(SAMPLES as usize + 1);
+    for i in 0..=SAMPLES {
+        let t = (range.1 - range.0).mul_add(f64::from(i) / f64::from(SAMPLES), range.0);
+        let p = curve.point_at(t, tol)?;
+        let Some((n, w)) = constraint(model, fa, p, reach)? else {
+            return Ok(None);
+        };
+        points.push(p + n * w);
+    }
+    let (start_shift, end_shift) = (p_from - points[0], p_to - points[SAMPLES as usize]);
+    let wall = &prepared[fa].surface;
+    for (i, point) in (0_u32..).zip(points.iter_mut()) {
+        let f = f64::from(i) / f64::from(SAMPLES);
+        let at = *point + start_shift * (1.0 - f) + end_shift * f;
+        *point = if i == 0 {
+            p_from
+        } else if i == SAMPLES {
+            p_to
+        } else {
+            ogeom_algo::project_on_surface(wall, at, 32, tol)?.point
+        };
+    }
+    let share = prepared[fa].amount.abs() * NEAR_TANGENT_SHARE;
+    let target = support_fit_target(tol).min(share);
+    let fitted = ogeom_geom::fit::fit_points(&points, 3, target * 0.1, tol)?;
+    let moved: Curve = fitted.curve.into();
+    let (t0, t1) = moved.domain();
+    let mut slop = fitted.error;
+    for i in 0..=2 * SAMPLES {
+        let t = (t1 - t0).mul_add(f64::from(i) / f64::from(2 * SAMPLES), t0);
+        slop = slop.max(support_distance(prepared, fa, moved.point_at(t, tol)?, tol)?);
+    }
+    let gap = moved
+        .point_at(t0, tol)?
+        .distance(p_from)
+        .max(moved.point_at(t1, tol)?.distance(p_to));
+    let miss = gap.max(slop);
+    if miss > share {
         return Ok(None);
     }
     if miss > tol.confusion() {

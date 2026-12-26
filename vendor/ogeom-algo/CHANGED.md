@@ -121,3 +121,7 @@ its patches again for every ray. No answer changes by this. Construct's test is
 
 New: `state_claimed_gaps_of` (`src/pcurve_gap.rs`), for the edges that a cut makes in ogeom-heal: as `state_pcurve_gaps_of`,
 and an edge that claims `same_parameter` states the distance at the same parameters too.
+
+New: `unify_pieces` (`src/upgrade.rs`), as `unify_same_domain_within`, also for the pieces of a face on a surface of any other
+kind, a B-spline wall for one, and for pieces on equal copies of one surface. No other way of joining faces is changed by it.
+The test is `a_divided_wall_is_hollowed_as_the_whole_one` in `construct-kernel-ogeom/tests/divided.rs`.
