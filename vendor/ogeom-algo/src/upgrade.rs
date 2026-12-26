@@ -604,7 +604,7 @@ fn merge_cluster(
                 carriers: &on,
                 wires: &runs,
             };
-            let Some(merged) = curved::merge(model, &cluster, &walks, &kept, reversed, tol)? else {
+            let Some(merged) = curved::merge(model, &cluster, &walks, &kept, reversed, &|e| edge_users.get(&e).is_some_and(|u| u.len() == 1), tol)? else {
                 return Ok(None);
             };
             (merged.rings, Some(merged.edits))

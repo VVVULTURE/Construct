@@ -523,11 +523,52 @@ impl OgeomSession {
         let mut out = Vec::new();
         for s in sides.iter().filter(|s| !s.is_empty()) {
             for shell in ogeom::algo::sew(&mut self.model, s, T).map_err(err)?.shells {
+                let faces = self.faces_of(&shell)?;
+                if faces.len() > 1 {
+                    self.on_own_surfaces(&faces)?;
+                }
                 let one = ogeom::heal::unify_same_domain(&mut self.model, &shell, T).map_err(err)?.0.shape;
                 out.extend(self.faces_of(&one)?);
             }
         }
         Ok(out)
+    }
+
+    /// Puts pieces of one face on a copy of its surface. An edge has one trace for each surface, and where they are made one
+    /// it may have to lie a turn further on than for the pieces across it.
+    fn on_own_surfaces(&mut self, faces: &[Shape]) -> KResult<()> {
+        use ogeom::topo::{EdgeRepr, NodeData, SurfaceId};
+        let mut copies: HashMap<SurfaceId, SurfaceId> = HashMap::new();
+        for f in faces {
+            let Some(was) = self.model.node(f).and_then(|n| n.data().as_face()).map(|d| d.surface) else { continue };
+            if !copies.contains_key(&was) {
+                let Some(s) = self.model.geometry().surface(was).cloned() else { continue };
+                let new = self.model.geometry_mut().add_surface(s);
+                copies.insert(was, new);
+            }
+            if let Some(NodeData::Face(d)) = self.model.node_mut(f).map(|n| n.data_mut()) {
+                d.surface = copies[&was];
+            }
+        }
+        let mut done: Vec<SameKey> = vec![];
+        for f in faces {
+            for e in explore_unique(&self.model, f, ShapeType::Edge).map_err(err)? {
+                let key = SameKey(e.oriented(ogeom::topo::Orientation::Forward));
+                if done.contains(&key) {
+                    continue;
+                }
+                done.push(key);
+                if let Some(NodeData::Edge(d)) = self.model.node_mut(&e).map(|n| n.data_mut()) {
+                    let mut more = d.representations.clone();
+                    more.retain_mut(|r| match r {
+                        EdgeRepr::PCurve { surface, .. } | EdgeRepr::Seam { surface, .. } => copies.get(surface).map(|new| *surface = *new).is_some(),
+                        _ => false,
+                    });
+                    d.representations.extend(more);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A shape built anew from its faces, some of them now in pieces; every piece goes by its

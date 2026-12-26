@@ -66,3 +66,48 @@ fn a_ring_that_was_cut() {
         }
     }
 }
+
+/// Planes in every direction through a ring: the line lies where the plane does, all of it, and nearly always leaves two
+/// faces, wherever its own seams run. Up to 0.1.0.260 two of three such cuts were wrong, and nothing was said.
+#[test]
+fn a_ring_cut_by_planes() {
+    let mut n = 8_123_177u64;
+    let mut d = |lo: f64, hi: f64| {
+        n ^= n << 13;
+        n ^= n >> 7;
+        n ^= n << 17;
+        lo + (hi - lo) * ((n >> 11) as f64 / (1u64 << 53) as f64)
+    };
+    let mut in_two = 0;
+    for case in 0..60 {
+        let mut k = OgeomSession::new();
+        let b = k.primitive(&Primitive::Torus { major: 16.0, minor: 6.0 }, &Frame3::WORLD).unwrap().body;
+        let z = match case % 4 {
+            0 => DVec3::Z,
+            1 => DVec3::new(d(-1.0, 1.0), d(-1.0, 1.0), 0.0),
+            2 => DVec3::new(d(-0.2, 0.2), d(-0.2, 0.2), 1.0),
+            _ => DVec3::new(d(-1.0, 1.0), d(-1.0, 1.0), d(-1.0, 1.0)),
+        }
+        .normalize();
+        let (o, x) = (z * d(-5.0, 5.0), z.any_orthonormal_vector());
+        let was = k.mass(b).unwrap();
+        let all = k.faces(b).unwrap();
+        let r = k.split_faces_by(b, &all, &FaceCut::Plane(Frame3 { origin: o, x, y: z.cross(x) })).unwrap_or_else(|e| panic!("{case}: {e}")).body;
+        assert_eq!(k.check(r).unwrap(), Vec::<String>::new(), "{case}");
+        let now = k.mass(r).unwrap();
+        assert!((now.area - was.area).abs() < 1e-6 * was.area && (now.volume - was.volume).abs() < 1e-6 * was.volume, "{case}");
+        let m = k.tessellate(r, Quality::default()).unwrap();
+        let mut sides = [0; 2];
+        for f in 0..m.faces.len() {
+            let off: Vec<f64> = m.indices.chunks(3).zip(&m.tri_face).filter(|t| *t.1 as usize == f).flat_map(|t| t.0).map(|i| (DVec3::from(m.positions[*i as usize].map(f64::from)) - o).dot(z)).collect();
+            let (lo, hi) = off.iter().fold((0.0f64, 0.0f64), |(a, b), x| (a.min(*x), b.max(*x)));
+            // (a point of the mesh may stand beside the line by the height of a chord)
+            assert!(lo > -0.2 || hi < 0.2, "{case}: a face from {lo} to {hi}, plane {z} at {o}");
+            sides[(hi < 0.2) as usize] += 1;
+        }
+        in_two += (sides == [1, 1]) as usize;
+        // (now and then a side keeps a line where a seam of the ring runs)
+        assert!(sides[0] >= 1 && sides[1] >= 1 && sides[0] + sides[1] <= 4, "{case}: {sides:?}, plane {z} at {o}");
+    }
+    assert!(in_two >= 56, "{in_two}");
+}

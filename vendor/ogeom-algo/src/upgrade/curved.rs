@@ -847,12 +847,34 @@ pub(super) struct Members<'a> {
 /// cannot be grown to hold the others'. Nothing is changed in the model:
 /// the edits come back with the rings, for the caller to make once the
 /// merged face is built.
+///
+/// Construct: where that does not come together, a member on the keeper's own surface is moved by whole periods as well, to
+/// meet the member it shares an edge with: the two parts of a ring's side that its own seam runs between. An edge no other
+/// face walks (`alone`) then has its pcurve moved along.
 pub(super) fn merge(
     model: &mut Model,
     cluster: &Members<'_>,
     walks: &[(usize, Shape)],
     kept: &[bool],
     reversed: bool,
+    alone: &dyn Fn(TShapeId) -> bool,
+    tol: Tolerances,
+) -> OgeomResult<Option<Merged>> {
+    match merge_on(model, cluster, walks, kept, reversed, None, tol)? {
+        Some(merged) => Ok(Some(merged)),
+        None => merge_on(model, cluster, walks, kept, reversed, Some(alone), tol),
+    }
+}
+
+/// [`merge`], with members on the keeper's surface left on the sheet their pcurves give them, or moved, with the edges that
+/// are `moves` alone.
+fn merge_on(
+    model: &mut Model,
+    cluster: &Members<'_>,
+    walks: &[(usize, Shape)],
+    kept: &[bool],
+    reversed: bool,
+    moves: Option<&dyn Fn(TShapeId) -> bool>,
     tol: Tolerances,
 ) -> OgeomResult<Option<Merged>> {
     let Members {
@@ -965,7 +987,8 @@ pub(super) fn merge(
             // A member stored on the keeper's own surface, placed where the
             // keeper is, is in the keeper's chart already: the pcurves its
             // edges keep there say which sheet it lies on.
-            if carriers[unplaced].id == keeper.id
+            if moves.is_none()
+                && carriers[unplaced].id == keeper.id
                 && base.flip == (false, false)
                 && base.shift == Vector2::ZERO
             {
@@ -1220,7 +1243,7 @@ pub(super) fn merge(
         }
     };
     let seam_nodes: Vec<TShapeId> = seams.iter().map(|s| s.0).collect();
-    let mut attach: Vec<(Shape, PlanarCurve, (f64, f64))> = Vec::new();
+    let mut attach: Vec<(Shape, PlanarCurve, (f64, f64), bool)> = Vec::new();
     for (w, (_, edge)) in walks.iter().enumerate() {
         if !kept[w] || own[w].0 == 0 || seam_nodes.contains(&edge.node()) {
             continue;
@@ -1234,11 +1257,14 @@ pub(super) fn merge(
                 return Ok(None);
             };
             if !lies_along(&there, &ours)? {
-                return Ok(None);
+                if !moves.is_some_and(|alone| alone(edge.node())) {
+                    return Ok(None);
+                }
+                attach.push((edge.clone(), ours.0, ours.1, true));
             }
             continue;
         }
-        attach.push((edge.clone(), ours.0, ours.1));
+        attach.push((edge.clone(), ours.0, ours.1, false));
     }
     // A seam's Forward use, as the merged face's own node walks it, reads
     // the side that use walks. A seam two members make reads one side off
@@ -1269,12 +1295,14 @@ pub(super) fn merge(
             ) else {
                 return Ok(None);
             };
-            if !lies_along(&(there_f, range), &(forward, range))?
-                || !lies_along(&(there_r, range), &(backward, range))?
+            if lies_along(&(there_f, range), &(forward.clone(), range))?
+                && lies_along(&(there_r, range), &(backward.clone(), range))?
             {
+                continue;
+            }
+            if !moves.is_some_and(|alone| alone(edge.node())) {
                 return Ok(None);
             }
-            continue;
         }
         seamed.push((edge.clone(), forward, backward, range));
     }
@@ -1303,7 +1331,8 @@ pub(super) struct Merged {
 pub(super) struct Edits {
     surface: SurfaceId,
     grown: Option<SurfaceGeometry>,
-    attach: Vec<(Shape, PlanarCurve, (f64, f64))>,
+    /// The last says whether it takes the place of the one there.
+    attach: Vec<(Shape, PlanarCurve, (f64, f64), bool)>,
     seamed: Vec<(Shape, PlanarCurve, PlanarCurve, (f64, f64))>,
 }
 
@@ -1322,7 +1351,19 @@ impl Edits {
         {
             *held = grown;
         }
-        for (edge, pcurve, range) in attach {
+        let forget = |model: &mut Model, edge: &Shape| {
+            if let Some(node) = model.node_mut(edge)
+                && let NodeData::Edge(data) = node.data_mut()
+            {
+                data.representations.retain(|r| {
+                    r.surface() != Some(surface) || r.location() != Some(edge.location())
+                });
+            }
+        };
+        for (edge, pcurve, range, instead) in attach {
+            if instead {
+                forget(model, &edge);
+            }
             if !has_slot(model, &edge, surface) {
                 crate::attach_pcurve(
                     model,
@@ -1335,13 +1376,7 @@ impl Edits {
             }
         }
         for (edge, forward, backward, range) in seamed {
-            if let Some(node) = model.node_mut(&edge)
-                && let NodeData::Edge(data) = node.data_mut()
-            {
-                data.representations.retain(|r| {
-                    r.surface() != Some(surface) || r.location() != Some(edge.location())
-                });
-            }
+            forget(model, &edge);
             crate::attach_seam(
                 model,
                 &edge,

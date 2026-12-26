@@ -5327,7 +5327,7 @@ fn silhouette_faces_stay_sound() {
             let n = b.face_names.len();
             match (what, dn) {
                 ("ball", _) | ("ring", "z") => assert_eq!(n, 2, "{what} / {dn}"),
-                ("quarter ring", "x" | "y" | "z") => assert_eq!(n, 4, "{what} / {dn}"),
+                ("ring", "y") | ("quarter ring", "x" | "y" | "z") => assert_eq!(n, 4, "{what} / {dn}"),
                 _ => {}
             }
         }

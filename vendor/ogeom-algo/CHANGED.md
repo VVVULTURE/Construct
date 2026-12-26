@@ -125,3 +125,10 @@ and an edge that claims `same_parameter` states the distance at the same paramet
 New: `unify_pieces` (`src/upgrade.rs`), as `unify_same_domain_within`, also for the pieces of a face on a surface of any other
 kind, a B-spline wall for one, and for pieces on equal copies of one surface. No other way of joining faces is changed by it.
 The test is `a_divided_wall_is_hollowed_as_the_whole_one` in `construct-kernel-ogeom/tests/divided.rs`.
+
+Pieces of one ring go together across its own seam (`src/upgrade/curved.rs`, `merge`). Two pieces on one surface were taken to
+lie where their pcurves put them; where the seam runs between them they lie a whole turn apart, and were left as two faces.
+Where the merge does not come together so, it is tried again with such pieces moved by whole turns, and the pcurves of edges
+that no other face of the shape walks are moved with them. What came together before does so as it did. The tests are
+`silhouette_faces_stay_sound` and `split_face_by_planes_faces_and_bodies` in `construct-model/tests/parametric.rs`, and
+`a_ring_cut_by_planes` in `construct-kernel-ogeom/tests/aslant.rs`.
