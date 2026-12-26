@@ -1789,7 +1789,7 @@ mod bake_tests {
         assert_eq!(doc.features.len(), 1);
         assert_eq!(doc.params.params.len(), n_params);
         // (what was read is of old rules, what is made of it of the newest)
-        assert_eq!(doc.features[0].rules, construct_model::RULES);
+        assert_eq!(doc.features[0].rules, construct_model::NO_MARKS);
         let after = e.recompute(&doc);
         assert_eq!(after.errors(), 0);
         let v1 = vol(&after);

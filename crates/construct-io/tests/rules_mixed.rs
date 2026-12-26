@@ -62,7 +62,7 @@ fn configurations_leave_the_rules() {
     run(&mut doc, Command::CaptureConfiguration { name: "without".into() });
     for (name, faces) in [("small", 7), ("without", 6), ("large", 7), ("small", 7)] {
         run(&mut doc, Command::ApplyConfiguration { name: name.into() });
-        assert_eq!(rules(&doc), [0, 0, RULES], "{name}");
+        assert_eq!(rules(&doc), [0, 0, NO_MARKS], "{name}");
         assert_eq!(bodies(&mut e, &doc), [(b, faces, 9000.0)], "{name}");
     }
 }
@@ -81,7 +81,7 @@ fn copies_of_components_are_like_the_original() {
     assert!(all.iter().all(|x| x.1 == 7 && x.2 == 9000.0), "{all:?}");
     add(&mut doc, rod("1"), ["2", "2", "12"], BodyOp::Cut);
     add(&mut doc, rod("1"), ["2", "52", "12"], BodyOp::Cut);
-    assert_eq!(rules(&doc)[..3], [0, 0, RULES]);
+    assert_eq!(rules(&doc)[..3], [0, 0, NO_MARKS]);
     assert_eq!(bodies(&mut e, &doc), all);
 }
 
@@ -97,7 +97,7 @@ fn steps_made_of_others_are_new() {
     let mut found_again = doc.clone();
     let kind = PatternKind::Linear { axis: AxisRef::Origin(OriginAxis::X), count: "3".into(), spacing: "10".into(), second: None, spread: Default::default() };
     Command::AddFeature { name: None, kind: FeatureKind::FeaturePattern { feature: pocket, body: b, kind, faces: None, also: vec![], skip: vec![] }, index: None }.apply(&mut doc).unwrap();
-    assert_eq!(rules(&doc), [0, 0, RULES, 0, RULES]);
+    assert_eq!(rules(&doc), [0, 0, NO_MARKS, 0, NO_MARKS]);
     let now = bodies(&mut e, &doc);
     let one = 9000.0 - was[0].2;
     assert!(now[0].1 == 13 && (9000.0 - now[0].2 - 3.0 * one).abs() < 1e-5, "{now:?} after {was:?}");
@@ -110,7 +110,7 @@ fn steps_made_of_others_are_new() {
     let (cmds, left) = commands(&mut e, doc, b, &found, &AtomicBool::new(false)).unwrap();
     assert_eq!((found.len(), left.len()), (1, 0), "{:?}", found.iter().map(|f| &f.what).collect::<Vec<_>>());
     History::new().apply_all(doc, "Find Features", &cmds).unwrap();
-    assert!(doc.features.len() > 1 && rules(doc).iter().all(|r| *r == RULES));
+    assert!(doc.features.len() > 1 && rules(doc).iter().all(|r| *r == NO_MARKS));
     let again = bodies(&mut e, doc);
     assert!(again.len() == 1 && (again[0].2 - was[0].2).abs() < 1e-5, "{again:?}");
 }

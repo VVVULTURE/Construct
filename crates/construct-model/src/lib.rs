@@ -68,10 +68,14 @@ pub const FORMAT_VERSION: u32 = 5;
 /// `Command::AddFeature` and `Command::Bake`, and read in the engine.
 ///
 /// - 0: as up to 0.1.0.245. Nothing is written in the file.
-/// - 1: a tool that only touches a face leaves no outline of itself on it (`KernelSession::without_marks`).
+/// - 1, [`NO_MARKS`]: a tool that only touches a face leaves no outline of itself on it (`KernelSession::without_marks`).
+/// - 2, [`ROUNDS_STAY`]: a round beside a face that Replace Face puts higher goes along whole.
 ///
-/// Which steps they say something of: [`FeatureKind::cuts_or_joins`].
-pub const RULES: u32 = 1;
+/// Which steps they say something of: [`FeatureKind::cuts_or_joins`]. A step gets no higher number than says something of its
+/// kind ([`FeatureKind::rules`]), as versions that do not know the number refuse the whole design.
+pub const RULES: u32 = ROUNDS_STAY;
+pub const NO_MARKS: u32 = 1;
+pub const ROUNDS_STAY: u32 = 2;
 
 /// How many times a mistake was mended that had given steps a wrong shape without a word. Such a step comes out right in
 /// every design, also in those made before. In one saved before the mend it warns, for what stands on it may have to be
@@ -580,6 +584,15 @@ pub struct DerivedParam {
 }
 
 impl FeatureKind {
+    /// The newest rules that say something of such a step, see [`RULES`].
+    pub fn rules(&self) -> u32 {
+        match self {
+            // (what a script makes goes by the rules of the step it runs in)
+            FeatureKind::ReplaceFace { .. } | FeatureKind::Custom { .. } => ROUNDS_STAY,
+            _ => NO_MARKS,
+        }
+    }
+
     /// Whether it cuts, joins or parts bodies with the kernel's boolean, which the rules it was made under have a say in (see
     /// [`RULES`]); where it only makes a body of its own it does not. Every kind has to be in one of the lists, and the
     /// engine checks in builds with assertions that no other comes to a boolean.

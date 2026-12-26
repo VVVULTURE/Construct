@@ -602,7 +602,7 @@ impl Engine {
     fn boolean(&mut self, a: BodyH, b: BodyH, op: BoolOp) -> Result<OpOut, KernelError> {
         debug_assert!(self.cuts, "a step that comes to a boolean has to be on the list of FeatureKind::cuts_or_joins");
         let out = self.kernel.boolean(a, b, op)?;
-        if self.rules >= 1 { self.kernel.without_marks(out) } else { Ok(out) }
+        if self.rules >= crate::NO_MARKS { self.kernel.without_marks(out) } else { Ok(out) }
     }
 
     /// The volume two solids share. Where the kernel cannot cut one with the other as they stand,
@@ -1491,12 +1491,60 @@ impl Engine {
         {
             return Err("the two faces are square to each other".into());
         }
-        let done = match self.replace_whole(fid, &was, h, n, &onto)? {
+        let mut done = match self.replace_whole(fid, &was, h, n, &onto)? {
             Some(b) => b,
             None => self.replace_column(fid, &was, h, n, &onto)?,
         };
+        // Either way the face was pulled past its new level and cut off there, and rounds beside it, which go along with it,
+        // were cut off as well: by a millimetre, so that small ones were gone and of large ones a stump was left.
+        if self.rounds_beside(was.h, h, n)? {
+            let up = self.level_above(h, n, &onto)?;
+            match up {
+                Some(up) if self.rules >= crate::ROUNDS_STAY => done = self.moved_face(fid, &was, h, up)?.1,
+                Some(_) => status.warnings.push("The round beside the face is cut off at its new level: older versions of Construct made it so, and this step keeps its shape. Delete the step and make it anew, and the round goes along with the face".into()),
+                None if self.gap(h, n, &onto)?.1 > 1e-6 => status.warnings.push("The round beside the face is cut off where the face now lies: it cannot go along with a face that is slanted. Make the round after this step".into()),
+                None => {}
+            }
+        }
         st.bodies.insert(face.body, done);
         Ok(())
+    }
+
+    /// Whether a face that is not flat goes on smoothly from an edge of a flat one, as a round does.
+    fn rounds_beside(&self, body: BodyH, face: FaceH, n: DVec3) -> FResult<bool> {
+        for (e, beside) in self.kernel.edge_face_map(body).map_err(ke)?.into_iter().filter(|(_, fs)| fs.contains(&face)) {
+            let at = self.kernel.edge_info(e).map_err(ke)?.mid;
+            for g in beside.into_iter().filter(|g| *g != face) {
+                if self.kernel.face_info(g).map_err(ke)?.kind != SurfaceKind::Plane && self.kernel.normals_at(g, &[at]).map_err(ke)?.first().is_some_and(|m| m.dot(n) > 1.0 - 1e-6) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// How far above a flat face the plane is that it is put on, where the two are parallel.
+    fn level_above(&self, face: FaceH, n: DVec3, onto: &Onto) -> FResult<Option<f64>> {
+        let from = self.kernel.face_info(face).map_err(ke)?.point;
+        let mut up = None;
+        let planes: Vec<(DVec3, DVec3)> = match onto {
+            Onto::Plane(fr) => vec![(fr.origin, fr.z())],
+            Onto::Faces(_, fs) => {
+                let infos = fs.iter().map(|f| self.kernel.face_info(*f).map_err(ke)).collect::<FResult<Vec<_>>>()?;
+                if infos.iter().any(|i| i.kind != SurfaceKind::Plane) {
+                    return Ok(None);
+                }
+                infos.iter().map(|i| (i.point, i.normal)).collect()
+            }
+        };
+        for (p, z) in planes {
+            let here = (p - from).dot(n);
+            if z.normalize().cross(n).length() > 1e-9 || here < 1e-6 || up.is_some_and(|u: f64| (u - here).abs() > 1e-6) {
+                return Ok(None);
+            }
+            up = Some(here);
+        }
+        Ok(up)
     }
 
     /// The least and most a surface stands above (along `n`) the corners and edge middles of a

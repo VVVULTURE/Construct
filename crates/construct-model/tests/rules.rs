@@ -69,7 +69,7 @@ fn old_steps_come_out_as_they_did() {
             let mut doc = old.clone();
             let id = add(&mut doc, kind);
             // the step on it may be old or new
-            for rules in [0, RULES] {
+            for rules in [0, NO_MARKS] {
                 doc.features.last_mut().unwrap().rules = rules;
                 let text = doc.to_json();
                 assert_eq!(text.matches("\"rules\"").count(), usize::from(rules > 0));
@@ -92,7 +92,7 @@ fn old_steps_come_out_as_they_did() {
 #[test]
 fn new_steps_leave_no_mark() {
     let (mut doc, b) = touched(["9", "12", "12"]);
-    assert!(doc.features.iter().all(|f| f.rules == RULES));
+    assert!(doc.features.iter().all(|f| f.rules == NO_MARKS));
     let mut e = engine();
     assert_eq!(e.recompute(&doc).body(b).unwrap().face_names.len(), 6);
     add(&mut doc, prim(block("2", "25", "4"), ["18", "0", "8"], BodyOp::Cut));
@@ -121,17 +121,17 @@ fn a_step_keeps_its_rules() {
     assert_eq!((doc.features[1].rules, faces(&mut e, &doc)), (0, 7));
     h.apply(&mut doc, &Command::AddFeature { name: None, kind: prim(PrimitiveKind::Cylinder { radius: "2".into(), height: "6".into() }, ["24", "5", "12"], BodyOp::Cut), index: None }).unwrap();
     // the new one takes its own away and leaves the other's
-    assert_eq!((doc.features[2].rules, faces(&mut e, &doc)), (RULES, 7));
+    assert_eq!((doc.features[2].rules, faces(&mut e, &doc)), (NO_MARKS, 7));
     h.apply(&mut doc, &Command::SuppressFeature { id: rod, suppressed: true }).unwrap();
     assert_eq!(faces(&mut e, &doc), 6);
     (0..3).for_each(|_| drop(h.undo(&mut doc)));
     assert_eq!((doc.features[1].rules, faces(&mut e, &doc)), (0, 7));
     (0..3).for_each(|_| drop(h.redo(&mut doc)));
-    assert_eq!(doc.features.iter().map(|f| f.rules).collect::<Vec<_>>(), [0, 0, RULES]);
+    assert_eq!(doc.features.iter().map(|f| f.rules).collect::<Vec<_>>(), [0, 0, NO_MARKS]);
     // the same steps by the other rules are other steps, for an engine that has them already too
     h.undo(&mut doc);
     assert_eq!(faces(&mut e, &doc), 7);
-    doc.features[1].rules = RULES;
+    doc.features[1].rules = NO_MARKS;
     assert_eq!(faces(&mut e, &doc), 6);
 }
 
@@ -174,7 +174,7 @@ fn older_versions_refuse_only_what_they_would_change() {
     let edge = engine().recompute(&doc).body(b).unwrap().edge_names[0].clone();
     add(&mut doc, FeatureKind::Fillet { edges: vec![EdgeRef { body: b, name: edge, hint: None }], radius: "1".into(), radius_end: String::new(), how: Default::default() });
     // (what makes a body of its own and changes no other is as it always was)
-    assert!(doc.features.iter().all(|f| f.rules == RULES) && doc.format_needed() == 1);
+    assert!(doc.features.iter().all(|f| f.rules == NO_MARKS) && doc.format_needed() == 1);
     let rod = |r: &str| prim(PrimitiveKind::Cylinder { radius: r.into(), height: "6".into() }, ["14", "12", "12"], BodyOp::Cut);
     let mut new = doc.clone();
     let cut = add(&mut new, rod("4"));
