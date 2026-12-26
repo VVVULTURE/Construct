@@ -400,7 +400,7 @@ pub(super) fn finished(r: &mut Lightest, s: construct_generative::Smooth, measur
     if let Some(f) = construct_io::generative::least_safety(&s) {
         said += &format!(" With cells half as large the safety is {f:.2}: those see higher peaks in corners, and at the steps cells have on a slope. Check the final part again.");
     }
-    (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked);
+    (r.mass, r.holds, r.checked, r.judged) = (s.mass, s.holds, s.checked, s.judge.on_surface());
     Finished { shape: s.mesh, said, unsure: super::joinui::unsure(s.finer_holds), measured }
 }
 

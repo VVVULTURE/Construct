@@ -215,6 +215,7 @@ fn older_versions_refuse_joins_they_would_misread() {
     assert_eq!(with(j.clone(), JoinOutcome { unloaded: true, ..o.clone() }), 4);
     assert_eq!(with(j.clone(), JoinOutcome { smoothing: 1, ..o.clone() }), 4);
     assert_eq!(with(j.clone(), JoinOutcome { smoothing: 2, ..o.clone() }), 5);
+    assert_eq!(with(j.clone(), JoinOutcome { smoothing: 3, ..o.clone() }), 6);
     let area = JoinArea { name: "a".into(), at: ["0", "0", "0"].map(String::from), shape: AreaShape::Ball { radius: "5".into() } };
     assert_eq!(with(JoinStudy { areas: vec![area], ..j }, o), 5);
 }

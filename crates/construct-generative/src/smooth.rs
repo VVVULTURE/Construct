@@ -30,6 +30,11 @@ pub enum Judge {
 }
 
 impl Judge {
+    /// Whether it is the study whose elements follow the surface.
+    pub fn on_surface(&self) -> bool {
+        matches!(self, Judge::Surface { .. })
+    }
+
     /// In plain words, to stand beside the figures of these cases.
     pub fn said(&self, checked: &[Checked]) -> String {
         match self {
@@ -246,8 +251,6 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
     last.ok_or_else(|| "nothing is left of the part".into())
 }
 
-/// Why a print is not studied on its surface.
-pub(crate) const DENTS: &str = "as the surface of a print has sharp dents, where the stress has no true highest value";
 /// The share of its inner cells a finished part may lack.
 const LOST: f64 = 0.1;
 
@@ -343,14 +346,16 @@ fn pad_distance(s: &Spot, p: DVec3) -> Option<f64> {
 }
 
 /// How the smooth surface of a print is made. What was kept is made again the way it was made then, as its figures are of that.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Smoothing {
     /// As up to version 0.1.0.245: dents in leaning sides are cut off, and arches end in a flat strip.
     First,
-    /// Dents are filled from beneath, and arches close in a ridge.
+    /// Up to version 0.1.0.252: dents are filled from beneath, and arches close in a ridge.
     Ridged,
-    /// And what the search only left a faint trace of, away from the design, does not come out as a limb.
+    /// In version 0.1.0.253. And what the search only left a faint trace of, away from the design, does not come out as a limb.
     Clean,
+    /// And the steps of the grid are evened out.
+    Even,
 }
 
 /// The smooth surface of what [`lightest`] found for a [`join`], made so many mm fuller than its cells.
@@ -449,8 +454,22 @@ pub(crate) fn shaper<'a>(j: &'a Join, q: &'a Joined, l: &'a Light, o: &'a Outcom
                 exact.correct(&mut mesh, g.step, &folds, with_pads);
                 let found = crossings(&mesh, g.step);
                 if found.is_empty() || folds.len() > 1000 || found.iter().all(|p| folds.contains(p)) {
-                    if let (Some(b), true) = (l.making.print, found.is_empty() && how != Smoothing::First) {
-                        ridges(&mut mesh, &Leans::new(b, o, &|p| placed_near(q, o, p)), o.cell, g.step);
+                    if let (Some(b), true) = (l.making.print, found.is_empty() && how >= Smoothing::Ridged) {
+                        let fixed = |p| placed_near(q, o, p);
+                        let leans = Leans::new(b, o, &fixed);
+                        if how >= Smoothing::Even {
+                            // (if that would fold it, it stays as rough as it was)
+                            let before = mesh.clone();
+                            // a pad and its hole have their size to the last digit
+                            let pad = |p: DVec3| j.places.iter().any(|a| pad_distance(&a.spot, p).is_some_and(|d| d.abs() < 0.3 * g.step));
+                            even(&mut mesh, &|p| p.dot(leans.up) <= leans.over || (leans.fixed)(p) || pad(p), g.step);
+                            // and what has to be clear, a bolt's way into its hole as well, is so again
+                            exact.correct(&mut mesh, g.step, &folds, with_pads);
+                            if !crossings(&mesh, g.step).is_empty() {
+                                mesh = before;
+                            }
+                        }
+                        ridges(&mut mesh, &leans, o.cell, g.step);
                     }
                     return Shape { mesh, hollows };
                 }
@@ -544,7 +563,7 @@ pub(crate) fn volume_with(j: &Join, mesh: &TriMesh, step: f64) -> f64 {
 
 /// Smooths what [`lightest`] found for a [`join`], and works its figures out again.
 pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -> Result<Smooth, String> {
-    let shape = shaper(j, q, l, o, true, Smoothing::Clean)?;
+    let shape = shaper(j, q, l, o, true, Smoothing::Even)?;
     let placed: Vec<bool> = (0..o.solid.len()).map(|e| q.places.iter().any(|p| p[e])).collect();
     let volume_of = |mesh: &TriMesh| volume_with(j, mesh, o.cell / 10.0);
     let made = strengthen(j, q, l, o, &shape, &|s| (&s.mesh, volume_of(&s.mesh)), stop)?;
@@ -555,7 +574,7 @@ pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -
     let crossings = crossings(&mesh, o.cell / FINE as f64).len();
     let finer = if o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(j, q, l, o, &mesh, 2)?) } else { None };
     let volume = volume_of(&mesh);
-    let judge = Judge::Cubes(if l.making.print.is_some() { DENTS } else { "as it is studied together with its places" });
+    let judge = Judge::Cubes("as it is studied together with its places");
     Ok(Smooth { judge, off: furthest(&mesh, o, &placed), mesh, fuller, thicker, volume, mass: volume * j.material.density / 1000.0, hollows, crossings, checked, finer_holds: finer.as_ref().map(|f| keeps(l, f)), finer, holds, short })
 }
 
@@ -570,7 +589,7 @@ fn surface_field(j: &Join, q: &Joined, l: &Light, o: &Outcome, g: &Grid, with_pa
     // the cells of a place with a shape of its own go on with what is in front of them, two deep: as full
     // they would leave a film on its sides, as empty the new part would shrink away from it
     let mut known: Vec<bool> = own_cells(j, q, with_pads).iter().map(|p| !p).collect();
-    let of_design = if how == Smoothing::Clean { design_field(o) } else { o.field.clone() };
+    let of_design = if how >= Smoothing::Clean { design_field(o) } else { o.field.clone() };
     let mut field: Vec<f32> = of_design.into_iter().zip(&known).map(|(v, k)| if *k { v } else { 0.0 }).collect();
     let c = Cells { origin: o.origin, cell: o.cell, dims: o.dims };
     let step = [1, o.dims[0], o.dims[0] * o.dims[1]];
@@ -679,7 +698,7 @@ pub(crate) fn made(field: &mut [f32], l: &Light, g: &Grid, bodies: &[f32], pads:
         };
         // A leaning side comes out wavy, and all over a place that is a little too low would fall. So from the top down each
         // layer first gets beneath it what is further in than it may reach out: that fills those places, and ends by itself.
-        for k in layers[bed..].windows(2).rev().filter(|_| how != Smoothing::First) {
+        for k in layers[bed..].windows(2).rev().filter(|_| how >= Smoothing::Ridged) {
             let under: Vec<f32> = (0..g.n[u] * g.n[w])
                 .into_par_iter()
                 .map(|i| {
@@ -776,6 +795,46 @@ impl<'a> Leans<'a> {
         }
         Some((k, hi))
     }
+}
+
+/// How often a print's surface is evened out, and how far a corner goes each time towards the middle of those beside it, and back out.
+const EVENED: usize = 12;
+const IN: f64 = 0.5;
+const OUT: f64 = -0.53;
+
+/// Takes the steps out of a surface that was made on a grid by largest and smallest values, as a print's is: every corner goes a
+/// little towards the middle of those beside it and then nearly as far back, all at once, over and over (Taubin 1995), which takes
+/// what is rough and leaves what is large as it is. Corners that `stay` do not move, nor does what would go through itself.
+pub(crate) fn even(mesh: &mut TriMesh, stay: &(dyn Fn(DVec3) -> bool + Sync), step: f64) {
+    let was: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+    let mut held: Vec<bool> = was.par_iter().map(|p| stay(*p)).collect();
+    let mut beside: Vec<Vec<u32>> = vec![vec![]; was.len()];
+    for t in mesh.indices.chunks_exact(3) {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            for (a, b) in [(a, b), (b, a)] {
+                if !beside[a as usize].contains(&b) {
+                    beside[a as usize].push(b);
+                }
+            }
+        }
+    }
+    for _ in 0..6 {
+        let mut at = was.clone();
+        for round in 0..2 * EVENED {
+            let by = if round % 2 == 0 { IN } else { OUT };
+            at = (0..at.len()).into_par_iter().map(|e| if held[e] || beside[e].is_empty() { at[e] } else { at[e] + by * (beside[e].iter().map(|b| at[*b as usize]).sum::<DVec3>() / beside[e].len() as f64 - at[e]) }).collect();
+        }
+        mesh.positions = at.iter().map(|p| p.as_vec3().to_array()).collect();
+        let bad = crossings(mesh, step);
+        if bad.is_empty() {
+            return;
+        }
+        for (e, p) in at.iter().enumerate() {
+            held[e] |= bad.iter().any(|b| b.distance(*p) < 3.0 * step);
+        }
+    }
+    mesh.positions = was.iter().map(|p| p.as_vec3().to_array()).collect();
 }
 
 /// How often the undersides of a print are looked at for walls that are too low, and how far a corner may go up at most (cells).
@@ -1335,6 +1394,44 @@ pub(crate) mod tests {
 
     pub fn light(j: &Join, steps: usize) -> Light {
         Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making: Making::default(), member: j.member, thickest: None, steps, threads: 0 }
+    }
+
+    /// A ball in steps, as largest and smallest values on a grid make one: evened out it folds a quarter as much, has the volume it had to
+    /// two percent, and the corners that stay are where they were.
+    #[test]
+    fn steps_of_a_grid_are_evened_out() {
+        let n = [28usize; 3];
+        let place = |e: usize| v((e % 28) as f64, (e / 28 % 28) as f64, (e / 784) as f64) - 13.5;
+        let cells: Vec<bool> = (0..21952).map(|e| place(e).length() < 10.0).collect();
+        let mut m = shape_of(DVec3::ZERO, 1.0, n, &cells);
+        let fold = |m: &TriMesh| {
+            let mut half = std::collections::HashMap::<(u32, u32), DVec3>::new();
+            let (mut turn, mut long) = (0.0, 0.0);
+            for (t, i) in m.indices.chunks_exact(3).enumerate() {
+                let p = m.tri(t);
+                let up = (p[1] - p[0]).cross(p[2] - p[0]).normalize();
+                for k in 0..3 {
+                    let e = (i[k], i[(k + 1) % 3]);
+                    match half.remove(&(e.1, e.0)) {
+                        Some(other) => { let l = p[k].distance(p[(k + 1) % 3]); (turn, long) = (turn + l * other.angle_between(up).to_degrees(), long + l); }
+                        None => { half.insert(e, up); }
+                    }
+                }
+            }
+            turn / long
+        };
+        m = m.welded(1e-4);
+        let was = m.clone();
+        let stays = |p: DVec3| p.z < 6.0;
+        even(&mut m, &stays, 1.0);
+        let volume = |m: &TriMesh| analyse(m, 45.0).volume;
+        println!("folds {:.1} -> {:.1} degrees, volume {:.0} -> {:.0}", fold(&was), fold(&m), volume(&was), volume(&m));
+        assert!(m.positions.iter().zip(&was.positions).all(|(a, b)| f64::from(b[2]) >= 6.0 || a == b) && m.positions != was.positions);
+        assert!(crossings(&m, 1.0).is_empty() && analyse(&m, 45.0).watertight() && (volume(&m) / volume(&was) - 1.0).abs() < 0.02);
+        let mut all = was.clone();
+        even(&mut all, &|_| false, 1.0);
+        println!("all of it: {:.1} degrees, volume {:.0}", fold(&all), volume(&all));
+        assert!(fold(&all) < 0.25 * fold(&was) && (volume(&all) / volume(&was) - 1.0).abs() < 0.02);
     }
 
     /// A beam between two blocks that stands on a leg, which widens to hold all of it for a printer. The leg is only just full. One that may

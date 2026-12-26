@@ -168,7 +168,7 @@ fn a_bracket_is_printed_without_supports() {
     r.only_all_there();
     let s = construct_io::generative::smooth_part_if(&p, &l, &mut r, &Default::default(), &mut |_| true).unwrap().unwrap();
     let said = construct_generative::measure_part(&p, &l, &r.outcome, &s.mesh);
-    println!("{:.2} g, {:?}", s.mass, said.iter().map(|m| &m.said).collect::<Vec<_>>());
+    println!("{:.2} g, safety {:.3}, by {:?}, thicker in {}, {:?}", s.mass, s.checked[0].safety, s.judge, s.thicker.len(), said.iter().map(|m| &m.said).collect::<Vec<_>>());
     assert!(s.holds && r.missing == 0.0 && said.iter().all(|m| !m.supports));
     // nothing under the rim of the boss stands on a hair: half of what was asked for is the least, and it is told
     let leg = cuts::thinnest_leg(&s.mesh, 0.5, 19.0, 3.0);
@@ -213,6 +213,16 @@ fn a_loaded_top_stands_on_members(overhang: f64) {
     let leg = cuts::thinnest_leg(&s.mesh, 0.5, 26.0, 4.0);
     println!("{overhang}: {:.2} g, thinnest leg {leg:?}, {:?}", s.mass, said.iter().map(|m| &m.said).collect::<Vec<_>>());
     assert!(r.missing == 0.0 && said.iter().all(|m| !m.supports));
+    // the surface is so even that the stress has a true value: another study with smaller elements agrees
+    let mut again = construct_fea::Study::new(p.material, 0.6);
+    (again.fixed, again.loads, again.feather) = (p.cases[0].fixed.clone(), p.cases[0].loads.clone(), 16.0);
+    let other = construct_fea::solve_on_surface(&s.mesh, &again).unwrap();
+    // (a crease that the search left counts; what is at the held edge has no true value, and the next element can be beside it: the
+    // figure is between that with it and that without)
+    let all = p.material.yield_strength / other.max_von_mises;
+    let most = if other.elsewhere.as_ref().is_some_and(|e| e.what == "at the held edge") { other.safety_factor } else { all };
+    println!("safety {:.3}, with smaller elements {all:.3} to {most:.3}", s.checked[0].safety);
+    assert!(s.holds && matches!(s.judge, construct_generative::Judge::Surface { .. }) && s.checked[0].safety > 0.8 * all && s.checked[0].safety < 1.25 * most);
     // members lose up to a cell when they are made smooth
     assert!(leg.is_none_or(|l| l.0 > 2.5) && said.iter().any(|m| m.thinnest.is_some_and(|t| t > 2.0)));
 }

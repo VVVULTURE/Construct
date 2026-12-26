@@ -412,13 +412,15 @@ pub fn least_safety(s: &Smooth) -> Option<f64> {
 
 /// Whether the figures of a smooth part are from a study that follows its surface.
 fn on_surface(s: &Smooth) -> bool {
-    matches!(s.judge, construct_generative::Judge::Surface { .. })
+    s.judge.on_surface()
 }
 
 /// How often a design goes on that comes out a little too weak when it is made smooth.
 const STRONGER: usize = 3;
 /// So many times the safety asked for is more than has to be.
-const SPARE: f64 = 1.1;
+const SPARE: f64 = 1.15;
+/// What is aimed at above it.
+const MARGIN: f64 = 1.05;
 
 /// The smooth part of a join, with figures of its own, see [`smooth_or_stronger`].
 pub fn smooth_if(j: &Join, q: &Joined, l: &Light, r: &mut Lightest, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Option<Smooth>, String> {
@@ -458,14 +460,18 @@ fn smooth_or_stronger(p: &construct_generative::Problem, l: &Light, r: &mut Ligh
         if r.too_much_missing() {
             (s.holds, s.finer_holds) = (false, s.finer_holds.map(|_| false));
         }
+        let surface = on_surface(&s);
         let again = s.short.filter(|short| n < STRONGER && l.weighs.is_none() && *short > if on_surface(&s) { 0.5 } else { 0.7 } * l.safety);
         // where the study on the surface finds far more strength than was asked for, a lighter one will do
         let spare = (on_surface(&s) && s.holds && n < STRONGER && l.weighs.is_none()).then(|| s.checked.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min)).filter(|f| *f > SPARE * l.safety && f.is_finite());
-        if best.as_ref().is_none_or(|b| (s.holds, -s.mass) > (b.1.holds, -b.1.mass)) {
+        // of those that hold the lightest, of the others the one that misses by least
+        let worth = |s: &Smooth| if s.holds { (true, -s.mass) } else { (false, s.checked.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min)) };
+        if best.as_ref().is_none_or(|b| worth(&s) > worth(&b.1)) {
             best = Some((r.clone(), s));
         }
         let Some(has) = again.or(spare) else { break };
-        asks *= (l.safety / has * 1.01).clamp(0.77, 1.3);
+        // (what a study on the surface finds goes up and down by some percent from one shape to the next)
+        asks *= (l.safety / has * if surface { MARGIN } else { 1.01 }).clamp(0.77, 1.3);
         match construct_generative::onward(p, &Light { safety: asks, ..l.clone() }, r, stop, on) {
             Ok(mut next) if next.holds => {
                 next.only_all_there();
@@ -529,7 +535,7 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
         Ok((j, r, shape, smooth, measured)) => {
             o.process_off = measured.iter().any(|m| !m.keeps);
             o.supports = measured.iter().any(|m| m.supports);
-            o.smoothing = 2;
+            o.smoothing = 3;
             let thin = measured.iter().find_map(|m| m.thinnest);
             o.process = measured.into_iter().map(|m| m.said).collect();
             let a = &r.outcome;
@@ -577,7 +583,7 @@ pub fn time_a_step(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize,
 pub fn outcome_mesh(scene: &Scene, doc: &Document, o: &JoinOutcome) -> Result<TriMesh, String> {
     let Some(how) = &o.smooth else { return outcome_cells(o).ok_or_else(|| "its shape cannot be read".into()) };
     let (_, j, q, light, found) = again(scene, doc, o)?;
-    construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller, &how.thicker.iter().map(|t| construct_generative::Thicker { at: DVec3::new(t[0], t[1], t[2]), by: t[3] }).collect::<Vec<_>>(), match o.smoothing { 0 => Smoothing::First, 1 => Smoothing::Ridged, _ => Smoothing::Clean })
+    construct_generative::smooth_mesh(&j, &q, &light, &found, how.fuller, &how.thicker.iter().map(|t| construct_generative::Thicker { at: DVec3::new(t[0], t[1], t[2]), by: t[3] }).collect::<Vec<_>>(), match o.smoothing { 0 => Smoothing::First, 1 => Smoothing::Ridged, 2 => Smoothing::Clean, _ => Smoothing::Even })
 }
 
 /// What an outcome of an older version has to say, and whether it must not be used as it is.

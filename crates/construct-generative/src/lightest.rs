@@ -102,6 +102,8 @@ pub struct Lightest {
     pub holds: bool,
     /// The share of a held or loaded place that is not there, at the one that lacks most, once [`Lightest::only_all_there`] has looked.
     pub missing: f64,
+    /// Its figures are those of the finished part, from a study whose elements follow its surface ([`Judge::Surface`](crate::Judge)).
+    pub judged: bool,
     /// What the optimiser had then, to go on from.
     pub(crate) at: Vec<f64>,
     /// The figures before cells were put where the stress was too high, if some were.
@@ -120,7 +122,7 @@ impl Lightest {
     /// What to say of a part that holds by its cubes and might not by its true stress.
     pub fn bent_words(&self, l: &Light) -> Option<String> {
         let (by, safety) = (self.bent(l), self.safety());
-        (self.holds && safety.is_finite() && safety / by < l.asks()).then(|| {
+        (self.holds && !self.judged && safety.is_finite() && safety / by < l.asks()).then(|| {
             let ask = if l.weighs.is_some() { String::new() } else { format!(", or ask for a safety of {:.1}", l.asks() * by) };
             format!("Its safety is not certain. It is worked out with cubes, about {:.0} across the thinnest member, and where such a member is bent the true stress can be {by:.1} times what they show: a safety of {:.2} in the place of {safety:.2}. Take a finer detail{ask}, and check the finished part in the Strength tab.", l.member / self.outcome.cell, safety / by)
         })
@@ -1169,7 +1171,7 @@ fn look_at(p: &Problem, l: &Light, m: &Model, soft: &[f64], density: &[f64], sol
     let holds = rest && mass <= may * (1.0 + 1e-9) && checked.iter().all(|c| c.safety >= l.asks());
     hot.sort_unstable();
     hot.dedup();
-    Ok((Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, apart, rest, may, holds, at: vec![], before: None, missing: 0.0 }, hot))
+    Ok((Lightest { outcome: o, mass, checked, cramped: false, too_thick, unreached, apart, rest, may, holds, at: vec![], before: None, missing: 0.0, judged: false }, hot))
 }
 
 #[cfg(test)]

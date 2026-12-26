@@ -61,7 +61,7 @@ pub fn version() -> String {
 
 /// The newest document format this build knows. Readers accept this and older; what is written is
 /// what the design needs, see [`Document::format_needed`].
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 
 /// The newest rules a step can be made under. A step keeps those it was made under for good, so that no design comes out
 /// otherwise than when it was drawn; only what is made anew goes by the newest. Set where a step enters a design, in
@@ -3675,7 +3675,9 @@ impl Document {
         // and format 4 where a join has areas to keep out of: it would fill them; and where a kept result has a shape it would
         // make otherwise than its figures are of
         let since_5 = self.joins.iter().any(|j| !j.areas.is_empty()) || self.outcomes.iter().any(|o| o.smoothing > 1);
-        if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
+        // and format 5 where one has the even surface that came after
+        let since_6 = self.outcomes.iter().any(|o| o.smoothing > 2);
+        if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 
     /// Whether a step in it, or in a design within it, comes out otherwise by the rules it was made under than by the oldest.

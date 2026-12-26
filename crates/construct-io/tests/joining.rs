@@ -746,10 +746,13 @@ fn kept_results_open_as_they_were() {
     assert!((sizes(&was).0 - 5252.9).abs() < 0.1 && (sizes(&was).1 - 4013.5).abs() < 0.1 && was.triangle_count() == 22186, "{:?} {}", sizes(&was), was.triangle_count());
     // its places are bodies: they are whole in the finished part, and no cells of them are kept to count
     assert_eq!(construct_io::generative::older(&sc, &doc, o), None);
-    // marked as new, it is made the new way, and stays so when it is saved
+    // marked as of the versions after that, it is made their way, and stays so when it is saved
     let new = JoinOutcome { smoothing: 1, ..o.clone() };
     let now = construct_io::generative::outcome_mesh(&sc, &doc, &new).unwrap();
     assert!((sizes(&now).0 - 5266.0).abs() < 0.1 && (sizes(&now).1 - 4070.2).abs() < 0.1, "{:?}", sizes(&now));
+    // and as one of today its steps are evened out: as much of it, with less of a surface
+    let even = construct_io::generative::outcome_mesh(&sc, &doc, &JoinOutcome { smoothing: 3, ..o.clone() }).unwrap();
+    assert!((sizes(&even).0 / 5266.0 - 1.0).abs() < 0.01 && sizes(&even).1 < 0.97 * 4070.2, "{:?}", sizes(&even));
     let text = serde_json::to_string(&new).unwrap();
     assert!(text.contains("smoothing") && !serde_json::to_string(o).unwrap().contains("smoothing") && serde_json::from_str::<JoinOutcome>(&text).unwrap() == new);
     // pads on points: of the foot's 200 cells the search had 37, of the top's 188

@@ -33,7 +33,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document, studies: &[StressStud
     })? };
     let cells = r.mass;
     if let Some(s) = &smooth {
-        (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked.clone());
+        (r.mass, r.holds, r.checked, r.judged) = (s.mass, s.holds, s.checked.clone(), s.judge.on_surface());
     }
     let measured = smooth.as_ref().map_or_else(|| construct_generative::measure_cells(&r.outcome, &l), |s| construct_generative::measure_part(&p, &l, &r.outcome, &s.mesh));
     tell(&r, &l, &measured);

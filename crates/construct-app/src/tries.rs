@@ -463,9 +463,6 @@ impl App {
         if list.is_empty() {
             ui.label(RichText::new("None of them holds.").weak());
         }
-        if list.iter().any(|i| all[*i].holds) {
-            ui.label(RichText::new("Safety is worked out with cubes. Where a thin member is bent, the true stress can be higher: twice with two cubes across it, half as much again with three. Check the one you choose in the Strength tab.").color(NEED).small());
-        }
         for (i, o) in list.iter().map(|i| (*i, &all[*i])) {
             let best = all.iter().enumerate().find(|(_, q)| q.study == study && q.beats(o));
             egui::Frame::new().fill(Color32::from_rgb(38, 41, 49)).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
@@ -523,7 +520,7 @@ impl App {
                         ui.label(RichText::new(from).weak().small());
                     }
                 } else {
-                    ui.label(RichText::new("with the steps of its cells").weak().small());
+                    ui.label(RichText::new("with the steps of its cells, and figures from those: where a thin member is bent, the true stress can be twice as high").weak().small());
                 }
                 let making = t.adding.as_ref().map(|a| (a.outcome, a.what));
                 let mut ticked = t.compare.contains(&key(o));

@@ -5,7 +5,7 @@
 //! point is then put on the surfaces near it: on one, on the edge between two, or in a corner of three.
 
 use super::join::{Cells, Join, Joined, Room};
-use super::smooth::{DENTS, design_field, FINE, Judge, FINER, Grid, Leans, Smooth, Thicker, crossings, furthest, keeps, made, more_at, ridges, strengthen, thicken, struts, study};
+use super::smooth::{design_field, even, FINE, Judge, FINER, Grid, Leans, Smooth, Thicker, crossings, furthest, keeps, made, more_at, ridges, strengthen, thicken, struts, study};
 use super::solid::{between, faces_round, onto};
 use super::*;
 use construct_mesh::compare::Surface;
@@ -128,7 +128,7 @@ impl<'a> Shaper<'a> {
         // what stays is there in full, whether anything is beneath it or not
         let mut field: Vec<f32> = before.iter().zip(&self.stays).zip(&self.hold).map(|((a, s), b)| a.min(*s).max(*b)).collect();
         let none = vec![f32::INFINITY; g.count()];
-        made(&mut field, self.l, g, &none, &self.stays, &self.hold, Smoothing::Ridged);
+        made(&mut field, self.l, g, &none, &self.stays, &self.hold, Smoothing::Even);
         // the design by itself: as it was where the printer or the tool changed nothing
         let design: Vec<f32> = before.iter().zip(&self.hold).zip(&field).map(|((a, h), f)| if (a.max(*h) - f).abs() < 1e-6 { *a } else { *f }).collect();
         let (raw, faces) = faces_round(&field, g, 1, 0.0);
@@ -160,7 +160,10 @@ impl<'a> Shaper<'a> {
         if let Some(b) = self.l.making.print {
             // the part's own faces stay where they are, and so does the underside of what stays and hangs: it is no arch
             let stays = |p: DVec3| self.stays[0].is_finite() && between(&self.stays, g, p).0 < 0.3 * cell;
-            ridges(&mut mesh, &Leans::new(b, self.o, &|p| self.skins.at(p, 0.3 * g.step).is_some() || stays(p)), cell, g.step);
+            let fixed = |p| self.skins.at(p, 0.3 * g.step).is_some() || stays(p);
+            let leans = Leans::new(b, self.o, &fixed);
+            even(&mut mesh, &|p| p.dot(leans.up) <= leans.over || (leans.fixed)(p), g.step);
+            ridges(&mut mesh, &leans, cell, g.step);
         }
         Ok(mesh)
     }
@@ -265,7 +268,7 @@ fn without_crumbs(m: &TriMesh, least: f64, o: &Outcome) -> TriMesh {
 }
 
 /// The mesh without films: where members only just touch, two triangles can lie on each other back to back, with nothing between.
-fn without_films(mut m: TriMesh) -> TriMesh {
+fn without_films(m: TriMesh) -> TriMesh {
     let at = |i: u32| m.positions[i as usize].map(|v| (v + 0.0).to_bits());
     // a triangle from its least corner on, and the same one seen from behind
     let from_least = |t: [[u32; 3]; 3]| { let k = (0..3).min_by_key(|k| t[*k]).unwrap_or(0); [t[k], t[(k + 1) % 3], t[(k + 2) % 3]] };
@@ -279,8 +282,13 @@ fn without_films(mut m: TriMesh) -> TriMesh {
             there.entry(from_least([a, b, c])).or_default().push(n);
         }
     }
-    m.indices = m.indices.chunks_exact(3).zip(gone).filter(|(_, g)| !g).flat_map(|(t, _)| t.iter().copied()).collect();
-    m
+    let mut left: Vec<u32> = m.indices.chunks_exact(3).zip(gone).filter(|(_, g)| !g).flat_map(|(t, _)| t.iter().copied()).collect();
+    // corners in one place are one: moved each by itself the surface would tear there
+    let (mut one, mut positions) = (std::collections::HashMap::<[u32; 3], u32>::new(), vec![]);
+    for i in &mut left {
+        *i = *one.entry(at(*i)).or_insert_with(|| { positions.push(m.positions[*i as usize]); positions.len() as u32 - 1 });
+    }
+    TriMesh { positions, indices: left.chunks_exact(3).filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).flatten().copied().collect() }
 }
 
 /// For each corner the piece it is of, and the volume within each; below 0 for a hollow.
@@ -363,19 +371,22 @@ fn edges_for(mesh: &TriMesh, part: &TriMesh) -> Vec<[DVec3; 2]> {
     of(mesh).into_iter().filter(|([a, b], inner)| !inner || on(*a) && on(*b)).map(|e| e.0).collect()
 }
 
+/// How long the elements are to be (mm), where the part is not too large for that.
+fn fine(l: &Light) -> f64 {
+    l.member / if l.making.print.is_some() { 5.0 } else { 3.0 }
+}
+
 /// How long the elements are (mm): three through a member, seven corners for each cube of their size. On five parts of the search with
 /// members of 3 mm the safety was the same to a tenth with elements a third smaller, also where they were made smaller still in places.
+/// A print has kinks where one strut holds the next: there it took five to a member until the figure stayed.
 fn sized(l: &Light, volume: f64) -> f64 {
-    (l.member / 3.0).max((7.0 * volume / CORNERS).cbrt())
+    fine(l).max((7.0 * volume / CORNERS).cbrt())
 }
 
 /// Studies a finished part with elements that follow its surface. What the cubes tell as
 /// well is taken from them: how far the places move that have a limit, and how it swings.
 #[allow(clippy::type_complexity)]
 fn judged(p: &Problem, l: &Light, mesh: &TriMesh, volume: f64, cubes: &[Checked], hot: &mut Vec<(DVec3, f64)>) -> Result<(Vec<Checked>, Vec<Option<(String, f64)>>), Not> {
-    if l.making.print.is_some() {
-        return Err(Not::Because(DENTS));
-    }
     if cubes.iter().any(|c| !c.stress.is_finite()) {
         return Err(Not::Because("as it does not hang together"));
     }
@@ -408,10 +419,15 @@ fn judged(p: &Problem, l: &Light, mesh: &TriMesh, volume: f64, cubes: &[Checked]
         }
         let allowed = c.yields(&p.material) / l.asks().max(1e-9);
         let counts = |n: usize| r.elsewhere.as_ref().is_none_or(|e| e.away[n]);
-        hot.extend((0..r.mesh.nodes.len()).filter(|n| counts(*n) && r.at.von_mises[*n] > 0.99 * allowed).map(|n| (r.mesh.nodes[n], r.at.von_mises[n] / allowed)));
+        // a print can be weaker across its layers: pulled apart there it counts as that much more
+        let layers = l.making.print.zip(l.making.across).map(|(b, share)| (b.axis, share));
+        let pull = |n: usize| layers.map_or(0.0, |(a, share)| r.at.stress[n][a] / share);
+        hot.extend((0..r.mesh.nodes.len()).filter(|n| counts(*n)).map(|n| (r.mesh.nodes[n], r.at.von_mises[n].max(pull(n)) / allowed)).filter(|h| h.1 > 0.99));
         let stress = r.elsewhere.as_ref().map_or(r.max_von_mises, |e| e.highest);
+        let most = (0..r.mesh.nodes.len()).filter(|n| counts(*n)).map(pull).fold(0.0, f64::max);
+        let across = layers.map(|(_, share)| most * share);
         apart.push(r.elsewhere.map(|e| (e.what.into(), r.max_von_mises)));
-        out.push(Checked { stress, movement: r.max_displacement, safety: c.yields(&p.material) / stress, ..by.clone() });
+        out.push(Checked { stress, movement: r.max_displacement, safety: c.yields(&p.material) / stress.max(most), across, ..by.clone() });
     }
     Ok((out, apart))
 }
@@ -429,7 +445,7 @@ pub fn smooth_part(p: &Problem, l: &Light, o: &Outcome, stop: &AtomicBool) -> Re
     // where it is too weak in some places only, it gets thicker there. Its figures go up and down on the way: the best counts
     let least = |c: &[Checked]| c.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min) / l.asks();
     if holds && l.weighs.is_none() {
-        let (mut there, mut at) = (thicker.clone(), hot);
+        let (mut there, mut at, mut still) = (thicker.clone(), hot, 0);
         for _ in 0..PLACES {
             let Ok((by, _)) = &found else { break };
             if keeps(l, by) || least(by) < 0.5 || !thicken(&mut there, std::mem::take(&mut at), o.cell) {
@@ -441,9 +457,13 @@ pub fn smooth_part(p: &Problem, l: &Light, o: &Outcome, stop: &AtomicBool) -> Re
                 Err(Not::Stopped) => return Err(construct_fea::STOPPED.into()),
                 Err(_) => break,
                 Ok(new) => {
-                    if found.as_ref().is_ok_and(|f| least(&new.0) > least(&f.0)) {
+                    let had = found.as_ref().map_or(0.0, |f| least(&f.0));
+                    // twice next to nothing gained: there is no room there, or it is the stress of what lies beside it
+                    still = if least(&new.0) > had + 0.01 { 0 } else { still + 1 };
+                    if least(&new.0) > had {
                         (found, mesh, volume, thicker) = (Ok(new), next, much, there.clone());
-                    } else if at.is_empty() {
+                    }
+                    if at.is_empty() || still > 1 {
                         break;
                     }
                 }
@@ -457,7 +477,7 @@ pub fn smooth_part(p: &Problem, l: &Light, o: &Outcome, stop: &AtomicBool) -> Re
                 (holds, short) = (false, by.iter().map(|c| c.safety).reduce(f64::min));
             }
             checked = by;
-            Judge::Surface { apart, coarse: sized(l, volume) > l.member / 2.9 }
+            Judge::Surface { apart, coarse: sized(l, volume) > 1.05 * fine(l) }
         }
         Err(Not::Stopped) => return Err(construct_fea::STOPPED.into()),
         Err(Not::Because(why)) => Judge::Cubes(why),
@@ -737,9 +757,15 @@ mod tests {
         m.indices.extend([n, n + 1, n + 2, n + 2, n + 1, n]);
         assert!(!analyse(&m, 45.0).watertight() || m.triangle_count() == one.triangle_count() + 2);
         let clean = without_films(m);
-        assert_eq!(clean.indices, one.indices);
-        assert!(analyse(&clean, 45.0).watertight());
-        assert_eq!(without_films(one.clone()).indices, one.indices);
+        let same = |a: &TriMesh, b: &TriMesh| a.triangle_count() == b.triangle_count() && (0..a.triangle_count()).all(|t| a.tri(t) == b.tri(t));
+        assert!(same(&clean, &one) && analyse(&clean, 45.0).watertight() && same(&without_films(one.clone()), &one));
+        // two blocks that touch along an edge have its corners in common
+        let two = block(v(4.0, 4.0, 0.0), v(8.0, 8.0, 4.0));
+        let mut m = one.clone();
+        let n = m.positions.len() as u32;
+        m.positions.extend(&two.positions);
+        m.indices.extend(two.indices.iter().map(|i| i + n));
+        assert_eq!(without_films(m).positions.len(), 14);
     }
 
     /// A limit on the movement of a face counts for the smooth part as well.
@@ -778,7 +804,8 @@ mod tests {
         ] {
             let l = light(making, 4.0, 80);
             let (r, s) = made_smooth(name, &p, &l);
-            assert!(!r.holds || s.holds, "{name}");
+            assert!(r.holds, "{name}");
+            by_its_surface(&s, 2.0);
             let skin = Surface::new(&p.empty[0]).unwrap();
             assert!(s.mesh.positions.iter().all(|q| skin.nearest(DVec3::from(q.map(f64::from)), 3.0).is_none_or(|n| n.off > -1e-3)), "{name} reaches into the empty region");
         }

@@ -63,7 +63,7 @@ pub fn run(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String>
         })? };
         let cells = r.mass;
         if let Some(s) = &smooth {
-            (r.mass, r.holds, r.checked) = (s.mass, s.holds, s.checked.clone());
+            (r.mass, r.holds, r.checked, r.judged) = (s.mass, s.holds, s.checked.clone(), s.judge.on_surface());
         }
         let measured = match &smooth {
             Some(s) => construct_generative::measure(&j, &q, &l, &r.outcome, &s.mesh),
