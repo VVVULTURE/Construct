@@ -43,6 +43,13 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Inspector and Measure: exact sizes from the kernel, distance and angle between two picks
 - [x] A full round rim is two halves in the kernel: highlight and pick it as one
 - [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)
+- [ ] **What stands round a part can be used in it (AS-08)**: a feature `Around { attachment, bodies, from }` keeps the exact bodies that were
+      used, as the part sees them, in the part's own file (written like a base feature, `Engine::based`). They go into a map of their own in the
+      engine (`State::around`), which only `face`, `edge`, `plane_frame`, `axis`, `spot` look into: nothing that changes, counts, exports or draws
+      bodies meets them. In place, clicks in Project, a sketch's plane, measuring and "to object" reach them; editing in place again takes over
+      how they are now, by their names, and says what is gone. A format of its own, as older versions would lose it.
+- [ ] Order after that (owner's list of 2026-12-25): joints solved together (AS-01), finer elements by themselves (SI-01) and contacts (SI-02) are the
+      helpers', then the rest of what FEATURE_STATUS.md has as partially supported
 - [ ] **Every remaining feature in FEATURE_STATUS.md** implemented and verified, one at a time
       (Not started first, then Partially supported gaps).
 
