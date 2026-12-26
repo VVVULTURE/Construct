@@ -67,6 +67,66 @@ pub(super) fn all_of(sc: &Scene, edges: Vec<EdgeRef>) -> Vec<EdgeRef> {
     v
 }
 
+/// The faces of a body that go on from one without a crease, over as many as there are, that one first.
+fn smooth(b: &construct_model::engine::SceneBody, from: usize) -> Vec<usize> {
+    let mut beside: Vec<Vec<usize>> = vec![vec![]; b.face_names.len()];
+    for [f, g] in b.mesh.smooth.iter().map(|p| p.map(|i| i as usize)) {
+        if f.max(g) < beside.len() {
+            beside[f].push(g);
+            beside[g].push(f);
+        }
+    }
+    let (mut all, mut k) = (vec![from], 0);
+    while k < all.len() {
+        for f in beside[all[k]].clone() {
+            if !all.contains(&f) {
+                all.push(f);
+            }
+        }
+        k += 1;
+    }
+    all
+}
+
+/// The face and those that go on from it without a crease, each with a place on it.
+pub(super) fn faces_of(sc: &Scene, f: &FaceRef) -> Vec<FaceRef> {
+    let Some(b) = sc.body(f.body) else { return vec![f.clone()] };
+    // of pieces that share a name it is the one that was clicked
+    let near = |i: usize| {
+        let Some(h) = &f.hint else { return 0.0 };
+        b.mesh.indices.chunks_exact(3).zip(&b.mesh.tri_face).filter(|x| *x.1 as usize == i).map(|(t, _)| {
+            let c = t.iter().map(|i| DVec3::from(b.mesh.positions[*i as usize].map(f64::from))).sum::<DVec3>() / 3.0;
+            c.distance(h.point)
+        }).fold(f64::INFINITY, f64::min)
+    };
+    let Some(k) = (0..b.face_names.len()).filter(|i| b.face_names[*i] == f.name).min_by(|a, b| near(*a).total_cmp(&near(*b))) else { return vec![f.clone()] };
+    let mut all: Vec<FaceRef> = smooth(b, k).into_iter().map(|i| {
+        let name = b.face_names[i].clone();
+        let hint = b.mesh.indices.chunks_exact(3).zip(&b.mesh.tri_face).find(|x| *x.1 as usize == i).map(|(t, _)| {
+            let p = t.iter().map(|i| DVec3::from(b.mesh.positions[*i as usize].map(f64::from))).sum::<DVec3>() / 3.0;
+            let n = t.iter().map(|i| DVec3::from(b.mesh.normals[*i as usize].map(f64::from))).sum::<DVec3>().normalize_or_zero();
+            Hint { point: p, dir: n, of: construct_model::naming::pieces(&b.face_names, &name) }
+        });
+        FaceRef { body: f.body, name, hint }
+    }).collect();
+    all[0] = f.clone();
+    all
+}
+
+/// A click on one of them: all in, or if that one is in already, all out.
+pub(super) fn toggle_faces(into: &mut Vec<FaceRef>, chain: Vec<FaceRef>) {
+    let same = |a: &FaceRef, b: &FaceRef| a.body == b.body && a.name == b.name;
+    if into.iter().any(|x| same(x, &chain[0])) {
+        into.retain(|x| !chain.iter().any(|c| same(c, x)));
+    } else {
+        for f in chain {
+            if !into.iter().any(|x| same(x, &f)) {
+                into.push(f);
+            }
+        }
+    }
+}
+
 /// A click on one of them: all in, or if that one is in already, all out.
 pub(super) fn toggle(into: &mut Vec<EdgeRef>, chain: Vec<EdgeRef>) {
     let same = |a: &EdgeRef, b: &EdgeRef| a.body == b.body && a.name == b.name;
@@ -146,6 +206,58 @@ mod tests {
         assert_eq!(r.a.sel.len(), 1);
         r.a.run_tool("fillet");
         assert_eq!(edges(&r), 4);
+    }
+
+    /// The side of a slot is four faces that go on from one another, its flat ends stand alone; with its rim rounded the round
+    /// joins the side to the top, and Emboss takes all of it by one click, or one face without the tick, or where it wraps.
+    #[test]
+    fn faces_without_a_crease_come_together() {
+        let (mut r, id) = slot();
+        let body = |r: &Run| r.a.scene.as_ref().unwrap().body(id).unwrap().clone();
+        let mut long: Vec<usize> = (0..6).map(|i| smooth(&body(&r), i).len()).collect();
+        long.sort_unstable();
+        assert_eq!(long, [1, 1, 4, 4, 4, 4]);
+        let b = body(&r);
+        let top = |l: &[[f32; 3]]| l.iter().all(|p| (p[2] - 6.0).abs() < 1e-5);
+        let rim = (0..b.edge_names.len()).filter(|i| top(&b.mesh.edges[*i].1)).map(|i| edge_ref(&b, i)).collect();
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Fillet { edges: rim, radius: "2".into(), radius_end: String::new(), how: Default::default() }, index: None }).unwrap();
+        // drawn over it
+        let mut s = construct_sketch::Sketch2d::default();
+        s.add_rectangle([-3.0, -4.5], [3.0, 0.0]);
+        let plane = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "20".into() }, index: None }).unwrap().feature.unwrap();
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Construction(plane), sketch: s, projected: vec![] }, index: None }).unwrap();
+        r.shown();
+        let b = body(&r);
+        assert_eq!(b.face_names.len(), 10);
+        let mut long: Vec<usize> = (0..10).map(|i| smooth(&b, i).len()).collect();
+        long.sort_unstable();
+        assert_eq!(long, [1, 9, 9, 9, 9, 9, 9, 9, 9, 9]);
+        r.a.sel.clear();
+        r.a.doc.hidden_sketches.extend(r.a.doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id).collect::<Vec<_>>());
+        r.a.run_tool("emboss");
+        (0..4).for_each(|_| r.frame(vec![]));
+        if let Some(Dialog { kind: FeatureKind::Emboss { flip, .. }, .. }) = &mut r.a.dialog {
+            *flip = true;
+        }
+        let faces = |r: &Run| if let Some(Dialog { kind: FeatureKind::Emboss { faces, .. }, .. }) = &r.a.dialog { faces.len() } else { panic!("{:?}", r.a.log) };
+        r.click_on(DVec3::new(6.0, 1.0, 6.0));
+        assert_eq!(faces(&r), 9);
+        r.shown();
+        let s = r.a.scene.as_ref().unwrap();
+        assert_eq!(s.errors(), 0, "{:?}", s.status);
+        r.click_on(DVec3::new(6.0, 1.0, 6.0));
+        assert_eq!(faces(&r), 0);
+        r.click("tangent-chain");
+        r.click_on(DVec3::new(6.0, 1.0, 6.0));
+        assert_eq!(faces(&r), 1);
+        r.a.ui_cfg.tangent_chain = true;
+        r.click_on(DVec3::new(6.0, 1.0, 6.0));
+        assert_eq!(faces(&r), 0);
+        if let Some(Dialog { kind: FeatureKind::Emboss { wrap, .. }, .. }) = &mut r.a.dialog {
+            *wrap = true;
+        }
+        r.click_on(DVec3::new(6.0, 1.0, 6.0));
+        assert_eq!(faces(&r), 1);
     }
 
     #[test]

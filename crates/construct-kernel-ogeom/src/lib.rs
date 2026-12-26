@@ -741,6 +741,11 @@ impl OgeomSession {
         Some(if turned { -n } else { n })
     }
 
+    /// Whether two faces look the same way at places of the edge between them.
+    fn goes_on(&self, [a, b]: [FaceH; 2], at: [DVec3; 3]) -> bool {
+        at.into_iter().all(|p| self.looks(a, p).zip(self.looks(b, p)).is_some_and(|(n, m)| n.normalize_or_zero().dot(m.normalize_or_zero()) > 1.0 - 1e-6))
+    }
+
     /// Whether a cut of bent faces by curves carried along `d` ends where the face turns away from `d`: the curve goes past the
     /// side of the face, and on at the back. (A curve that only touches the side goes on there, and does not end.)
     fn ends_at_the_side(&mut self, out: &OpOut, faces: &[FaceH], d: DVec3) -> bool {
@@ -3381,6 +3386,16 @@ impl KernelSession for OgeomSession {
         mesh.faces = face_handles.clone();
         mesh.tri_face = welded.triangle_faces.clone();
         let seams = self.seams_of(&s)?;
+        let mut beside: HashMap<EdgeH, Vec<u32>> = HashMap::new();
+        for (i, f) in face_handles.iter().enumerate() {
+            let f = self.shape(*f)?.clone();
+            for e in self.edges_of(&f)? {
+                let v = beside.entry(self.intern(&e)).or_default();
+                if !v.contains(&(i as u32)) {
+                    v.push(i as u32);
+                }
+            }
+        }
         for e in self.edges_of(&s)? {
             let eh = self.intern(&e);
             if seams.contains_key(&SameKey(e.clone())) {
@@ -3397,6 +3412,11 @@ impl KernelSession for OgeomSession {
                         .collect(),
                 ));
                 mesh.ends.push(self.edge_ways(&e, g(pts[0])).map(|w| w.as_vec3().to_array()));
+                if let Some(two) = beside.get(&eh).and_then(|f| <[u32; 2]>::try_from(&f[..]).ok())
+                    && self.goes_on(two.map(|i| face_handles[i as usize]), [pts.len() / 2, 0, pts.len() - 1].map(|i| g(pts[i])))
+                {
+                    mesh.smooth.push(two);
+                }
             }
         }
         Ok(mesh)

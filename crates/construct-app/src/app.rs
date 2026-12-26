@@ -3321,6 +3321,13 @@ impl App {
                     }
                 }
             }
+            // (round a post or a hole it is the one side)
+            (FeatureKind::Emboss { faces, wrap: false, .. }, Field::Faces) => {
+                if let Some(Sel::Face { body, name, hint }) = sel {
+                    let f = FaceRef { body, name, hint: Some(hint) };
+                    chain::toggle_faces(faces, scene.filter(|_| chained).map_or_else(|| vec![f.clone()], |s| chain::faces_of(s, &f)));
+                }
+            }
             (
                 FeatureKind::Draft { faces, .. }
                 | FeatureKind::PressPull { faces, .. }
@@ -3330,7 +3337,7 @@ impl App {
                 | FeatureKind::OffsetSurface { faces, .. }
                 | FeatureKind::SplitFace { faces, .. }
                 | FeatureKind::Untrim { faces, .. }
-                | FeatureKind::Emboss { faces, .. }
+                | FeatureKind::Emboss { faces, wrap: true, .. }
                 | FeatureKind::Fillet { how: construct_model::RoundHow { full: faces, .. }, .. },
                 Field::Faces,
             ) => {
@@ -5711,6 +5718,10 @@ impl App {
                 });
                 if matches!(d.kind, FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::BoundaryPatch { .. } | FeatureKind::Extend { .. } | FeatureKind::Ruled { .. } | FeatureKind::Blend { .. }) {
                     let r = ui.checkbox(&mut chained, "Tangent chain").on_hover_text("A click on an edge takes those that run on from it without a corner as well");
+                    split_marks.push(("tangent-chain".into(), r.rect));
+                }
+                if matches!(d.kind, FeatureKind::Emboss { wrap: false, .. }) {
+                    let r = ui.checkbox(&mut chained, "Tangent chain").on_hover_text("A click on a face takes those that go on from it without a crease as well");
                     split_marks.push(("tangent-chain".into(), r.rect));
                 }
                 ui.separator();

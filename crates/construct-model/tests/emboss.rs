@@ -319,3 +319,34 @@ fn what_cannot_be_wrapped_is_refused() {
     p.doc.features.pop();
     refused(p.emboss(s, top, "1", true, [""; 2], ""), "only a round face");
 }
+
+/// Over the seam between a flat top and the round beside it: raised and sunk in on both alike. With only one of the two, only
+/// that one gets it; and one more face than is needed changes nothing.
+#[test]
+fn from_a_flat_face_on_to_a_round_one() {
+    let part = || {
+        let mut p = Part::new(PrimitiveKind::Box { x: mm(40.0), y: mm(20.0), z: mm(20.0) });
+        let s = p.scene();
+        let b = s.body(p.body).unwrap();
+        let on = |q: &[f32; 3]| (q[0] - 40.0).abs() < 1e-4 && (q[2] - 20.0).abs() < 1e-4;
+        let i = b.mesh.edges.iter().position(|e| e.1.iter().all(on)).unwrap();
+        let edge = EdgeRef { body: p.body, name: b.edge_names[i].clone(), hint: None };
+        p.add(FeatureKind::Fillet { edges: vec![edge], radius: mm(8.0), radius_end: String::new(), how: Default::default() });
+        // its middle is at x = 32, z = 12
+        let faces = p.faces(&[[10.0, 10.0, 20.0], [37.7, 10.0, 17.7], [40.0, 10.0, 5.0]]);
+        let sk = p.sketch(OriginPlane::XY, 30.0, |s| {
+            s.add_rectangle([25.0, 5.0], [36.0, 15.0]);
+        });
+        (p, sk, faces)
+    };
+    let round = |d: f64| on_round(8.0, d, 0.0, 4.0, 10.0);
+    for depth in [1.0, -1.0] {
+        let (mut p, s, f) = part();
+        near(p.emboss(s, f[..2].to_vec(), &mm(depth), true, [""; 2], ""), 70.0 * depth + round(depth));
+        let (mut p, s, f) = part();
+        near(p.emboss(s, f, &mm(depth), true, [""; 2], ""), 70.0 * depth + round(depth));
+    }
+    // all of it on the flat part, moved there: the round beside it is chosen as well, and gets nothing
+    let (mut p, s, f) = part();
+    near(p.emboss(s, f[..2].to_vec(), "1", true, ["-10", ""], ""), 110.0);
+}

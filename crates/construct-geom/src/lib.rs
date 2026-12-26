@@ -402,6 +402,8 @@ pub struct BodyMesh {
     /// The way each edge runs at its start and at its end, one long; empty where nobody asked
     /// the kernel.
     pub ends: Vec<[[f32; 3]; 2]>,
+    /// Faces that meet along an edge without a crease, as indices into `faces`; empty where nobody asked the kernel.
+    pub smooth: Vec<[u32; 2]>,
 }
 
 impl BodyMesh {

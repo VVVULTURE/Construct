@@ -359,6 +359,7 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 * Close Loop, under ASSEMBLE: joins the two ends of a chain of joints, so that the parts move as one mechanism: a linkage, a crank with a piston. Joints with a value drive it, those left blank go along, and where it locks it stops and says so.
 * Edit In Place: Measure also takes the faces, edges and corners of the parts round the one you edit, exactly. Points, axes and Align take their corners too, and a body can be joined to them with Joint, Close Loop and Constrain.
 * Fixed: Close Loop said that the ends cannot be brought together where all bars of the chain lay in one line, though they could fold.
+* Emboss, Tangent Chain: a click on a face takes all faces that go on from it without a crease.
 * Derive brings sketches, construction planes, axes and points of the other design too, each as a step that follows it, and surfaces and meshes by name. No Bodies brings only those. In the command line: `--with` and `--no-bodies`.
 * Selection sets, under SELECT: keep what is selected under a name and select it again with one click. They are saved with the design.
 * The panel beside the view names selected steps, such as joints and planes, and opens them for editing.
