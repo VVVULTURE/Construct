@@ -83,13 +83,13 @@ pub struct OgeomSession {
     mended: Vec<String>,
 }
 
-/// What Split Face did wrong at corners up to 0.1.0.251.
+/// What Split Face did wrong at corners up to 0.1.0.252.
 const CORNERS: &str = "Older versions of Construct cut faces wrongly here: where the cut runs through a corner of a face, that face was left whole or its pieces lay over each other. It is cut right now; look at the steps after this one";
 
-/// What Split Face did up to 0.1.0.251 with a curve that turns back or turns sharply on a bent face.
+/// What Split Face did up to 0.1.0.252 with a curve that turns back or turns sharply on a bent face.
 const FOLLOWED: &str = "Older versions of Construct refused this cut, or did not cut along the curve all the way. The faces are cut along it now; look at the steps after this one";
 
-/// What cutting the faces of a hollow body did up to 0.1.0.251.
+/// What cutting the faces of a hollow body did up to 0.1.0.252.
 const OUTSIDE: &str = "Older versions of Construct turned the body inside out here, which spoiled what was added to it or cut from it afterwards. It is right now; look at the steps after this one";
 
 /// How many steps a ruled strip is read in along its edge.

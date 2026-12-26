@@ -108,7 +108,7 @@ This needs a mesher and solver choice.
 * Native import of proprietary formats such as f3d or sldprt (IO-05): no open specification.
 * A slicer of our own, printer connections and resin files (AM-03 to AM-07, AM-10): taken out on 2026-12-24.
 * Programs for machines: milling, turning, cutting, nesting and all that goes with them (CM-01 to CM-11, CM-13): taken out on
-  2026-12-25. They are in the history up to release 0.1.0.251.
+  2026-12-25. They are in the history up to release 0.1.0.252.
 * An AI assistant (AP-05) and SpaceMouse support.
 * Electronics (EC-*), probing and machine connection (CM-12, CM-14), moulding and
   electronics cooling simulation (SI-11, SI-12), metal printing and its simulation (AM-08, AM-09).

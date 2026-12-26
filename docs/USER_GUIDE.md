@@ -469,7 +469,7 @@ has a button of its own. You can keep several, and *Forget* takes one off the li
 instead. *Fineness* says how far the triangles may stand off round faces.
 
 Construct makes no programs for milling, turning or cutting machines: export STEP or DXF for the program that does. A design from
-version 0.1.0.251 or before that has milling setups opens as ever, says that it has them, and keeps them when it is saved.
+version 0.1.0.252 or before that has milling setups opens as ever, says that it has them, and keeps them when it is saved.
 
 ## When something goes wrong
 
