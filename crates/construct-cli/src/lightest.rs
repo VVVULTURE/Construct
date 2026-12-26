@@ -60,12 +60,14 @@ pub fn tell_supports(measured: &[construct_generative::Measured]) {
 pub fn tell_smooth(s: &construct_generative::Smooth, cells: f64) {
     let fuller = if s.fuller > 0.0 { format!("; made {:.2} mm fuller{}", s.fuller, if s.holds { " to keep the limits" } else { ", in vain" }) } else { String::new() };
     println!("  that is the smooth part, up to {:.2} mm from its cells, which weigh {cells:.2} g{fuller}", s.off);
+    println!("  {}", s.judge.said(&s.checked));
     if let Some(f) = construct_io::generative::least_safety(s) {
         println!("  with cells half as large its safety is {f:.2}");
     }
     match Verdict::new(s.holds, s.finer_holds) {
         Verdict::CoarseOnly => println!("IT HOLDS WITH COARSE CELLS ONLY: with cells half as large the limits are not met; take a finer detail or ask for more safety"),
         Verdict::CoarseTried => println!("  it holds with these cells; finer ones would be too many and were not tried"),
+        Verdict::Holds if s.finer.is_none() => println!("  it holds"),
         Verdict::Holds => println!("  it holds with both"),
         Verdict::Unknown | Verdict::No => {}
     }
@@ -85,7 +87,7 @@ pub fn tell(r: &construct_generative::Lightest, l: &Light, measured: &[construct
     let o = &r.outcome;
     let why = if o.why == Why::Settled { "settled" } else { "stopped at the limit; more --iterations may make it better" };
     println!("{:.2} g, {:.1}% of the room; {} cells, {} steps ({why}), {} piece{}", r.mass, o.kept * 100.0, o.density.len(), o.steps, o.pieces, if o.pieces == 1 { "" } else { "s" });
-    println!("the finished shape in an ordinary stress study with the same cells:");
+    println!("the finished shape in a stress study:");
     for c in &r.checked {
         // (in pieces it goes off for miles)
         if !c.stress.is_finite() || c.safety < 1e-3 {

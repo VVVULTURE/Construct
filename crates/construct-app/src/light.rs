@@ -390,7 +390,7 @@ pub(super) struct Finished {
 
 /// A smooth part in the place of its cells, with its own figures.
 pub(super) fn finished(r: &mut Lightest, s: construct_generative::Smooth, measured: Vec<Measured>) -> Finished {
-    let mut said = format!("The shape is smooth, and the figures are those of a stress study of it with the cells it was found with. Its surface is up to {:.2} mm from theirs.", s.off);
+    let mut said = format!("The shape is smooth, up to {:.2} mm from the cells it was found with. {}", s.off, s.judge.said(&s.checked));
     if !s.thicker.is_empty() {
         said += &format!(" It was made thicker in {} place{} where the stress was too high.", s.thicker.len(), if s.thicker.len() == 1 { "" } else { "s" });
     }

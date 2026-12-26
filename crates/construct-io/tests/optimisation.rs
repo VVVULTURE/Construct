@@ -234,3 +234,43 @@ fn a_loaded_top_stands_on_members_at_45_degrees() {
 fn a_loaded_top_stands_on_members_at_60_degrees() {
     a_loaded_top_stands_on_members(30.0);
 }
+
+/// A block held at one end and bent, milled from any side. Cubes said it had a safety of 2 where it has 1.5; the finished part is
+/// judged by a study on its surface, and the search goes on until that is content. Another such study with elements half as large
+/// agrees.
+#[test]
+#[ignore = "two minutes optimised"]
+fn a_milled_arm_holds_by_the_study_on_its_surface() {
+    let mut doc = Document::new("block");
+    let kind = FeatureKind::Primitive { kind: PrimitiveKind::Box { x: "40".into(), y: "20".into(), z: "30".into() }, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0", "0", "0"].map(String::from), op: BodyOp::NewBody, targets: vec![] };
+    let body = BodyId(History::new().apply(&mut doc, &Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap(), 0);
+    let mut e = Engine::new(Box::new(|| Box::new(construct_kernel_ogeom::OgeomSession::new())));
+    construct_io::wire_engine(&mut e);
+    let scene = e.recompute(&doc);
+    let face = |n: &str| vec![FaceRef { body, name: format!("{}:{n}", body.0), hint: None }];
+    let study = StressStudy {
+        name: "press".into(),
+        body,
+        cell: "1 mm".into(),
+        material: "Steel".into(),
+        fixed: face("-x"),
+        sliding: vec![],
+        loads: vec![StudyLoad::Force { faces: face("+x"), force: ["0", "0", "-1500"].map(String::from) }],
+        delta_t: String::new(),
+        thermal: None,
+        elements: Default::default(),
+        beyond: Default::default(), event: None,
+    };
+    let p = construct_io::optimisation(&scene, &doc, &[study], &[], &[]).unwrap();
+    let making = construct_generative::Making { mill: Some(construct_generative::Milling { from: construct_generative::all_round(), radius: 2.0 }), ..Default::default() };
+    let l = construct_generative::Light { safety: 2.0, weighs: None, once: false, still: vec![], still_in: vec![], above: None, making, member: 3.0, thickest: None, steps: 150, threads: 0 };
+    let mut r = construct_generative::lightest(&p, &l, &Default::default(), &mut |_| true).unwrap();
+    let cubes = r.mass;
+    let s = construct_io::generative::smooth_part_if(&p, &l, &mut r, &Default::default(), &mut |_| true).unwrap().unwrap();
+    let mut again = construct_fea::Study::new(p.material, 0.75);
+    (again.fixed, again.loads, again.feather) = (p.cases[0].fixed.clone(), p.cases[0].loads.clone(), 0.9);
+    let other = construct_fea::solve_finer(&s.mesh, &again).unwrap();
+    println!("{cubes:.2} g by cubes, {:.2} g by its surface with a safety of {:.3}, by smaller elements {:.3}; {}", s.mass, s.checked[0].safety, other.safety_factor, s.judge.said(&s.checked));
+    assert!(s.holds && matches!(s.judge, construct_generative::Judge::Surface { .. }) && s.checked[0].safety >= 2.0 && s.finer.is_none());
+    assert!((other.safety_factor / s.checked[0].safety - 1.0).abs() < 0.15 && s.mass < 1.5 * cubes);
+}

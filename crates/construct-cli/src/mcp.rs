@@ -347,7 +347,7 @@ impl Server {
                     let what = format!("{}. {}: {}, {}, {}", i + 1, o.study, if o.material.is_empty() { "own material" } else { &o.material }, made_words(&o.wishes.made), o.wishes.member);
                     out += &match o.worst() {
                         _ if !o.failed.is_empty() => format!("{what}: no shape: {}\n", o.failed),
-                        Some((s, m)) => format!("{what}, {}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}. {}\n", o.asked(), o.mass, o.result(), o.process.join(" ")),
+                        Some((s, m)) => format!("{what}, {}: {:.2} g, safety {s:.2}, moves {m:.4} mm, {}. {} {}\n", o.asked(), o.mass, o.result(), o.smooth.as_ref().map_or("", |s| s.judge.as_str()), o.process.join(" ")),
                         None if o.unloaded => format!("{what}, {}: {:.2} g, {}. {}\n", o.asked(), o.mass, o.result(), o.process.join(" ")),
                         None => format!("{what}: does not carry its loads\n"),
                     };

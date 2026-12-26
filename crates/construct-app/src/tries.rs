@@ -518,6 +518,10 @@ impl App {
                     let finer = s.finer.map_or(String::new(), |f| format!(", safety {f:.2} with cells half as large"));
                     let fuller = if s.fuller > 0.0 { format!(", made {:.2} mm fuller{}", s.fuller, if o.holds { " to hold" } else { " in vain" }) } else { String::new() };
                     ui.label(RichText::new(format!("smooth, up to {:.2} mm from its cells{fuller}{finer}", s.off)).weak().small());
+                    if !o.unloaded {
+                        let from = if s.judge.is_empty() { "The figures are from cubes, made by an older version; the highest stress can be a third higher, and twice as high where a wall is only a cell or two thick." } else { s.judge.as_str() };
+                        ui.label(RichText::new(from).weak().small());
+                    }
                 } else {
                     ui.label(RichText::new("with the steps of its cells").weak().small());
                 }

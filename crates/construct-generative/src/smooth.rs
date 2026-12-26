@@ -11,6 +11,41 @@ use construct_mesh::cut::plane_cut;
 use construct_mesh::lattice::{depth, from_field};
 use glam::DVec2;
 
+/// What the figures of a finished part come from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Judge {
+    /// A study whose elements follow its surface: on bodies with a known answer it is right to a few percent, on
+    /// finished parts of the search it stays within a tenth as its elements get smaller. For each load case
+    /// what is told of a place where the highest stress has no true value, and how high it shows there (MPa); the figures are those
+    /// of the rest.
+    Surface {
+        apart: Vec<Option<(String, f64)>>,
+        /// The part is so large for its members that the elements had to be larger than a third of one. On five parts they found up to a
+        /// sixth too much strength then.
+        coarse: bool,
+    },
+    /// A study with cubes, and why no other: on a round bar their stress is up to a fifth too low or a tenth too high, by how it
+    /// lies; on finished parts of the search it was a quarter too low, and half of the true one in a wall one cube thick.
+    Cubes(&'static str),
+}
+
+impl Judge {
+    /// In plain words, to stand beside the figures of these cases.
+    pub fn said(&self, checked: &[Checked]) -> String {
+        match self {
+            Judge::Surface { apart, coarse } => {
+                let mut out = format!("The figures are from a study that follows its surface, right to about a {}.", if *coarse { "fifth" } else { "tenth" });
+                for (c, (what, high)) in checked.iter().zip(apart).filter_map(|(c, a)| Some((c, a.as_ref()?))) {
+                    let of = if checked.len() > 1 { format!("{}: ", c.name) } else { String::new() };
+                    out += &format!(" {of}{high:.0} MPa show {what}, and more the closer one looks; what counts is the {:.0} MPa of the rest.", c.stress);
+                }
+                out
+            }
+            Judge::Cubes(why) => format!("The figures are from cubes, {why}. How far it moves is certain; its highest stress can be a third higher, and twice as high where a wall is only a cell or two thick."),
+        }
+    }
+}
+
 /// The new part, smooth.
 #[derive(Debug, Clone)]
 pub struct Smooth {
@@ -38,7 +73,9 @@ pub struct Smooth {
     pub holds: bool,
     /// Whether the finer study keeps the limits as well.
     pub finer_holds: Option<bool>,
-    /// The safety it had before all of it had to be made fuller: a design a little stronger is much lighter than that.
+    /// What `checked` comes from. Where that is a study on its surface, there is no finer one with cubes.
+    pub judge: Judge,
+    /// The safety it had before all of it had to be made fuller, or that a study on its surface found: a design a little stronger is much lighter than that.
     pub short: Option<f64>,
 }
 
@@ -88,6 +125,31 @@ pub(crate) struct Strengthened<T> {
     pub holds: bool,
     /// The best safety there was before all of it was made fuller, if it had to be.
     pub short: Option<f64>,
+}
+
+/// Makes a part thicker where its stress is too high: at the worst of those places, each with how many times too high it is, no two
+/// close together. False where there is nothing more to be done.
+pub(crate) fn thicken(thicker: &mut Vec<Thicker>, mut hot: Vec<(DVec3, f64)>, cell: f64) -> bool {
+    hot.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.x.total_cmp(&b.0.x)).then(a.0.y.total_cmp(&b.0.y)).then(a.0.z.total_cmp(&b.0.z)));
+    let mut chosen: Vec<(DVec3, f64)> = vec![];
+    for h in hot {
+        if chosen.len() < MANY_PLACES && chosen.iter().all(|c| c.0.distance(h.0) > 1.2 * cell) {
+            chosen.push(h);
+        }
+    }
+    let mut more = false;
+    for (at, over) in chosen {
+        let by = EACH * cell * (1.0 + 10.0 * (over - 1.0)).clamp(1.0, 3.0);
+        match thicker.iter_mut().find(|t| t.at.distance(at) < 1.2 * cell) {
+            Some(t) if t.by < THICKEST * cell => (t.by, more) = ((t.by + by).min(THICKEST * cell), true),
+            Some(_) => {}
+            None => {
+                thicker.push(Thicker { at, by });
+                more = true;
+            }
+        }
+    }
+    more
 }
 
 /// Makes a part, looks at it in a study, and makes it again until it keeps its limits. Where only the stress is too high, only
@@ -143,26 +205,7 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
             if !keeps(&other, &checked) || checked.iter().any(|c| !c.stress.is_finite()) || hot.is_empty() {
                 break;
             }
-            hot.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.x.total_cmp(&b.0.x)).then(a.0.y.total_cmp(&b.0.y)).then(a.0.z.total_cmp(&b.0.z)));
-            let mut chosen: Vec<(DVec3, f64)> = vec![];
-            for h in hot {
-                if chosen.len() < MANY_PLACES && chosen.iter().all(|c| c.0.distance(h.0) > 1.2 * o.cell) {
-                    chosen.push(h);
-                }
-            }
-            let mut more = false;
-            for (at, over) in chosen {
-                let by = EACH * o.cell * (1.0 + 10.0 * (over - 1.0)).clamp(1.0, 3.0);
-                match thicker.iter_mut().find(|t| t.at.distance(at) < 1.2 * o.cell) {
-                    Some(t) if t.by < THICKEST * o.cell => (t.by, more) = ((t.by + by).min(THICKEST * o.cell), true),
-                    Some(_) => {}
-                    None => {
-                        thicker.push(Thicker { at, by });
-                        more = true;
-                    }
-                }
-            }
-            if !more {
+            if !thicken(&mut thicker, hot, o.cell) {
                 break;
             }
         }
@@ -203,6 +246,8 @@ pub(crate) fn strengthen<T>(j: &Join, q: &Joined, l: &Light, o: &Outcome, make: 
     last.ok_or_else(|| "nothing is left of the part".into())
 }
 
+/// Why a print is not studied on its surface.
+pub(crate) const DENTS: &str = "as the surface of a print has sharp dents, where the stress has no true highest value";
 /// The share of its inner cells a finished part may lack.
 const LOST: f64 = 0.1;
 
@@ -510,7 +555,8 @@ pub fn smooth(j: &Join, q: &Joined, l: &Light, o: &Outcome, stop: &AtomicBool) -
     let crossings = crossings(&mesh, o.cell / FINE as f64).len();
     let finer = if o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(j, q, l, o, &mesh, 2)?) } else { None };
     let volume = volume_of(&mesh);
-    Ok(Smooth { off: furthest(&mesh, o, &placed), mesh, fuller, thicker, volume, mass: volume * j.material.density / 1000.0, hollows, crossings, checked, finer_holds: finer.as_ref().map(|f| keeps(l, f)), finer, holds, short })
+    let judge = Judge::Cubes(if l.making.print.is_some() { DENTS } else { "as it is studied together with its places" });
+    Ok(Smooth { judge, off: furthest(&mesh, o, &placed), mesh, fuller, thicker, volume, mass: volume * j.material.density / 1000.0, hollows, crossings, checked, finer_holds: finer.as_ref().map(|f| keeps(l, f)), finer, holds, short })
 }
 
 /// The cells of places the new part only reaches into: bodies, and without pads in it also those of points.

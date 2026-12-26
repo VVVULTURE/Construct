@@ -5,7 +5,7 @@
 //! point is then put on the surfaces near it: on one, on the edge between two, or in a corner of three.
 
 use super::join::{Cells, Join, Joined, Room};
-use super::smooth::{design_field, FINE, FINER, Grid, Leans, Smooth, Thicker, crossings, furthest, keeps, made, more_at, ridges, strengthen, struts, study};
+use super::smooth::{DENTS, design_field, FINE, Judge, FINER, Grid, Leans, Smooth, Thicker, crossings, furthest, keeps, made, more_at, ridges, strengthen, thicken, struts, study};
 use super::solid::{between, faces_round, onto};
 use super::*;
 use construct_mesh::compare::Surface;
@@ -315,25 +315,166 @@ fn alone(p: &Problem, l: &Light, o: &Outcome) -> (Join, Joined) {
     (j, q)
 }
 
+/// Why there is no study on a part's surface.
+enum Not {
+    Stopped,
+    Because(&'static str),
+}
+
+/// So often a part is made thicker in the places where a study on its surface finds too much stress.
+const PLACES: usize = 5;
+
+/// At most about so many corners of elements.
+const CORNERS: f64 = 5e5;
+/// How far a part moves is the same to a few percent by cubes and on its surface: with more between them something is missing.
+const ALIKE: f64 = 0.2;
+/// Where those do not fit, no more than this with smaller ones: that takes five minutes for each load case, once.
+const MOST: f64 = 1e6;
+
+/// Two triangles that meet at more than this (degrees) make an edge.
+const EDGE: f64 = 30.0;
+
+/// The edges of a finished part for its study. In a sharp inner corner the stress has no true value and is told apart; the user's own
+/// part can have those. A crease the search left is none of that: what it shows is a peak that counts, so it is no edge here.
+fn edges_for(mesh: &TriMesh, part: &TriMesh) -> Vec<[DVec3; 2]> {
+    // each edge with whether it is an inner one
+    let of = |m: &TriMesh| {
+        let at = |i: u32| m.positions[i as usize].map(|v| (f64::from(v) * 1e4).round() as i64);
+        let mut half: std::collections::HashMap<[[i64; 3]; 2], (DVec3, DVec3)> = Default::default();
+        let mut out = vec![];
+        for (n, t) in m.indices.chunks_exact(3).enumerate() {
+            let p = m.tri(n);
+            let up = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+            for k in 0..3 {
+                let (a, b) = (at(t[k]), at(t[(k + 1) % 3]));
+                let across = p[(k + 2) % 3];
+                match half.remove(&[b, a]) {
+                    None => { half.insert([a, b], (up, across)); }
+                    Some((other, _)) if up == DVec3::ZERO || other == DVec3::ZERO => {}
+                    Some((other, _)) if other.angle_between(up).to_degrees() > EDGE => out.push(([p[k], p[(k + 1) % 3]], other.dot(across - p[k]) > 0.0)),
+                    Some(_) => {}
+                }
+            }
+        }
+        out
+    };
+    let own: Vec<[DVec3; 2]> = of(part).into_iter().filter(|e| e.1).map(|e| e.0).collect();
+    let on = |p: DVec3| own.iter().any(|[a, b]| { let t = ((p - *a).dot(*b - *a) / (*b - *a).length_squared()).clamp(0.0, 1.0); p.distance(a.lerp(*b, t)) < 1e-3 });
+    of(mesh).into_iter().filter(|([a, b], inner)| !inner || on(*a) && on(*b)).map(|e| e.0).collect()
+}
+
+/// How long the elements are (mm): three through a member, seven corners for each cube of their size. On five parts of the search with
+/// members of 3 mm the safety was the same to a tenth with elements a third smaller, also where they were made smaller still in places.
+fn sized(l: &Light, volume: f64) -> f64 {
+    (l.member / 3.0).max((7.0 * volume / CORNERS).cbrt())
+}
+
+/// Studies a finished part with elements that follow its surface. What the cubes tell as
+/// well is taken from them: how far the places move that have a limit, and how it swings.
+#[allow(clippy::type_complexity)]
+fn judged(p: &Problem, l: &Light, mesh: &TriMesh, volume: f64, cubes: &[Checked], hot: &mut Vec<(DVec3, f64)>) -> Result<(Vec<Checked>, Vec<Option<(String, f64)>>), Not> {
+    if l.making.print.is_some() {
+        return Err(Not::Because(DENTS));
+    }
+    if cubes.iter().any(|c| !c.stress.is_finite()) {
+        return Err(Not::Because("as it does not hang together"));
+    }
+    let size = sized(l, volume);
+    let edges = edges_for(mesh, &p.part);
+    let (mut out, mut apart) = (vec![], vec![]);
+    for (c, by) in p.cases.iter().zip(cubes) {
+        let mut study = construct_fea::Study::new(p.material, size);
+        (study.fixed, study.sliding, study.loads, study.temperature) = (c.fixed.clone(), c.sliding.clone(), c.loads.clone(), c.heat.as_ref().map(|h| h.rise.clone()));
+        // where the shape runs out into the part's own face it does so like a feather: less of it is on the safe side.
+        // That no wall went that counts is seen by how far the part moves, see below
+        study.feather = l.member * l.member;
+        study.edges = Some(edges.clone());
+        // smaller ones can fit where the first do not
+        let mut found = None;
+        for size in [size, (0.7 * size).max((7.0 * volume / MOST).cbrt())] {
+            study.cell = size;
+            match construct_fea::solve_on_surface(mesh, &study) {
+                Err(e) if e == construct_fea::STOPPED => return Err(Not::Stopped),
+                Err(_) => {}
+                Ok(r) => {
+                    found = Some(r);
+                    break;
+                }
+            }
+        }
+        let Some(r) = found else { return Err(Not::Because("as elements did not fit into its surface")) };
+        if (r.max_displacement / by.movement - 1.0).abs() > ALIKE {
+            return Err(Not::Because("as a study on its surface moves otherwise than they do"));
+        }
+        let allowed = c.yields(&p.material) / l.asks().max(1e-9);
+        let counts = |n: usize| r.elsewhere.as_ref().is_none_or(|e| e.away[n]);
+        hot.extend((0..r.mesh.nodes.len()).filter(|n| counts(*n) && r.at.von_mises[*n] > 0.99 * allowed).map(|n| (r.mesh.nodes[n], r.at.von_mises[n] / allowed)));
+        let stress = r.elsewhere.as_ref().map_or(r.max_von_mises, |e| e.highest);
+        apart.push(r.elsewhere.map(|e| (e.what.into(), r.max_von_mises)));
+        out.push(Checked { stress, movement: r.max_displacement, safety: c.yields(&p.material) / stress, ..by.clone() });
+    }
+    Ok((out, apart))
+}
+
 /// Smooths what [`lightest`] left of a part, and works its figures out again.
 pub fn smooth_part(p: &Problem, l: &Light, o: &Outcome, stop: &AtomicBool) -> Result<Smooth, String> {
     let shaper = Shaper::new(p, l, o)?;
     let (j, q) = alone(p, l, o);
     let volume_of = |m: &TriMesh| pieces(m).1.values().sum::<f64>();
     let made = strengthen(&j, &q, l, o, &|fuller, thicker| shaper.shape(fuller, thicker), &|m| (m, volume_of(m)), stop)?;
-    let (mesh, fuller, checked, holds) = (made.part, made.fuller, made.checked, made.holds);
-    let finer = if o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(&j, &q, l, o, &mesh, 2)?) } else { None };
-    let volume = volume_of(&mesh);
+    let (mut mesh, fuller, mut checked, mut holds, mut short, mut thicker) = (made.part, made.fuller, made.checked, made.holds, made.short, made.thicker);
+    let mut volume = volume_of(&mesh);
+    let mut hot = vec![];
+    let mut found = judged(p, l, &mesh, volume, &checked, &mut hot);
+    // where it is too weak in some places only, it gets thicker there. Its figures go up and down on the way: the best counts
+    let least = |c: &[Checked]| c.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min) / l.asks();
+    if holds && l.weighs.is_none() {
+        let (mut there, mut at) = (thicker.clone(), hot);
+        for _ in 0..PLACES {
+            let Ok((by, _)) = &found else { break };
+            if keeps(l, by) || least(by) < 0.5 || !thicken(&mut there, std::mem::take(&mut at), o.cell) {
+                break;
+            }
+            let Ok(next) = shaper.shape(fuller, &there) else { break };
+            let much = volume_of(&next);
+            match judged(p, l, &next, much, &checked, &mut at) {
+                Err(Not::Stopped) => return Err(construct_fea::STOPPED.into()),
+                Err(_) => break,
+                Ok(new) => {
+                    if found.as_ref().is_ok_and(|f| least(&new.0) > least(&f.0)) {
+                        (found, mesh, volume, thicker) = (Ok(new), next, much, there.clone());
+                    } else if at.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let judge = match found {
+        Ok((by, apart)) => {
+            // (one that the cubes find too weak is made stronger for them first)
+            if holds && !keeps(l, &by) {
+                (holds, short) = (false, by.iter().map(|c| c.safety).reduce(f64::min));
+            }
+            checked = by;
+            Judge::Surface { apart, coarse: sized(l, volume) > l.member / 2.9 }
+        }
+        Err(Not::Stopped) => return Err(construct_fea::STOPPED.into()),
+        Err(Not::Because(why)) => Judge::Cubes(why),
+    };
+    let on_it = matches!(judge, Judge::Surface { .. });
+    let finer = if !on_it && o.solid.iter().filter(|s| **s).count() * 8 <= FINER { Some(study(&j, &q, l, o, &mesh, 2)?) } else { None };
     Ok(Smooth {
-        thicker: made.thicker,
-        short: made.short,
+        judge,
+        thicker,
+        short,
         off: furthest(&mesh, o, &vec![false; o.solid.len()]),
         fuller,
         volume,
         mass: volume * p.material.density / 1000.0,
         hollows: pieces(&mesh).1.values().filter(|v| **v < 0.0).count(),
         crossings: crossings(&mesh, o.cell / FINE as f64).len(),
-        finer_holds: finer.as_ref().map(|f| keeps(l, f)),
+        finer_holds: if on_it { Some(holds) } else { finer.as_ref().map(|f| keeps(l, f)) },
         finer,
         checked,
         holds,
@@ -431,6 +572,38 @@ mod tests {
         assert_eq!(without_crumbs(&m, 0.01, &o).indices, left.indices);
     }
 
+    /// A part that is not printed is judged by a study on its surface: it holds if that says so, and where it does not the search is told
+    /// how far it is off.
+    fn by_its_surface(s: &Smooth, asked: f64) {
+        assert!(matches!(&s.judge, Judge::Surface { apart, coarse: false } if apart.len() == s.checked.len()) && s.finer.is_none() && s.finer_holds == Some(s.holds), "{:?}", s.judge);
+        let least = s.checked.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min);
+        assert!(s.holds == (least >= asked) && (s.holds || s.short == Some(least)), "{least} {:?}", s.short);
+        assert!(s.judge.said(&s.checked).starts_with("The figures are from a study that follows its surface, right to about a tenth."));
+    }
+
+    /// Of a block with a step the inner edge is an edge for the study, and so are all outer ones. A groove that the search left in it
+    /// is a crease: a peak there counts.
+    #[test]
+    fn creases_of_the_search_are_no_edges() {
+        let step = |groove: f64| {
+            let line = [(0.0, 0.0), (15.0, 0.0), (16.0, groove), (17.0, 0.0), (30.0, 0.0), (30.0, 10.0), (10.0, 10.0), (10.0, 30.0), (0.0, 30.0)];
+            let n = line.len() as u32;
+            let mut m = TriMesh::default();
+            [0.0f32, 20.0].iter().for_each(|y| line.iter().for_each(|(x, z)| m.positions.push([*x as f32, *y, *z as f32])));
+            (0..n).for_each(|i| { let k = (i + 1) % n; m.indices.extend([i, k + n, k, i, i + n, k + n]); });
+            for t in [[0, 1, 6], [1, 2, 6], [2, 3, 5], [2, 5, 6], [3, 4, 5], [0, 6, 7], [0, 7, 8]] {
+                m.indices.extend([t[0], t[2], t[1]].map(|v: u32| v + n));
+                m.indices.extend(t);
+            }
+            m
+        };
+        let along = |e: &[[DVec3; 2]], x: f64, z: f64| e.iter().filter(|e| e.iter().all(|p| (p.x - x).abs() < 1e-3 && (p.z - z).abs() < 1e-3)).count();
+        let part = step(0.0);
+        let e = edges_for(&step(2.0), &part);
+        // the inner edge of the step, the outer ones, and of the groove its rims but not its bottom
+        assert_eq!([along(&e, 10.0, 10.0), along(&e, 30.0, 0.0), along(&e, 15.0, 0.0), along(&e, 16.0, 2.0)], [1, 1, 1, 0]);
+    }
+
     /// The area of a mesh that lies in a plane square to an axis.
     fn flat_area(m: &TriMesh, axis: usize, at: f64) -> f64 {
         (0..m.triangle_count()).map(|t| m.tri(t)).filter(|t| t.iter().all(|p| (p[axis] - at).abs() < 1e-4)).map(|t| (t[1] - t[0]).cross(t[2] - t[0]).length() / 2.0).sum()
@@ -440,7 +613,8 @@ mod tests {
     fn a_thinned_arm_is_smooth_and_keeps_its_faces() {
         let p = arm(v(60.0, 20.0, 30.0), 2.0, &[v(0.0, 0.0, -3000.0)]);
         let (r, s) = made_smooth("arm", &p, &light(Making::default(), 5.0, 60));
-        assert!(r.holds && s.holds);
+        assert!(r.holds);
+        by_its_surface(&s, 2.0);
         // the held face is still all there, with its corners
         assert!((flat_area(&s.mesh, 0, 0.0) - 600.0).abs() < 0.01, "{}", flat_area(&s.mesh, 0, 0.0));
         for c in [v(0.0, 0.0, 0.0), v(0.0, 20.0, 0.0), v(0.0, 0.0, 30.0), v(0.0, 20.0, 30.0)] {
@@ -480,7 +654,9 @@ mod tests {
         p.cases[0].fixed = vec![held];
         p.cases[0].loads = vec![Load::Force { patch: pushed, force: v(4000.0, 0.0, 0.0) }];
         let (r, s) = made_smooth("bore", &p, &light(Making::default(), 4.0, 60));
-        assert!(r.holds && s.holds);
+        // the wall round the bore is a cell or two thick: there cubes see half of the stress, and only the study on the surface tells
+        assert!(r.holds && r.safety() > 2.0 && !s.holds && s.checked[0].safety < 1.4);
+        by_its_surface(&s, 2.0);
         // on the rim of the bore, where it is loaded: corners on the top, on the wall as well
         let rim: Vec<f64> = s.mesh.positions.iter().map(|q| DVec3::from(q.map(f64::from))).filter(|q| (q.z - 12.0).abs() < 0.2 && q.truncate().length() < 8.3 && q.x > 1.0).map(|q| (q.z - 12.0).abs()).collect();
         let sharp = rim.iter().filter(|d| **d < 1e-3).count();
@@ -575,13 +751,16 @@ mod tests {
         let end = flat(v(50.0, 0.0, 0.0), size);
         let l = Light { still: vec![(end, 0.02)], ..light(Making::default(), 5.0, 60) };
         let (r, s) = made_smooth("still", &p, &l);
-        println!("  moves {:?} as cells, {:?} smooth, {:?} finer", r.checked[0].still, s.checked[0].still, s.finer.as_ref().map(|f| f[0].still.clone()));
-        for c in [&s.checked[0], &s.finer.as_ref().unwrap()[0]] {
-            assert!(c.still.len() == 1 && (c.still[0] / r.checked[0].still[0] - 1.0).abs() < 0.25);
-        }
+        println!("  moves {:?} as cells, {:?} smooth, {:.5} at most by the study on its surface", r.checked[0].still, s.checked[0].still, s.checked[0].movement);
+        by_its_surface(&s, 2.0);
+        let still = &s.checked[0].still;
+        // (the face that has the limit is the one that moves furthest)
+        assert!(still.len() == 1 && (still[0] / r.checked[0].still[0] - 1.0).abs() < 0.25 && (s.checked[0].movement / still[0] - 1.0).abs() < 0.25);
         // the same shape, asked for more than it can
         let hard = Light { still: vec![(l.still[0].0.clone(), 0.5 * s.checked[0].still[0])], ..l.clone() };
-        assert!(keeps(&l, &s.checked) && !keeps(&hard, &s.checked));
+        // (the movement alone: how strong it is the study on its surface says, see above)
+        let far = |l: &Light| keeps(&Light { safety: 0.1, ..l.clone() }, &s.checked);
+        assert!(far(&l) && !far(&hard));
     }
 
     /// Every way to make it is kept to by the smooth part as well, and a region that is to be empty is.

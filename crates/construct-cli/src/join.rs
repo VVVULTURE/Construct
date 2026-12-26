@@ -133,6 +133,7 @@ fn all(args: &[String], scene: &Scene, doc: &Document) -> Result<(), String> {
             None if o.unloaded => println!("{what}, {}: {:.2} g, {}, {:.0} s", o.asked(), o.mass, o.result(), o.seconds),
             None => println!("{what}: does not carry its loads"),
         }
+        o.smooth.iter().filter(|s| !s.judge.is_empty()).for_each(|s| println!("  {}", s.judge));
         o.process.iter().for_each(|p| println!("  {p}"));
         out.push(o);
     }

@@ -96,7 +96,7 @@ fn ready_for(part: &TriMesh, study: &Study, made: Option<Filled>, rests: bool) -
     go_on()?;
     let (hole, wall) = overlooked(part, mesh, size);
     // a small piece less makes the part a few per cent softer; more can leave nothing of the wall
-    if let Some(((at, area), _)) = wall.filter(|w| w.0.1 > 0.25 * size * size) {
+    if let Some(((at, area), _)) = wall.filter(|w| w.0.1 > (0.25 * size * size).max(study.feather)) {
         return Err(format!("elements of {size} mm leave out a thin wall near ({:.1}, {:.1}, {:.1}), {area:.1} mm² of its surface: take a smaller size", at.x, at.y, at.z));
     }
     let skin = Surface::new(part, 1.5 * size);
@@ -918,6 +918,85 @@ mod tests {
         assert!(own.area < 99.0 && about(&before).1.length() > 20.0);
         let (f, t) = about(&own.righted(&mesh, before, force, DVec3::new(60.0, 5.0, 5.0).cross(force), 1000.0));
         assert!((f - force).length() < 1e-9 && t.length() < 1e-7, "{f} {t}");
+    }
+
+    /// Round bodies with a known answer: a bar that is bent, M / W along it, as it lies along x and turned in space; and a ball-shaped
+    /// hole in a block that is pulled, (27 - 15 ν) / (2 (7 - 5 ν)) times the stress far away (Southwell and Gough 1926, Goodier 1933).
+    /// Elements that follow the surface have it to a few percent. Cubes do not, to either side: that is why they do not decide.
+    #[test]
+    fn round_bodies_have_the_stress_of_theory() {
+        let made = |p: Vec<DVec3>, t: Vec<[u32; 3]>| TriMesh { positions: p.iter().map(|p| p.as_vec3().to_array()).collect(), indices: t.into_iter().flatten().collect() };
+        let (r, long, force, n) = (5.0, 60.0, 100.0, 64u32);
+        let mut p = vec![DVec3::ZERO, DVec3::X * long];
+        for x in [0.0, long] {
+            p.extend((0..n).map(|k| { let a = f64::from(k) / f64::from(n) * std::f64::consts::TAU; DVec3::new(x, r * a.cos(), r * a.sin()) }));
+        }
+        let t = (0..n).flat_map(|k| { let (a, b) = (2 + k, 2 + (k + 1) % n); [[0, b, a], [1, a + n, b + n], [a, b, b + n], [a, b + n, a + n]] }).collect();
+        let bar = made(p, t);
+        let mut cubes = vec![];
+        for turn in [glam::DQuat::IDENTITY, glam::DQuat::from_rotation_z(0.35) * glam::DQuat::from_rotation_y(-0.55)] {
+            let m = TriMesh { positions: bar.positions.iter().map(|p| (turn * DVec3::from(p.map(f64::from))).as_vec3().to_array()).collect(), indices: bar.indices.clone() };
+            let along = |p: DVec3| (turn.inverse() * p).x;
+            let mut s = Study::new(Material::STEEL, 2.5);
+            s.fixed = vec![faces(&m, |p| along(p) < 1e-4)];
+            s.loads = vec![Load::Remote { patch: faces(&m, |p| along(p) > long - 1e-4), force: turn * DVec3::Z * -force, at: turn * DVec3::X * long }];
+            // away from both ends
+            let share = |x: f64, v: f64| (x > 15.0 && x < 45.0).then(|| v / (force * (long - x) * 4.0 / (std::f64::consts::PI * r.powi(3))));
+            let (on, c) = (solve_on_surface(&m, &s).unwrap(), solve(&m, &s).unwrap());
+            let most = (0..on.mesh.nodes.len()).filter_map(|n| share(along(on.mesh.nodes[n]), on.at.von_mises[n])).fold(0.0, f64::max);
+            cubes.push((0..c.elements.len()).filter_map(|e| share(along(c.element_centre(e)), c.von_mises[e])).fold(0.0, f64::max));
+            println!("bar: {most:.3} of theory, cubes {:.3}", cubes[cubes.len() - 1]);
+            assert!((most - 1.0).abs() < 0.02, "{most}");
+        }
+        assert!(cubes[0] < 0.85 && cubes[1] > 1.2 * cubes[0], "{cubes:?}");
+        // a block of 40 with a hole of 5 round its middle
+        let (half, r, u, w) = (20.0, 5.0, 48u32, 24u32);
+        let mut p: Vec<DVec3> = (0..8).map(|i| DVec3::new(f64::from(i & 1), f64::from(i >> 1 & 1), f64::from(i >> 2)) * 2.0 * half - half).collect();
+        let mut t: Vec<[u32; 3]> = vec![[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4], [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]];
+        p.extend([DVec3::Z * r, DVec3::Z * -r]);
+        p.extend((1..w).flat_map(|j| (0..u).map(move |i| { let (a, b) = (f64::from(i) / f64::from(u) * std::f64::consts::TAU, f64::from(j) / f64::from(w) * std::f64::consts::PI); r * DVec3::new(b.sin() * a.cos(), b.sin() * a.sin(), b.cos()) })));
+        let at = |i: u32, j: u32| 10 + (j - 1) * u + i % u;
+        for i in 0..u {
+            t.extend([[8, at(i + 1, 1), at(i, 1)], [9, at(i, w - 1), at(i + 1, w - 1)]]);
+            (1..w - 1).for_each(|j| t.extend([[at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]]));
+        }
+        let m = made(p, t);
+        let mut s = Study::new(Material::STEEL, 2.0);
+        s.sliding = (0..3).map(|a| SlidingSupport::new(faces(&m, |p| p[a] < 1e-4 - half), a == 0, a == 1, a == 2)).collect();
+        s.loads = vec![Load::Force { patch: faces(&m, |p| p.x > half - 1e-4), force: DVec3::X * 100.0 * 4.0 * half * half }];
+        let v = Material::STEEL.poisson;
+        let (most, known) = (solve_on_surface(&m, &s).unwrap().at.stress.iter().map(|s| s[0]).fold(0.0, f64::max) / 100.0, (27.0 - 15.0 * v) / (2.0 * (7.0 - 5.0 * v)));
+        println!("hole: {most:.3}, theory {known:.3}");
+        // (the block is not endless, and the ball has flat sides)
+        assert!(most / known > 0.98 && most / known < 1.06, "{most} {known}");
+    }
+
+    /// A block with a fin along its edge that ends in nothing, 1.5 mm out: a study refuses it, unless that much may be left out. Then it
+    /// is the block without the fin.
+    #[test]
+    fn a_feather_can_be_left_out() {
+        let line = [(0.0, 0.0), (30.0, 0.0), (30.0, 9.8), (31.5, 10.0), (0.0, 10.0)];
+        let mut m = TriMesh::default();
+        [0.0f32, 10.0].iter().for_each(|y| line.iter().for_each(|(x, z)| m.positions.push([*x as f32, *y, *z as f32])));
+        for i in 0..5u32 {
+            let k = (i + 1) % 5;
+            m.indices.extend([i, k + 5, k, i, i + 5, k + 5]);
+        }
+        for t in [[0, 1, 2], [0, 2, 4], [2, 3, 4]] {
+            m.indices.extend([t[0], t[2], t[1]].map(|v: u32| v + 5));
+            m.indices.extend(t);
+        }
+        let mut s = Study::new(Material::STEEL, 2.0);
+        s.fixed = vec![faces(&m, |p| p.x < 1e-6)];
+        s.loads = vec![Load::Gravity { acceleration: DVec3::Z * -9810.0 }];
+        assert!(solve_on_surface(&m, &s).unwrap_err().contains("leave out a thin wall"));
+        s.feather = 40.0;
+        let r = solve_on_surface(&m, &s).unwrap();
+        let block = block(DVec3::ZERO, DVec3::new(30.0, 10.0, 10.0));
+        let plain = solve_on_surface(&block, &Study { fixed: vec![faces(&block, |p| p.x < 1e-6)], ..s.clone() }).unwrap();
+        // (how far it moves is told at the tip of what is left of the fin, 1.5 mm further out)
+        println!("highest {:.4e}, the block {:.4e}", r.max_von_mises, plain.max_von_mises);
+        assert!((r.max_von_mises / plain.max_von_mises - 1.0).abs() < 0.03);
     }
 
     /// A bar held at one end and bent, against the same study on cubes: both near F L³ / 3 E I + F L / κ G A.

@@ -410,8 +410,15 @@ pub fn least_safety(s: &Smooth) -> Option<f64> {
     s.finer.as_ref()?.iter().map(|c| c.safety).reduce(f64::min)
 }
 
+/// Whether the figures of a smooth part are from a study that follows its surface.
+fn on_surface(s: &Smooth) -> bool {
+    matches!(s.judge, construct_generative::Judge::Surface { .. })
+}
+
 /// How often a design goes on that comes out a little too weak when it is made smooth.
 const STRONGER: usize = 3;
+/// So many times the safety asked for is more than has to be.
+const SPARE: f64 = 1.1;
 
 /// The smooth part of a join, with figures of its own, see [`smooth_or_stronger`].
 pub fn smooth_if(j: &Join, q: &Joined, l: &Light, r: &mut Lightest, stop: &AtomicBool, on: &mut (dyn FnMut(&Progress) -> bool + Send)) -> Result<Option<Smooth>, String> {
@@ -451,12 +458,14 @@ fn smooth_or_stronger(p: &construct_generative::Problem, l: &Light, r: &mut Ligh
         if r.too_much_missing() {
             (s.holds, s.finer_holds) = (false, s.finer_holds.map(|_| false));
         }
-        let again = s.short.filter(|s| n < STRONGER && l.weighs.is_none() && *s > 0.7 * l.safety);
+        let again = s.short.filter(|short| n < STRONGER && l.weighs.is_none() && *short > if on_surface(&s) { 0.5 } else { 0.7 } * l.safety);
+        // where the study on the surface finds far more strength than was asked for, a lighter one will do
+        let spare = (on_surface(&s) && s.holds && n < STRONGER && l.weighs.is_none()).then(|| s.checked.iter().map(|c| c.safety).fold(f64::INFINITY, f64::min)).filter(|f| *f > SPARE * l.safety && f.is_finite());
         if best.as_ref().is_none_or(|b| (s.holds, -s.mass) > (b.1.holds, -b.1.mass)) {
             best = Some((r.clone(), s));
         }
-        let Some(short) = again else { break };
-        asks *= (l.safety / short * 1.01).clamp(1.01, 1.3);
+        let Some(has) = again.or(spare) else { break };
+        asks *= (l.safety / has * 1.01).clamp(0.77, 1.3);
         match construct_generative::onward(p, &Light { safety: asks, ..l.clone() }, r, stop, on) {
             Ok(mut next) if next.holds => {
                 next.only_all_there();
@@ -478,7 +487,8 @@ fn as_cells_say(mut s: Smooth, r: &Lightest) -> Option<Smooth> {
     let fit = r.too_thick == 0 && r.unreached == 0 && !r.apart;
     s.holds &= fit;
     s.finer_holds = s.finer_holds.map(|h| h && fit);
-    (s.holds || !r.holds).then_some(s)
+    // (the cells do not say more than a study on the surface)
+    (s.holds || !r.holds || on_surface(&s)).then_some(s)
 }
 
 /// Whether a study says how the part is made, with all numbers that takes. An outcome of an older version can be looked at
@@ -537,7 +547,7 @@ pub fn work_out(scene: &Scene, doc: &Document, s: &JoinStudy, threads: usize, st
                 if !s.unloaded {
                     o.cases = figures(&j, &m.checked);
                 }
-                o.smooth = Some(Smoothed { fuller: m.fuller, thicker: m.thicker.iter().map(|t| [t.at.x, t.at.y, t.at.z, t.by]).collect(), off: m.off, finer: least_safety(&m).filter(|_| !s.unloaded), finer_holds: m.finer_holds.filter(|_| !s.unloaded) });
+                o.smooth = Some(Smoothed { fuller: m.fuller, thicker: m.thicker.iter().map(|t| [t.at.x, t.at.y, t.at.z, t.by]).collect(), off: m.off, finer: least_safety(&m).filter(|_| !s.unloaded), finer_holds: m.finer_holds.filter(|_| !s.unloaded), judge: if s.unloaded { String::new() } else { m.judge.said(&m.checked) } });
             }
         }
     }

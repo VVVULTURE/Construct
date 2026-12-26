@@ -273,7 +273,7 @@ fn an_outcome_beats_another_only_if_it_is_nowhere_worse() {
     let failed = JoinOutcome { holds: false, ..o(1.0, 9.0, 0.0) };
     assert!(!failed.beats(&a) && !a.beats(&failed));
     // what holds with coarse cells only beats nothing that holds with finer ones too, however light
-    let with = |o: JoinOutcome, finer_holds| JoinOutcome { smooth: Some(Smoothed { fuller: 0.0, thicker: vec![], off: 0.0, finer: None, finer_holds }), ..o };
+    let with = |o: JoinOutcome, finer_holds| JoinOutcome { smooth: Some(Smoothed { fuller: 0.0, thicker: vec![], off: 0.0, finer: None, finer_holds, judge: String::new() }), ..o };
     let (sure, coarse) = (with(o(11.0, 2.0, 0.1), Some(true)), with(o(10.0, 2.0, 0.1), Some(false)));
     assert_eq!([sure.verdict(), coarse.verdict(), a.verdict(), failed.verdict()], [Verdict::Holds, Verdict::CoarseOnly, Verdict::CoarseTried, Verdict::No]);
     assert!(!coarse.beats(&sure) && !a.beats(&sure) && with(coarse.clone(), Some(true)).beats(&sure));

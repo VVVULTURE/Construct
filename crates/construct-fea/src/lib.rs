@@ -139,6 +139,9 @@ pub struct Study {
     /// The edges where the part's faces really meet at an angle, piece by piece, if that is known. Without, they are
     /// told by the angles between the mesh's triangles, which mistakes slight edges for round and coarse rounds for edges.
     pub edges: Option<Vec<[DVec3; 2]>>,
+    /// Of a study on the surface: so much of it (mm²) may be left out at one place where the part runs out thinner than the elements
+    /// are. What is left out carries nothing in the study. At 0 it is no more than a quarter of an element's square.
+    pub feather: f64,
     /// Stop when the residual falls below this fraction of the load.
     pub tolerance: f64,
     pub max_iterations: usize,
@@ -155,7 +158,7 @@ pub enum TemperatureField {
 
 impl Study {
     pub fn new(material: Material, cell: f64) -> Self {
-        Study { material, cell, fixed: vec![], sliding: vec![], loads: vec![], temperature: None, edges: None, tolerance: 1e-8, max_iterations: 20_000 }
+        Study { material, cell, fixed: vec![], sliding: vec![], loads: vec![], temperature: None, edges: None, feather: 0.0, tolerance: 1e-8, max_iterations: 20_000 }
     }
 }
 

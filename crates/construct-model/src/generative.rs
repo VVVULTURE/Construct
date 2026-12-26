@@ -564,6 +564,9 @@ pub struct Smoothed {
     /// Whether that study keeps all that was asked for as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finer_holds: Option<bool>,
+    /// What its figures come from and how far they go, in words. Up to version 0.1.0.246 nothing was said; they came from cubes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub judge: String,
 }
 
 /// How far it can be said that an outcome holds.
