@@ -5834,7 +5834,7 @@ fn ruled_surfaces_stand_on_edges() {
     let bevel = edges_on(&s, cut, |p| (p[2] - 8.0 - 0.8 * (p[0] - 125.0)).abs() < 1e-3);
     assert_eq!((top.len(), front.len(), ell.len(), rim.len()), (4, 1, 6, 1));
     assert!(!bevel.is_empty());
-    let kind = |edges: &[EdgeRef], way: RuledWay, d: &str, a: &str, flip, mitred| FeatureKind::Ruled { edges: edges.to_vec(), way, distance: d.into(), angle: a.into(), flip, mitred, join: false };
+    let kind = |edges: &[EdgeRef], way: RuledWay, d: &str, a: &str, flip, mitred| FeatureKind::Ruled { edges: edges.to_vec(), way, distance: d.into(), angle: a.into(), flip, mitred, join: false, sketch: None, curves: vec![] };
     use RuledWay::{Along, Normal, Tangent};
     let id = add(&mut doc, &mut h, kind(&top, Tangent, "5", "", false, false));
     let b = BodyId(id, 0);
@@ -5883,7 +5883,7 @@ fn ruled_surfaces_stand_on_edges() {
         (kind(&front, Along(AxisRef::Origin(OriginAxis::X)), "5", "", false, false), "along an edge"),
         (kind(&rim, Normal, "6", "180 deg", false, false), "past the middle"),
         (kind(&rim, Tangent, "6", "-90 deg", false, false), "past the middle"),
-        (FeatureKind::Ruled { edges: front.clone(), way: Normal, distance: "5".into(), angle: String::new(), flip: false, mitred: false, join: true }, "solid"),
+        (FeatureKind::Ruled { edges: front.clone(), way: Normal, distance: "5".into(), angle: String::new(), flip: false, mitred: false, join: true, sketch: None, curves: vec![] }, "solid"),
     ] {
         h.apply(&mut doc, &Command::EditFeature { id, kind: k }).unwrap();
         let st = e.recompute(&doc).status[&id].clone();
@@ -5898,7 +5898,7 @@ fn ruled_surfaces_stand_on_edges() {
     let was = s.body(sheet).unwrap().face_names.clone();
     let wall = edges_on(&s, sheet, |p| p[1].abs() < 1e-4);
     assert_eq!(wall.len(), 1);
-    h.apply(&mut doc, &Command::EditFeature { id, kind: FeatureKind::Ruled { edges: wall, way: Normal, distance: "4".into(), angle: String::new(), flip: false, mitred: false, join: true } }).unwrap();
+    h.apply(&mut doc, &Command::EditFeature { id, kind: FeatureKind::Ruled { edges: wall, way: Normal, distance: "4".into(), angle: String::new(), flip: false, mitred: false, join: true, sketch: None, curves: vec![] } }).unwrap();
     let s = e.recompute(&doc);
     assert_eq!(s.errors(), 0, "{:?}", s.status[&id]);
     assert!((sheet_area(&s, sheet) - 380.0).abs() < 1e-6 && s.body(b).is_none(), "{}", sheet_area(&s, sheet));
@@ -7080,4 +7080,63 @@ fn a_wall_whose_neighbours_run_into_others_stays() {
     let s = e.recompute(&doc);
     assert!(s.body(body).unwrap().problems.is_empty(), "{:?}", s.body(body).unwrap().problems);
     assert!(s.status[&gone].errors.first().is_some_and(|t| t.contains("close the gap")) && volume(&s, body) == whole, "{:?}", s.status[&gone].errors);
+}
+
+/// Ruled on curves of a sketch: square to its plane, in it, leaned and one way along, on either side, against areas by hand.
+#[test]
+fn a_ruled_surface_stands_on_a_sketch() {
+    use RuledWay::{Along, Normal, Tangent};
+    let (mut doc, mut h) = (Document::new("ruled"), History::new());
+    let plane = add(&mut doc, &mut h, FeatureKind::ConstructionPlane { base: PlaneRef::Origin(OriginPlane::XY), offset: "10".into() });
+    let mut ring = Sketch2d::default();
+    ring.add_circle([0.0, 0.0], 5.0);
+    let ring = sketch_on(&mut doc, &mut h, PlaneRef::Construction(plane), ring);
+    let mut two = Sketch2d::default();
+    let p: Vec<u32> = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [30.0, 0.0], [30.0, 7.0]].iter().map(|q| two.add_point(q[0], q[1])).collect();
+    let (l1, l2) = (two.add_line(p[0], p[1]), two.add_line(p[1], p[2]));
+    let alone = two.add_line(p[3], p[4]);
+    let two = sketch_on(&mut doc, &mut h, PlaneRef::Construction(plane), two);
+    let kind = |sketch, curves: &[u32], way: RuledWay, a: &str, flip, mitred| FeatureKind::Ruled { edges: vec![], way, distance: "3".into(), angle: a.into(), flip, mitred, join: false, sketch: Some(sketch), curves: curves.to_vec() };
+    let id = add(&mut doc, &mut h, kind(ring, &[], Tangent, "", false, false));
+    assert_eq!(doc.format_needed(), 9);
+    assert!(doc.feature(id).unwrap().kind.depends_on().contains(&ring));
+    let mut e = engine();
+    let ell = [l1, l2];
+    // the corner of the L on the outside is a quarter disc or a square, on the inside the strips meet
+    for (what, k, want, z) in [
+        ("a tube", vec![kind(ring, &[], Tangent, "", false, false)], 30.0 * PI, [10.0, 13.0]),
+        ("a tube down", vec![kind(ring, &[], Tangent, "", true, false)], 30.0 * PI, [7.0, 10.0]),
+        ("a disc round it or in it", vec![kind(ring, &[], Normal, "", false, false), kind(ring, &[], Normal, "", true, false)], 39.0 * PI + 21.0 * PI, [10.0, 10.0]),
+        ("along z", vec![kind(ring, &[], Along(AxisRef::Origin(OriginAxis::Z)), "", false, false)], 30.0 * PI, [10.0, 13.0]),
+        ("a wall on the L", vec![kind(two, &ell, Tangent, "", false, false)], 60.0, [10.0, 13.0]),
+        ("beside the L, both sides, rounded", vec![kind(two, &ell, Normal, "", false, false), kind(two, &ell, Normal, "", true, false)], 60.0 + 9.0 * PI / 4.0 + 51.0, [10.0, 10.0]),
+        ("beside the L, both sides, mitred", vec![kind(two, &ell, Normal, "", false, true), kind(two, &ell, Normal, "", true, true)], 69.0 + 51.0, [10.0, 10.0]),
+        ("a dish and a hill, leaned to one side", vec![kind(ring, &[], Normal, "30 deg", false, false), kind(ring, &[], Normal, "30 deg", true, false)], 60.0 * PI, [10.0, 11.5]),
+        ("one line of three", vec![kind(two, &[alone], Tangent, "30 deg", false, false)], 21.0, [10.0, 10.0 + 3.0 * (PI / 6.0).cos()]),
+    ] {
+        let mut sum = 0.0;
+        for k in k {
+            h.apply(&mut doc, &Command::EditFeature { id, kind: k }).unwrap();
+            let s = e.recompute(&doc);
+            assert_eq!((s.errors(), s.bodies.len()), (0, 1), "{what}: {:?}", s.status[&id]);
+            let b = &s.bodies[0];
+            assert!(b.problems.is_empty(), "{what}: {:?}", b.problems);
+            sum += sheet_area(&s, b.id);
+            let (lo, hi) = b.mesh.positions.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[2]), h.max(p[2])));
+            assert!((f64::from(lo) - z[0]).abs() < 1e-4 && (f64::from(hi) - z[1]).abs() < 1e-4, "{what}: {lo} {hi}");
+        }
+        assert!((sum - want).abs() < 1e-4, "{what}: {sum} for {want}");
+    }
+    // all of the curves: two surfaces, one for each chain
+    h.apply(&mut doc, &Command::EditFeature { id, kind: kind(two, &[], Tangent, "", false, false) }).unwrap();
+    let s = e.recompute(&doc);
+    let all: f64 = s.bodies.iter().map(|b| sheet_area(&s, b.id)).sum();
+    assert!(s.errors() == 0 && s.bodies.len() == 2 && (all - 81.0).abs() < 1e-6, "{all} {:?}", s.status[&id]);
+    // joined to nothing: refused
+    let mut k = kind(two, &[], Tangent, "", false, false);
+    if let FeatureKind::Ruled { join, .. } = &mut k {
+        *join = true;
+    }
+    h.apply(&mut doc, &Command::EditFeature { id, kind: k }).unwrap();
+    assert!(e.recompute(&doc).status[&id].errors[0].contains("no surface to join"));
 }

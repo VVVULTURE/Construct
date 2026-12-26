@@ -1057,6 +1057,37 @@ fn several_bodies_are_named_for_a_derived_design() {
     assert!(matches!(&r.a.dialog.as_ref().unwrap().kind, FeatureKind::Derive { bodies, .. } if *bodies == ["Lid", "Box"]), "{:?}", r.a.dialog.as_ref().unwrap().kind);
 }
 
+/// Ruled on what is drawn: one line that was selected before the tool, then all of the sketch, and back to edges.
+#[test]
+fn ruled_stands_on_sketch_curves() {
+    let mut r = Run::new();
+    let mut s = Sketch2d::default();
+    s.add_rectangle([0.0, 0.0], [20.0, 10.0]);
+    let sk = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Origin(OriginPlane::XY), sketch: s, projected: vec![] }, index: None }).unwrap().feature.unwrap();
+    r.shown();
+    r.a.cam = crate::camera::Camera { target: DVec3::new(10.0, 5.0, 0.0), distance: 80.0, ..r.a.cam.clone() };
+    r.a.ui_cfg.sel_curves = true;
+    (0..3).for_each(|_| r.frame(vec![]));
+    r.click_on(DVec3::new(9.0, 0.0, 0.0));
+    assert!(matches!(&r.a.sel[..], [Sel::Sketched { part: Part::Curve(_), .. }]), "{:?}", r.a.sel);
+    r.a.run_tool("ruled");
+    r.shown();
+    (0..2).for_each(|_| r.frame(vec![]));
+    let area = |r: &Run| r.a.scene.as_ref().unwrap().bodies.iter().map(|b| if let SceneBodyKind::Sheet { area, .. } = &b.kind { *area } else { 0.0 }).sum::<f64>();
+    let on = |r: &Run| if let Some(Dialog { kind: FeatureKind::Ruled { sketch, curves, .. }, .. }) = &r.a.dialog { (*sketch, curves.len()) } else { panic!("{:?}", r.a.log) };
+    assert_eq!(on(&r), (Some(sk), 1));
+    assert!((area(&r) - 200.0).abs() < 1e-6, "{} {:?}", area(&r), r.a.scene.as_ref().unwrap().status);
+    r.click("ruled-on-edges");
+    (0..2).for_each(|_| r.frame(vec![]));
+    assert_eq!(on(&r), (None, 0));
+    r.click("ruled-on-sketch");
+    (0..2).for_each(|_| r.frame(vec![]));
+    assert_eq!(on(&r), (Some(sk), 0));
+    r.key(egui::Key::Enter, Default::default());
+    r.shown();
+    assert!(r.a.dialog.is_none() && (area(&r) - 600.0).abs() < 1e-6, "{} {:?}", area(&r), r.a.log);
+}
+
 /// A skeleton: only its sketch is ticked, and comes as a step of its own that Extrude works on; one undo takes all of it back.
 #[test]
 fn a_sketch_of_another_design_is_brought() {

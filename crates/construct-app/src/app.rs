@@ -2124,7 +2124,14 @@ impl App {
                 let field = if to.is_empty() { Field::Edges } else { Field::Edges2 };
                 self.open_dialog(FeatureKind::Blend { from, to, meet: [Meeting::Tangent; 2], flip: [false; 2], weight: ["1", "1"].map(String::from) }, field);
             }
-            "ruled" => self.open_dialog(FeatureKind::Ruled { edges: self.sel_edges_and_outlines(), way: RuledWay::Tangent, distance: "10 mm".into(), angle: "0 deg".into(), flip: false, mitred: false, join: false }, Field::Edges),
+            "ruled" => {
+                let edges = self.sel_edges_and_outlines();
+                // curves that are selected, or a whole sketch
+                let sketch = if edges.is_empty() { self.sketches_with(|p| matches!(p, Part::Curve(_))).first().copied().or_else(|| self.sel_sketch()) } else { None };
+                let curves = sketch.map(|s| self.sel_curves(s)).unwrap_or_default();
+                let field = if sketch.is_some() { Field::None } else { Field::Edges };
+                self.open_dialog(FeatureKind::Ruled { edges, way: RuledWay::Tangent, distance: "10 mm".into(), angle: "0 deg".into(), flip: false, mitred: false, join: false, sketch, curves }, field)
+            }
             "untrim" => self.open_dialog(FeatureKind::Untrim { faces: self.sel_faces(), what: UntrimLoops::All, edges: vec![], distance: "0 mm".into() }, Field::Faces),
             "trim" => match self.sel_bodies().first().copied() {
                 Some(b) => self.open_dialog(FeatureKind::Trim { body: b, tool: TrimTool::Plane(PlaneRef::Origin(OriginPlane::XY)), flip: false }, Field::PlaneFace),
@@ -7231,17 +7238,42 @@ impl App {
                             changed |= blendui::ui(ui, i, meet, flip, weight, sc, &mut split_marks);
                         }
                     }
-                    FeatureKind::Ruled { edges, way, distance, angle, flip, mitred, join } => {
-                        field_btn(ui, Field::Edges, if edges.is_empty() { "Click the edges to stand on".into() } else { format!("Edges: {}", edges.len()) }, &mut d);
+                    FeatureKind::Ruled { edges, way, distance, angle, flip, mitred, join, sketch, curves } => {
+                        ui.horizontal(|ui| {
+                            ui.label("Stands on");
+                            for (t, key, drawn) in [("Edges", "ruled-on-edges", false), ("Sketch curves", "ruled-on-sketch", true)] {
+                                let on = sketch.is_some() == drawn;
+                                let r = ui.add_enabled(!drawn || !sketches.is_empty(), egui::Button::selectable(on, t));
+                                split_marks.push((key.into(), r.rect));
+                                if r.clicked() && !on {
+                                    *sketch = if drawn { sketches.last().map(|s| s.0) } else { None };
+                                    curves.clear();
+                                    *join &= !drawn;
+                                    d.field = if drawn { Field::None } else { Field::Edges };
+                                    changed = true;
+                                }
+                            }
+                        });
+                        let drawn = sketch.is_some();
+                        if let Some(s) = sketch {
+                            let old = *s;
+                            changed |= sketch_combo(ui, s, &sketches);
+                            if *s != old {
+                                curves.clear();
+                            }
+                            ui.label(format!("Curves: {}", if curves.is_empty() { "all".to_string() } else { curves.len().to_string() })).on_hover_text("Select single curves of the sketch before the tool to take only those");
+                        } else {
+                            field_btn(ui, Field::Edges, if edges.is_empty() { "Click the edges to stand on".into() } else { format!("Edges: {}", edges.len()) }, &mut d);
+                        }
                         ui.horizontal(|ui| {
                             ui.label("Leaves them");
-                            for (w, t, tip) in [(RuledWay::Tangent, "Tangent", "On from the edges' faces"), (RuledWay::Normal, "Normal", "Square to the edges' faces"), (RuledWay::Along(AxisRef::Origin(OriginAxis::Z)), "Direction", "One way all along")] {
+                            for (w, t, tip) in [(RuledWay::Tangent, "Tangent", if drawn { "Square to the sketch's plane" } else { "On from the edges' faces" }), (RuledWay::Normal, "Normal", if drawn { "In the sketch's plane" } else { "Square to the edges' faces" }), (RuledWay::Along(AxisRef::Origin(OriginAxis::Z)), "Direction", "One way all along")] {
                                 let on = std::mem::discriminant(way) == std::mem::discriminant(&w);
                                 let r = ui.selectable_label(on, t).on_hover_text(tip);
                                 split_marks.push((format!("ruled-{}", t.to_lowercase()), r.rect));
                                 if r.clicked() && !on {
                                     *way = w;
-                                    d.field = Field::Edges;
+                                    d.field = if drawn { Field::None } else { Field::Edges };
                                     changed = true;
                                 }
                             }
@@ -7251,8 +7283,9 @@ impl App {
                         }
                         changed |= expr_field(ui, "Distance", distance, sc, Dim::LENGTH);
                         changed |= expr_field(ui, "Angle", angle, sc, Dim::ANGLE);
-                        for (v, t, key, tip) in [(flip, "Other face", "ruled-flip", "At edges of two faces, measured from the other one"), (mitred, "Mitred corners", "ruled-mitred", "Run on to a sharp corner instead of rounding it"), (join, "Join to the surface", "ruled-join", "Add it to the surface whose free edges it stands on")] {
-                            let r = ui.checkbox(v, t).on_hover_text(tip);
+                        let (side, tip) = if drawn { ("Other side", "To the other side of the curves, or of the sketch's plane") } else { ("Other face", "At edges of two faces, measured from the other one") };
+                        for (v, t, key, tip) in [(flip, side, "ruled-flip", tip), (mitred, "Mitred corners", "ruled-mitred", "Run on to a sharp corner instead of rounding it"), (join, "Join to the surface", "ruled-join", "Add it to the surface whose free edges it stands on")] {
+                            let r = ui.add_enabled(key != "ruled-join" || !drawn, egui::Checkbox::new(v, t)).on_hover_text(tip);
                             split_marks.push((key.into(), r.rect));
                             changed |= r.changed();
                         }

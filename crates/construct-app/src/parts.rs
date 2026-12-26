@@ -156,7 +156,7 @@ impl App {
     pub(super) fn sel_points(&self, of: FeatureId) -> Vec<u32> {
         self.sel_parts(of).filter_map(|p| if let Part::Point(n) = p { Some(*n) } else { None }).collect()
     }
-    fn sel_curves(&self, of: FeatureId) -> Vec<u32> {
+    pub(super) fn sel_curves(&self, of: FeatureId) -> Vec<u32> {
         self.sel_parts(of).filter_map(|p| if let Part::Curve(n) = p { Some(*n) } else { None }).collect()
     }
     /// The sketches with a selected part of a kind, in the order they were clicked.

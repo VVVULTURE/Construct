@@ -62,7 +62,7 @@ pub fn version() -> String {
 
 /// The newest document format this build knows. Readers accept this and older; what is written is
 /// what the design needs, see [`Document::format_needed`].
-pub const FORMAT_VERSION: u32 = 8;
+pub const FORMAT_VERSION: u32 = 9;
 
 /// The newest rules a step can be made under. A step keeps those it was made under for good, so that no design comes out
 /// otherwise than when it was drawn; only what is made anew goes by the newest. Set where a step enters a design, in
@@ -2239,6 +2239,13 @@ pub enum FeatureKind {
         /// Join it to the surface it stands on.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         join: bool,
+        /// Stands on curves of this sketch, not on edges: tangent is then square to the sketch's plane, and normal in it; `flip`
+        /// is the other way.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sketch: Option<FeatureId>,
+        /// Which curves; all of them when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        curves: Vec<u32>,
     },
     /// Faces of a surface made whole again: openings in them filled.
     Untrim {
@@ -3299,8 +3306,11 @@ impl FeatureKind {
             }
             FeatureKind::Untrim { faces, .. } => d.extend(faces.iter().map(|f| f.body.0)),
             FeatureKind::Blend { from, to, .. } => d.extend(from.iter().chain(to).map(|e| e.body.0)),
-            FeatureKind::Ruled { edges, way, .. } => {
-                d.extend(edges.iter().map(|e| e.body.0));
+            FeatureKind::Ruled { edges, way, sketch, .. } => {
+                match sketch {
+                    Some(s) => drop(d.insert(*s)),
+                    None => d.extend(edges.iter().map(|e| e.body.0)),
+                }
                 if let RuledWay::Along(a) = way {
                     axis(a, &mut d);
                 }
@@ -3769,7 +3779,9 @@ impl Document {
             FeatureKind::ConstructionPoint { def: PointDef::On(AlignOn::Plane { plane: PlaneRef::Copy(d, _) }) } => derives.contains(d),
             _ => false,
         });
-        if since_8 { 8 } else if since_7 { 7 } else if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
+        // and format 8 where a ruled surface stands on a sketch: it would find no edges
+        let since_9 = self.features.iter().any(|f| matches!(f.kind, FeatureKind::Ruled { sketch: Some(_), .. }));
+        if since_9 { 9 } else if since_8 { 8 } else if since_7 { 7 } else if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 
     /// Whether a step in it, or in a design within it, comes out otherwise by the rules it was made under than by the oldest.

@@ -5634,10 +5634,10 @@ impl Engine {
                 let id = Self::new_body_id(st, fid);
                 st.bodies.insert(id, BodyState { h: out.body, names });
             }
-            FeatureKind::Ruled { edges, way, distance, angle, flip, mitred, join } => {
+            FeatureKind::Ruled { edges, way, distance, angle, flip, mitred, join, sketch, curves } => {
                 let d = Self::len(ev, distance)?;
                 let a = if angle.trim().is_empty() { 0.0 } else { Self::ang(ev, angle)? };
-                if edges.is_empty() {
+                if edges.is_empty() && sketch.is_none() {
                     return Err("pick the edges for the surface to stand on".into());
                 }
                 let way = match way {
@@ -5646,11 +5646,35 @@ impl Engine {
                     RuledWay::Along(x) => RuledAlong::Along(self.axis(x, st, status)?.1),
                 };
                 let mut sides = Vec::new();
-                for e in edges {
+                if let Some(id) = sketch {
+                    if *join {
+                        return Err("on a sketch there is no surface to join it to: leave Join off".into());
+                    }
+                    // a wall on the far side of the sketch's plane, which it goes on from or stands square to
+                    let sk = st.sketches.get(id).ok_or_else(|| format!("sketch {id} is not available"))?.clone();
+                    let up = matches!(way, RuledAlong::Normal) || !*flip;
+                    for group in connected_curves(&sk.sketch, &all_if_empty(&sk.sketch, curves)) {
+                        let segs: Vec<PSeg> = sk.sketch.chain(&group)?.iter().map(to_pseg).collect();
+                        let wall = self.kernel.sheet_extrude(&sk.frame, &segs, if up { -1.0 } else { 0.0 }, if up { 0.0 } else { 1.0 }).map_err(ke)?.body;
+                        let (o, z) = (sk.frame.origin, sk.frame.z().normalize());
+                        for h in self.kernel.edges(wall).map_err(ke)? {
+                            let i = self.kernel.edge_info(h).map_err(ke)?;
+                            if [i.start, i.mid, i.end].iter().all(|p| (*p - o).dot(z).abs() < 1e-6) {
+                                sides.push(construct_geom::FillSide { body: wall, edge: h, how: Meeting::Touch, other: false });
+                            }
+                        }
+                    }
+                    if sides.is_empty() {
+                        return Err("the sketch has no curves to stand on".into());
+                    }
+                }
+                for e in edges.iter().filter(|_| sketch.is_none()) {
                     let h = self.edge(st, e, status)?;
                     let b = st.bodies.get(&e.body).ok_or_else(|| format!("body {} is not available", e.body))?;
                     sides.push(construct_geom::FillSide { body: b.h, edge: h, how: Meeting::Touch, other: *flip });
                 }
+                // (in the sketch's plane the other side is half a turn on, leaned to the same side of it)
+                let a = if sketch.is_some() && *flip && matches!(way, RuledAlong::Normal) { std::f64::consts::PI - a } else { a };
                 let outs = self.kernel.ruled(&sides, way, d, a, *mitred).map_err(ke)?;
                 if *join {
                     let on = edges[0].body;
