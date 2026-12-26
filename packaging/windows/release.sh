@@ -21,15 +21,17 @@ build)
     [ ! -e "$out" ] || { echo "$out is there already"; exit 1; }
     commit=$(git rev-parse HEAD)
     here=$(cygpath -w "$PWD"); home=$(cygpath -w "$USERPROFILE"); target=$here\\target\\ship
+    # the crates may be kept elsewhere than in the user's folder
+    crates=$(cygpath -w "${CARGO_HOME:-$USERPROFILE/.cargo}")
     # RUSTFLAGS takes the place of what .cargo/config.toml says, so Control Flow Guard is asked for again. Where it was
     # built is nobody's business: no path of this computer stays in the programs (looked for below).
-    export RUSTFLAGS="-C control-flow-guard -C link-arg=/PDBALTPATH:%_PDB% --remap-path-prefix=$home=home --remap-path-prefix=$home\\.cargo=cargo --remap-path-prefix=$home\\.rustup=rustup --remap-path-prefix=$here=construct"
+    export RUSTFLAGS="-C control-flow-guard -C link-arg=/PDBALTPATH:%_PDB% --remap-path-prefix=$home=home --remap-path-prefix=$crates=cargo --remap-path-prefix=$home\\.rustup=rustup --remap-path-prefix=$here=construct"
     export CONSTRUCT_BUILD=$number CARGO_INCREMENTAL=0
     cargo build --release --locked -j "${JOBS:-6}" -p construct-app -p construct-cli --target-dir "$target"
     [ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "the sources changed meanwhile"; exit 1; }
     bin=$(cygpath -u "$target")/release
     for f in construct-app.exe construct.exe; do
-        for p in "$home" "${home//\\//}" "$here" "${here//\\//}"; do
+        for p in "$home" "${home//\\//}" "$here" "${here//\\//}" "$crates" "${crates//\\//}"; do
             for text in "$p" "$(printf %s "$p" | sed 's/./&\x01/g')"; do
                 if tr '\0' '\001' < "$bin/$f" | grep -aqiF -- "$text"; then echo "$f tells where it was built"; exit 1; fi
             done
