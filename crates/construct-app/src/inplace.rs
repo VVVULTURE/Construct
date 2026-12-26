@@ -26,6 +26,8 @@ pub struct Wanted {
     /// A face, or an edge with its other half.
     face: Option<(String, Hint)>,
     edges: Vec<(String, Hint)>,
+    /// The end of the edge that is meant (true for its last), not the edge.
+    corner: Option<bool>,
     /// The sketch it is projected into; none for one that is begun on it.
     into: Option<FeatureId>,
     /// The open dialog asked for it.
@@ -128,11 +130,17 @@ impl App {
 
     /// Points at what stands round the part, where that is nearer than anything of the part itself.
     pub(super) fn point_round(&mut self, p: Option<DVec2>, size: DVec2, edges: bool) {
-        self.over_round = None;
+        (self.over_round, self.over_round_corner) = (None, None);
         let (Some(o), Some(p)) = (self.outer.last(), p) else { return };
         let s = &o.around.scene;
         let (from, way) = self.cam.ray(p, size);
-        let hit = if edges { pick::pick_edge(s, &self.cam, p, size, 6.0) } else { None };
+        let corners = edges && if self.dialog.is_some() { self.wanted().is_some_and(|w| w.corners) } else { self.measuring.on };
+        let corner = if corners { pick::pick_vertex(s, &self.cam, p, size, 6.0, &|i| self.rims_of(s.bodies[i].id, &s.bodies[i].mesh)) } else { None };
+        let hit = match corner {
+            Some((body, edge, point)) => Some(Hit::Edge { body, edge, point, dir: DVec3::ZERO }),
+            None if edges => pick::pick_edge(s, &self.cam, p, size, 6.0),
+            None => None,
+        };
         let Some(hit) = hit.or_else(|| pick::pick_face(s, from, way)) else { return };
         let far = |h: &Hit| match h {
             Hit::Face { point, .. } | Hit::Edge { point, .. } => (*point - from).dot(way),
@@ -142,7 +150,7 @@ impl App {
         if self.hover.as_ref().is_some_and(|own| far(own) <= far(&hit) + if matches!(own, Hit::Edge { .. }) { room } else { -room }) {
             return;
         }
-        (self.over_round, self.hover) = (Some(hit), None);
+        (self.over_round, self.hover, self.over_round_corner) = (Some(hit), None, corner.map(|c| c.2));
     }
 
     /// Lines round what is pointed at there.
@@ -161,6 +169,10 @@ impl App {
                 let line: Vec<egui::Pos2> = b.mesh.edges[e].1.iter().filter_map(to).collect();
                 painter.add(egui::Shape::line(line, egui::Stroke::new(2.5, Color32::from_rgb(255, 220, 60))));
             }
+        }
+        if let Some(q) = self.over_round_corner.and_then(|p| to(&p.as_vec3().to_array())) {
+            painter.circle(q, 5.0, Color32::from_rgb(255, 170, 60), egui::Stroke::new(1.5, Color32::from_rgb(40, 30, 20)));
+            return;
         }
         let Some(h) = &self.over_round else { return };
         let (body, edges): (usize, Vec<usize>) = match h {
@@ -197,7 +209,12 @@ impl App {
         };
         let into = if self.pick_sketch_plane { None } else { self.sketch.as_ref().map(|s| s.fid) };
         let dialog = !self.pick_sketch_plane && into.is_none();
-        let wanted = Wanted { of: b.id, called: b.name.clone(), face, edges, into, dialog };
+        let corner = self.over_round_corner.take().and_then(|at| {
+            let line = &b.mesh.edges.get(b.edge_names.iter().position(|n| Some(n) == edges.first().map(|e| &e.0))?)?.1;
+            let far = |p: Option<&[f32; 3]>| p.map(|p| DVec3::from(p.map(f64::from)).distance(at));
+            Some(far(line.last())? < far(line.first())?)
+        });
+        let wanted = Wanted { of: b.id, called: b.name.clone(), face, edges, corner, into, dialog };
         let design = self.design_round();
         let kept = self.doc.active().iter().find(|f| matches!(&f.kind, FeatureKind::Around { of, design: d, .. } if *of == wanted.of && Some(d) == design.as_ref())).map(|f| f.id);
         // (one that comes after the sketch is of no use to it)
@@ -211,7 +228,7 @@ impl App {
     }
 
     /// What is pointed at round the part, to be measured.
-    pub(super) fn round_pick(&self, at: DVec2, size: DVec2) -> Option<Pick> {
+    pub(super) fn round_pick(&self) -> Option<Pick> {
         let s = &self.outer.last()?.around.scene;
         let far = |b: &SceneBody| BodyId(FeatureId(b.id.0.0 | crate::worker::BESIDE), b.id.1);
         match self.over_round.as_ref()? {
@@ -225,7 +242,7 @@ impl App {
                 let b = &s.bodies[*body];
                 let (name, hint) = self.halves(b, *edge).into_iter().next()?;
                 let e = EdgeRef { body: far(b), name, hint: Some(hint) };
-                Some(match self.corner_near(b, *edge, at, size) {
+                Some(match self.over_round_corner {
                     Some(p) => Pick::Corner(e, p),
                     None => Pick::Edge(e),
                 })
@@ -250,15 +267,18 @@ impl App {
     fn take_round(&mut self, kept: FeatureId, w: Wanted) {
         let body = BodyId(kept, 0);
         if w.dialog {
+            // (it can have been closed since)
+            if self.round_for_dialog().is_none() {
+                return;
+            }
+            if let (Some(end), Some((name, hint))) = (w.corner, w.edges.first()) {
+                return self.land(AlignOn::Corner { corner: EdgeRef { body, name: name.clone(), hint: Some(*hint) }, end });
+            }
             let sel = match (w.face, w.edges.into_iter().next()) {
                 (Some((name, hint)), _) => Sel::Face { body, name, hint },
                 (None, Some((name, hint))) => Sel::Edge { body, name, hint },
                 _ => return,
             };
-            // (it can have been closed since)
-            if self.round_for_dialog().is_none() {
-                return;
-            }
             self.dialog_take(Some(sel), DVec2::ZERO);
             // what is made on it is a body of its own: it cannot be joined to what is not in this design
             if let Some(FeatureKind::Primitive { op, targets, .. } | FeatureKind::Text { op, targets, .. }) = self.dialog.as_mut().map(|d| &mut d.kind)
@@ -697,6 +717,47 @@ mod tests {
         r.shown();
         let p = *r.a.scene.as_ref().unwrap().points.values().next_back().unwrap_or_else(|| panic!("{:?}", r.a.log));
         assert!((p.z - 40.0).abs() < 1e-6 && p.truncate().distance(DVec2::new(12.0, 0.0)) < 4.0 + 1e-6, "{p}");
+        // each corner of the plate that is in sight, once by every edge that is picked for it
+        for (x, y) in [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)] {
+            for z in [40.0, 30.0] {
+                look(&mut r, if z > 35.0 { 0.9 } else { -0.6 });
+                r.a.sel.clear();
+                r.a.open_dialog(FeatureKind::ConstructionPoint { def: construct_model::PointDef::On(points::no_spot()) }, Field::Spot(0));
+                (0..2).for_each(|_| r.frame(vec![]));
+                r.click_on(DVec3::new(x, y, z));
+                come(&mut r);
+                assert!(matches!(&r.a.dialog, Some(Dialog { kind: FeatureKind::ConstructionPoint { def: construct_model::PointDef::On(AlignOn::Corner { .. }) }, .. })), "{x} {y} {z}: {:?}", r.a.dialog.as_ref().map(|d| &d.kind));
+                r.key(egui::Key::Enter, Default::default());
+                r.shown();
+                let p = *r.a.scene.as_ref().unwrap().points.values().next_back().unwrap();
+                assert!(p.distance(DVec3::new(x, y, z)) < 1e-9, "{x} {y} {z}: {p}");
+                r.a.undo();
+                r.shown();
+            }
+        }
+        // the post moved with its corner to one of the plate's
+        look(&mut r, 0.9);
+        r.a.sel = vec![Sel::Body(BodyId(post, 0))];
+        r.a.run_tool("align");
+        (0..2).for_each(|_| r.frame(vec![]));
+        let Some(Dialog { kind: FeatureKind::Align { body, from, .. }, field, .. }) = &mut r.a.dialog else { panic!("{:?}", r.a.log) };
+        let b = r.a.scene.as_ref().unwrap().bodies.iter().find(|b| b.id == BodyId(post, 0)).unwrap().clone();
+        let near = |q: &[f32; 3]| DVec3::from(q.map(f64::from)).distance(DVec3::new(2.0, 2.0, 0.0)) < 1e-6;
+        let e = b.mesh.edges.iter().position(|e| near(&e.1[0]) || near(&e.1[e.1.len() - 1])).unwrap();
+        *body = b.id;
+        *from = AlignOn::Corner { corner: EdgeRef { body: b.id, name: b.edge_names[e].clone(), hint: None }, end: !near(&b.mesh.edges[e].1[0]) };
+        *field = Field::ToFace;
+        (0..2).for_each(|_| r.frame(vec![]));
+        r.click_on(DVec3::new(20.0, 20.0, 40.0));
+        come(&mut r);
+        r.key(egui::Key::Enter, Default::default());
+        r.shown();
+        let b = r.a.scene.as_ref().unwrap().bodies.iter().find(|b| b.id == BodyId(post, 0)).unwrap().clone();
+        let (lo, hi) = b.mesh.positions.iter().fold((glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY), |(l, h), p| (l.min((*p).into()), h.max((*p).into())));
+        assert!(lo.distance(glam::vec3(16.0, 16.0, 40.0)) < 1e-4 && hi.distance(glam::vec3(20.0, 20.0, 70.0)) < 1e-4, "{lo} {hi} {:?}", r.a.log);
+        r.a.undo();
+        r.shown();
+        look(&mut r, 0.9);
         // a box put on its top
         r.a.sel.clear();
         r.a.open_dialog(prim(construct_model::PrimitiveKind::Box { x: "3".into(), y: "3".into(), z: "3".into() }, at(["0", "0", "0"]), BodyOp::NewBody, vec![]), Field::PlaneFace);

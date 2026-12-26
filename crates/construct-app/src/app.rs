@@ -326,6 +326,8 @@ pub struct App {
     outer: Vec<inplace::Outer>,
     /// What is pointed at round the part that is worked on in place, and what was clicked there and is on its way.
     over_round: Option<Hit>,
+    /// The end of that edge, where a corner is pointed at.
+    over_round_corner: Option<DVec3>,
     round_wants: Option<inplace::Wanted>,
     motion: motion::MotionUi,
     stage: animate::Stage,
@@ -647,6 +649,7 @@ impl App {
             finder: Default::default(),
             outer: vec![],
             over_round: None,
+            over_round_corner: None,
             round_wants: None,
             motion: Default::default(),
             stage: Default::default(),
@@ -3793,7 +3796,7 @@ impl App {
                         );
                     }
                 } else if self.measuring.on {
-                    match self.round_pick(local(p), size) {
+                    match self.round_pick() {
                         Some(pick) => self.measure_too(pick),
                         None => self.measure_click(&hit, local(p), size),
                     }

@@ -35,7 +35,7 @@ pub(super) fn no_spot() -> AlignOn {
 /// What a click in the view can give an open dialog beside bodies, faces and edges.
 #[derive(Default)]
 pub(super) struct Wanted {
-    corners: bool,
+    pub corners: bool,
     /// Construction points and points of sketches.
     points: bool,
     /// Lines of sketches.
