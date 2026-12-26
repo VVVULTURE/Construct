@@ -870,6 +870,11 @@ pub trait KernelSession: Send {
     fn split_faces(&mut self, _body: BodyH, _faces: &[FaceH], _plane: &Frame3, _chains: &[Vec<PSeg>], _along: Option<DVec3>) -> KResult<OpOut> {
         Err(KernelError::Unsupported("split face".into()))
     }
+    /// As `split_faces`; and a curve that goes past the side of a bent face, where that turns away from the direction, is always
+    /// followed round to the back.
+    fn split_faces_round(&mut self, body: BodyH, faces: &[FaceH], plane: &Frame3, chains: &[Vec<PSeg>], along: Option<DVec3>) -> KResult<OpOut> {
+        self.split_faces(body, faces, plane, chains, along)
+    }
     /// The faces cut where a whole plane, or faces, cross them.
     fn split_faces_by(&mut self, _body: BodyH, _faces: &[FaceH], _by: &FaceCut) -> KResult<OpOut> {
         Err(KernelError::Unsupported("split face".into()))

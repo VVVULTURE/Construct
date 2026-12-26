@@ -4592,7 +4592,7 @@ impl Engine {
                 }
                 for (bid, hs) in by_body {
                     let b = st.bodies[&bid].clone();
-                    let out = self.kernel.split_faces(b.h, &hs, &sk.frame, &chains, along).map_err(ke)?;
+                    let out = if self.rules >= crate::ROUND_THE_SIDE { self.kernel.split_faces_round(b.h, &hs, &sk.frame, &chains, along) } else { self.kernel.split_faces(b.h, &hs, &sk.frame, &chains, along) }.map_err(ke)?;
                     status.warnings.extend(out.warnings.iter().cloned());
                     let names = self.name(fid, &out, vec![&b.names])?;
                     st.bodies.insert(bid, BodyState { h: out.body, names });

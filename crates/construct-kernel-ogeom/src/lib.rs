@@ -728,6 +728,51 @@ impl OgeomSession {
         })
     }
 
+    /// The way a face looks at a point of it.
+    fn looks(&self, f: FaceH, p: DVec3) -> Option<DVec3> {
+        use ogeom::geom::Surface as _;
+        let s = self.shape(f).ok()?;
+        let data = self.model.node(s)?.data().as_face()?;
+        let placed = s.transform(self.model.datums()).ok()?;
+        let surface = self.model.geometry().surface(data.surface)?;
+        let at = ogeom::algo::project_on_surface(surface, placed.inverse().ok()?.apply(Point::ORIGIN + v3(p)), 32, T).ok()?;
+        let n = g(Point::ORIGIN + placed.apply_vector(surface.normal_at(at.parameters.0, at.parameters.1, T).ok()?.vector()));
+        let turned = (s.orientation() == ogeom::topo::Orientation::Reversed) != !placed.preserves_handedness();
+        Some(if turned { -n } else { n })
+    }
+
+    /// Whether a cut of bent faces by curves carried along `d` ends where the face turns away from `d`: the curve goes past the
+    /// side of the face, and on at the back. (A curve that only touches the side goes on there, and does not end.)
+    fn ends_at_the_side(&mut self, out: &OpOut, faces: &[FaceH], d: DVec3) -> bool {
+        let d = d.normalize_or_zero();
+        let of: HashMap<FaceH, FaceH> = out.lineage.faces.iter().filter_map(|(f, from)| from.iter().find_map(|p| match p {
+            Parent::Face(p) if faces.contains(p) => Some((*f, *p)),
+            _ => None,
+        })).filter(|(f, _)| self.face_info(*f).is_ok_and(|i| i.kind != SurfaceKind::Plane)).collect();
+        let mut ends: Vec<(DVec3, u32)> = vec![];
+        for e in self.edges(out.body).unwrap_or_default() {
+            // between two pieces of one face
+            let at = self.edge_faces(out.body, e).unwrap_or_default();
+            let [a, b] = at[..] else { continue };
+            if a == b || !of.contains_key(&a) || of.get(&a) != of.get(&b) {
+                continue;
+            }
+            let Ok(i) = self.edge_info(e) else { continue };
+            let aside = |p: DVec3| self.looks(a, p).is_some_and(|n| n.dot(d).abs() < 1e-3);
+            // (the seam can lie along the side: that is no cut)
+            if aside(i.mid) {
+                continue;
+            }
+            for p in [i.start, i.end].into_iter().filter(|p| aside(*p)) {
+                match ends.iter_mut().find(|x| x.0.distance(p) < 1e-5) {
+                    Some(x) => x.1 += 1,
+                    None => ends.push((p, 1)),
+                }
+            }
+        }
+        ends.iter().any(|x| x.1 % 2 == 1)
+    }
+
     /// Cuts faces by what curves pass over when they are moved along `d`, through all of the body.
     fn split_by_swept_curves(&mut self, body: BodyH, faces: &[FaceH], plane: &Frame3, chains: &[Vec<PSeg>], d: DVec3) -> KResult<OpOut> {
         let tool = self.swept_curves(body, plane, chains, d)?;
@@ -2938,7 +2983,6 @@ impl KernelSession for OgeomSession {
     }
 
     fn shell_beside_opening(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<Option<f64>> {
-        use ogeom::geom::Surface as _;
         let all = self.faces(body)?;
         let (mut on, mut round): (HashMap<EdgeH, Vec<FaceH>>, HashMap<FaceH, Vec<EdgeH>>) = Default::default();
         for f in all {
@@ -2946,17 +2990,6 @@ impl KernelSession for OgeomSession {
             edges.iter().for_each(|e| on.entry(*e).or_default().push(f));
             round.insert(f, edges);
         }
-        // the way a face looks at a point of it
-        let looks = |f: FaceH, p: DVec3| -> Option<DVec3> {
-            let s = self.shape(f).ok()?;
-            let data = self.model.node(s)?.data().as_face()?;
-            let placed = s.transform(self.model.datums()).ok()?;
-            let surface = self.model.geometry().surface(data.surface)?;
-            let at = ogeom::algo::project_on_surface(surface, placed.inverse().ok()?.apply(Point::ORIGIN + v3(p)), 32, T).ok()?;
-            let n = g(Point::ORIGIN + placed.apply_vector(surface.normal_at(at.parameters.0, at.parameters.1, T).ok()?.vector()));
-            let turned = (s.orientation() == ogeom::topo::Orientation::Reversed) != !placed.preserves_handedness();
-            Some(if turned { -n } else { n })
-        };
         let mut worst: Option<f64> = None;
         // (only such openings are opened straight on, and then all of them)
         let mut goes_on = false;
@@ -2964,7 +2997,7 @@ impl KernelSession for OgeomSession {
             for e in round.get(f).into_iter().flatten() {
                 for other in on.get(e).into_iter().flatten().filter(|o| !open.contains(o)) {
                     for p in self.points_along(*e)? {
-                        let (Some(n), Some(w)) = (looks(*f, p), looks(*other, p)) else { continue };
+                        let (Some(n), Some(w)) = (self.looks(*f, p), self.looks(*other, p)) else { continue };
                         if n.cross(w).length() < 1e-6 {
                             goes_on |= n.dot(w) > 0.0;
                             continue;
@@ -4454,6 +4487,19 @@ impl KernelSession for OgeomSession {
         let Some(d) = along else { return Err(why) };
         let out = self.split_by_swept_curves(body, faces, plane, chains, d).map_err(|_| why)?;
         self.now_right(FOLLOWED);
+        Ok(out)
+    }
+
+    fn split_faces_round(&mut self, body: BodyH, faces: &[FaceH], plane: &Frame3, chains: &[Vec<PSeg>], along: Option<DVec3>) -> KResult<OpOut> {
+        let said = self.mended.len();
+        let out = self.split_faces(body, faces, plane, chains, along)?;
+        if let Some(d) = along
+            && self.ends_at_the_side(&out, faces, d)
+            && let Ok(whole) = self.split_by_swept_curves(body, faces, plane, chains, d)
+        {
+            self.mended.truncate(said);
+            return Ok(whole);
+        }
         Ok(out)
     }
 

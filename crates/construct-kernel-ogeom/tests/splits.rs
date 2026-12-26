@@ -250,3 +250,77 @@ fn a_cone_in_two_parts_is_cut_again() {
         assert!(k.faces(o).unwrap().len() == 8 && (is.volume - was.volume).abs() < 1e-6 && (is.area - was.area).abs() < 1e-5, "{is:?}");
     }
 }
+
+/// A curve that goes past the side of a round face cuts front and back, wherever it goes past and whatever the last digits are;
+/// one that stays within it, or only touches it, cuts the front, and it is said that there is a back.
+#[test]
+fn past_the_side_it_is_always_both() {
+    let front = Frame3 { origin: DVec3::new(0.0, -20.0, 10.0), x: DVec3::X, y: DVec3::Z };
+    let places: Vec<f64> = (0..60).map(|i| 3.02 + 1.95 * f64::from(i) / 60.0).chain([4.0, 4.0 - 1e-12, 4.0 + 1e-12, 3.001, 3.0001]).collect();
+    for x in places.into_iter().chain([2.0, 2.999, 3.0]) {
+        let mut k = OgeomSession::new();
+        let b = k.primitive(&Primitive::Cylinder { r: 5.0, h: 20.0 }, &Frame3::WORLD).unwrap().body;
+        let faces: Vec<FaceH> = k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).unwrap().kind != SurfaceKind::Plane).collect();
+        let chain = vec![PSeg::Circle { c: DVec2::new(x, 0.0), r: 2.0, tag: 9 }];
+        let out = k.split_faces_round(b, &faces, &front, std::slice::from_ref(&chain), Some(front.z())).unwrap_or_else(|e| panic!("{x}: {e}"));
+        assert!(k.check(out.body).unwrap().is_empty(), "{x}");
+        let cut = k.faces(out.body).unwrap().iter().map(|f| k.face_info(*f).unwrap()).filter(|i| i.kind != SurfaceKind::Plane).map(|i| i.area).fold(f64::INFINITY, f64::min);
+        // what the circle covers of the rod's side, seen from the front: width times dx / cos
+        let n = 200_000;
+        let half: f64 = (0..n).map(|i| {
+            // by the angle round the rod, so that it is even at the side
+            let a = std::f64::consts::PI * ((f64::from(i) + 0.5) / f64::from(n) - 0.5);
+            let off = 5.0 * a.sin() - x;
+            2.0 * (4.0 - off * off).max(0.0).sqrt() * 5.0 * std::f64::consts::PI / f64::from(n)
+        }).sum();
+        let past = x > 3.0;
+        let want = if past { 2.0 * half } else { half };
+        assert!((cut - want).abs() < 2e-3 * want, "{x}: {cut} for {want}");
+        // (where it just touches the side the back is not found, and nothing is said: x = 3)
+        assert!(x == 3.0 || out.warnings.iter().any(|w| w.contains("a second time")) != past, "{x}: {:?}", out.warnings);
+    }
+}
+
+/// From other sides, where the seam does not lie at the side, and on a cone and a ball: a hair to either side the cut is the
+/// same, and it is the front alone or all that the curve passes over, as the sheet swept from it cuts.
+#[test]
+fn from_any_side_a_hair_changes_nothing() {
+    let mut both = 0;
+    for what in ["rod", "cone", "ball"] {
+        for turn in [0.0f64, 20.0, 45.0, 90.0, 137.0, 180.0] {
+            let a = turn.to_radians();
+            let (z, y) = (if what == "ball" { 0.0 } else { 10.0 }, DVec3::Z);
+            let x = DVec3::new(a.cos(), a.sin(), 0.0);
+            let plane = Frame3 { origin: x.cross(y) * -20.0 + DVec3::new(0.0, 0.0, z), x, y };
+            for at in [1.0, 3.3, 3.9, 4.6] {
+                let mut areas = vec![];
+                for hair in [0.0, 1e-12, -1e-12, 3e-11] {
+                    let mut k = OgeomSession::new();
+                    let b = match what {
+                        "rod" => k.primitive(&Primitive::Cylinder { r: 5.0, h: 20.0 }, &Frame3::WORLD),
+                        "cone" => k.primitive(&Primitive::Cone { r1: 6.0, r2: 4.0, h: 20.0 }, &Frame3::WORLD),
+                        _ => k.primitive(&Primitive::Sphere { r: 5.0 }, &Frame3::WORLD),
+                    }.unwrap().body;
+                    let bent = |k: &OgeomSession, b| -> Vec<FaceH> { k.faces(b).unwrap().into_iter().filter(|f| k.face_info(*f).unwrap().kind != SurfaceKind::Plane).collect() };
+                    let faces = bent(&k, b);
+                    let chain = vec![PSeg::Circle { c: DVec2::new(at + hair, 0.3), r: 2.0, tag: 9 }];
+                    let out = k.split_faces_round(b, &faces, &plane, std::slice::from_ref(&chain), Some(plane.z())).unwrap_or_else(|e| panic!("{what} {turn} {at}: {e}"));
+                    assert!(k.check(out.body).unwrap().is_empty(), "{what} {turn} {at}");
+                    // all but the largest piece
+                    let cut = |k: &OgeomSession, b| { let v: Vec<f64> = bent(k, b).iter().map(|f| k.face_info(*f).unwrap().area).collect(); v.iter().sum::<f64>() - v.iter().copied().fold(0.0, f64::max) };
+                    let sheet = k.sheet_extrude(&plane, &chain, -60.0, 60.0).unwrap().body;
+                    let by = FaceCut::Faces(k.faces(sheet).unwrap());
+                    let whole = k.split_faces_by(b, &faces, &by).unwrap().body;
+                    let said = out.warnings.iter().any(|w| w.contains("a second time"));
+                    areas.push((cut(&k, out.body), cut(&k, whole), said));
+                }
+                let (is, all, said) = areas[0];
+                assert!(areas.iter().all(|a| (a.0 - is).abs() < 1e-3 * is && a.2 == said), "{what} {turn} {at}: {areas:?}");
+                let past = at > 3.0;
+                assert!((is - all).abs() < 2e-3 * all || !past && said && is < 0.75 * all, "{what} {turn} {at}: {areas:?}");
+                both += usize::from(past);
+            }
+        }
+    }
+    assert_eq!(both, 54);
+}

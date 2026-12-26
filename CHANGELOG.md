@@ -360,6 +360,7 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 * Drag Joints, under ASSEMBLE: move the parts of a mechanism by hand. Drag one, and all that is joined to it goes along; the joint keeps the value.
 * Configurations keep the angles and offsets of joints: a lid open in one and shut in the other.
 * Fixed: Project took only half of a round rim that was clicked.
+* Fixed: Split Face by a curve that goes past the side of a round face cut the front, or front and back, by tiny rounding differences, and so differently on Windows and Linux. New steps always cut both. Steps made before are left as they are.
 * Fixed: Shell made a leaning wall too thin or too thick beside an opening that is only a part of a flat face. New steps follow the wall. Steps made before keep their shape and say how thick the wall is there.
 * Shell and Move Face work on most walls that Split Face has divided, and on round bars with a twist. They were refused, some only after minutes.
 * Fixed: Split Face left a face whole, or made pieces that lay over each other, where the cut runs through a corner of the face. Nothing was said. Designs made with older versions come out right and say so once at that step.

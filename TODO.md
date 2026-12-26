@@ -53,8 +53,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
       typed value drive, blank ones go along, linked ones follow, limits hold. From rest to the typed value it goes by small steps, so that it does not
       jump to its mirror image; where it locks it stops and says at which value. Older designs are not touched: no joint of theirs is solved anew.
       Refused where a part was moved by something else after its joint. Then the app: dialog, Play Motion, motion studies, guide.
-- [ ] **Split Face by a curve that goes past the side of a round face** cuts one side or both by the last digits: over 400 places 0.005 mm apart 280
-      one, 120 both, and the same design differs between Windows and Linux. Always both, for every new step (helper2).
+- [x] **Split Face by a curve that goes past the side of a round face** cuts one side or both by the last digits: over 400 places 0.005 mm apart 280
+      one, 120 both, and the same design differs between Windows and Linux. Always both, for every new step (rules 4). Left: no note where a curve exactly touches the side.
 - [ ] `typing_goes_on_in_every_box` lost the first of two digits once on a helper's computer under full load (Design, m_size picked 2, box 1, focus
       still there). 705 runs of that tool alone here, 211 of them twelve at a time on two cores: nothing lost. Cause not known.
 - [ ] Order after that (owner's list of 2026-12-25): joints solved together (AS-01), finer elements by themselves (SI-01) and contacts (SI-02) are the

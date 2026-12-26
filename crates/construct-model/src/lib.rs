@@ -72,13 +72,16 @@ pub const FORMAT_VERSION: u32 = 7;
 /// - 1, [`NO_MARKS`]: a tool that only touches a face leaves no outline of itself on it (`KernelSession::without_marks`).
 /// - 2, [`ROUNDS_STAY`]: a round beside a face that Replace Face puts higher goes along whole.
 /// - 3, [`OPENINGS_FOLLOW`]: where Shell opens a part of a flat face, the opening follows the walls that lean beside it.
+/// - 4, [`ROUND_THE_SIDE`]: a curve that Split Face carries past the side of a bent face cuts front and back. Before, it was one or
+///   both by the last digits, and so by the computer.
 ///
 /// Which steps they say something of: the first [`FeatureKind::cuts_or_joins`], the others the kinds they name. A step gets no higher number than says something of its
 /// kind ([`FeatureKind::rules`]), as versions that do not know the number refuse the whole design.
-pub const RULES: u32 = OPENINGS_FOLLOW;
+pub const RULES: u32 = ROUND_THE_SIDE;
 pub const NO_MARKS: u32 = 1;
 pub const ROUNDS_STAY: u32 = 2;
 pub const OPENINGS_FOLLOW: u32 = 3;
+pub const ROUND_THE_SIDE: u32 = 4;
 
 /// How many times a mistake was mended that had given steps a wrong shape without a word. Such a step comes out right in
 /// every design, also in those made before. In one saved before the mend it warns, for what stands on it may have to be
@@ -595,7 +598,8 @@ impl FeatureKind {
     pub fn rules(&self) -> u32 {
         match self {
             // (what a script makes goes by the rules of the step it runs in)
-            FeatureKind::Shell { .. } | FeatureKind::Custom { .. } => OPENINGS_FOLLOW,
+            FeatureKind::SplitFace { sketch: Some(_), by: None, .. } | FeatureKind::Custom { .. } => ROUND_THE_SIDE,
+            FeatureKind::Shell { .. } => OPENINGS_FOLLOW,
             FeatureKind::ReplaceFace { .. } => ROUNDS_STAY,
             _ => NO_MARKS,
         }
