@@ -9150,15 +9150,21 @@ impl App {
             let stay = egui::PopupCloseBehavior::CloseOnClickOutside;
             let (mr, _) = egui::containers::menu::MenuButton::new(title).config(egui::containers::menu::MenuConfig::new().close_behavior(stay)).ui(ui, |ui| {
                 ui.set_min_width(260.0);
-                save |= self.select_menu(ui);
+                save |= self.select_scroll(ui);
             });
             caret(ui.painter(), mr.rect);
             egui::Popup::menu(&resp).close_behavior(stay).show(|ui| {
                 ui.set_min_width(260.0);
-                save |= self.select_menu(ui);
+                save |= self.select_scroll(ui);
             });
         });
         save
+    }
+
+    /// The menu of SELECT, which scrolls where the window is too low for it.
+    fn select_scroll(&mut self, ui: &mut egui::Ui) -> bool {
+        let high = (ui.ctx().content_rect().height() - 120.0).max(120.0);
+        egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| self.select_menu(ui)).inner
     }
 
     /// Tools that work while a sketch or dialog is open.

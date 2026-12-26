@@ -63,6 +63,8 @@ pub struct SelectUi {
     /// Where painting has got to.
     pub paint: Option<DVec2>,
     name: String,
+    /// What the next selection set is to be called.
+    set: String,
     size: [String; 2],
 }
 
@@ -300,6 +302,24 @@ impl App {
         }
     }
 
+    /// Selects what is in a set, as far as it is still there.
+    fn take_set(&mut self, i: usize) {
+        let (Some(set), Some(s)) = (self.doc.selection_sets.get(i).cloned(), self.scene.clone()) else { return };
+        let there: Vec<Sel> = set.of.iter().filter_map(|x| match x {
+            Chosen::Face(f) => s.body(f.body).filter(|b| b.face_names.contains(&f.name)).and(f.hint).map(|hint| Sel::Face { body: f.body, name: f.name.clone(), hint }),
+            Chosen::Edge(e) => s.body(e.body).filter(|b| b.edge_names.contains(&e.name)).and(e.hint).map(|hint| Sel::Edge { body: e.body, name: e.name.clone(), hint }),
+            Chosen::Body(b) => s.body(*b).map(|_| Sel::Body(*b)),
+            Chosen::Feature(f) => self.doc.active().iter().any(|x| x.id == *f && !x.suppressed).then_some(Sel::Feature(*f)),
+        }).collect();
+        let lost = set.of.len() - there.len();
+        self.sel = there;
+        if lost == 0 {
+            self.info(format!("{}: {} selected", set.name, self.sel.len()));
+        } else {
+            self.info(format!("{}: {} selected, {lost} of the set {} not there now", set.name, self.sel.len(), if lost == 1 { "is" } else { "are" }));
+        }
+    }
+
     /// The construction axes and joints the filters let through, with the ends of the line each is drawn as.
     fn free_lines(&self) -> Vec<(FeatureId, [DVec3; 2])> {
         let (Some(s), t) = (&self.scene, self.ui_cfg.takes()) else { return vec![] };
@@ -458,7 +478,56 @@ impl App {
             }
             sized = row(ui.button("By Size").on_hover_text("Shown bodies whose longest side along X, Y or Z is between these lengths; an empty one does not count"), "by-size").clicked();
         });
+        ui.separator();
+        ui.label(RichText::new("Selection sets").strong()).on_hover_text("Selections kept with the design, to be taken again");
+        let mut sets = None;
+        let mut take = None;
+        for (i, s) in self.doc.selection_sets.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if row(ui.button(format!("{} ({})", s.name, s.of.len())), &format!("set-{i}")).clicked() {
+                    take = Some(i);
+                }
+                if row(ui.small_button("×").on_hover_text("forget this set; what is in it stays"), &format!("set-out-{i}")).clicked() {
+                    let mut all = self.doc.selection_sets.clone();
+                    all.remove(i);
+                    sets = Some(all);
+                }
+            });
+        }
+        let kept: Vec<Chosen> = self.sel.iter().filter_map(|s| match s {
+            Sel::Face { body, name, hint } => Some(Chosen::Face(FaceRef { body: *body, name: name.clone(), hint: Some(*hint) })),
+            Sel::Edge { body, name, hint } => Some(Chosen::Edge(EdgeRef { body: *body, name: name.clone(), hint: Some(*hint) })),
+            Sel::Body(b) => Some(Chosen::Body(*b)),
+            Sel::Feature(f) => Some(Chosen::Feature(*f)),
+            Sel::Vertex { .. } | Sel::Sketched { .. } => None,
+        }).collect();
+        let whole = kept.len() == self.sel.len();
+        ui.horizontal(|ui| {
+            let u = &mut self.select;
+            row(ui.add(egui::TextEdit::singleline(&mut u.set).hint_text("name").desired_width(130.0)), "set-name");
+            let name = u.set.trim().to_string();
+            let again = self.doc.selection_sets.iter().position(|s| s.name == name);
+            let r = ui.add_enabled(!name.is_empty() && !kept.is_empty() && whole, egui::Button::new(if again.is_some() { "Replace" } else { "Keep" }));
+            let r = r.on_hover_text("Keeps what is selected now under this name").on_disabled_hover_text(if whole { "Select something and give it a name" } else { "Corners and parts of sketches cannot be kept in a set" });
+            if row(r, "set-keep").clicked() {
+                let mut all = self.doc.selection_sets.clone();
+                let new = SelectionSet { name, of: kept };
+                match again {
+                    Some(i) => all[i] = new,
+                    None => all.push(new),
+                }
+                sets = Some(all);
+                u.set.clear();
+            }
+        });
         self.mark_handles(marks);
+        if let Some(sets) = sets {
+            self.apply(Command::SetSelectionSets { sets });
+        }
+        if let Some(i) = take {
+            ui.close();
+            self.take_set(i);
+        }
         if all {
             self.select_all();
         }
@@ -565,5 +634,77 @@ mod tests {
         (r.a.ui_cfg.sel_joints, r.a.ui_cfg.sel_axes) = (true, true);
         r.click_on(DVec3::new(6.0, 0.0, 4.0));
         assert!(matches!(&r.a.sel[..], [Sel::Face { .. }]), "{:?}", r.a.sel);
+    }
+
+    /// A set is kept by name from the menu, taken again by a click after something else was selected, says what is no longer
+    /// there, goes with the file and is undone.
+    #[test]
+    fn a_selection_is_kept_by_name() {
+        use super::super::logic::Run;
+        let mut r = Run::new();
+        let f = r.add("10");
+        r.shown();
+        let b = BodyId(f, 0);
+        let s = r.a.scene.clone().unwrap();
+        let hint = Hint { point: DVec3::ZERO, dir: DVec3::Z, of: 0 };
+        let picked = vec![Sel::Face { body: b, name: s.bodies[0].face_names[1].clone(), hint }, Sel::Edge { body: b, name: s.bodies[0].edge_names[2].clone(), hint }, Sel::Body(b)];
+        r.a.sel = picked.clone();
+        let open = |r: &mut Run| {
+            r.forget();
+            r.frame(vec![]);
+            let at = r.there().into_iter().find(|w| w.name == "SELECT").expect("the SELECT dropdown").rect.center();
+            r.click_at(at);
+            (0..3).for_each(|_| r.frame(vec![]));
+        };
+        open(&mut r);
+        r.click("select-set-name");
+        r.frame(vec![egui::Event::Text("Mounting".into())]);
+        (0..2).for_each(|_| r.frame(vec![]));
+        r.click("select-set-keep");
+        (0..2).for_each(|_| r.frame(vec![]));
+        assert_eq!(r.a.doc.selection_sets.iter().map(|s| (s.name.as_str(), s.of.len())).collect::<Vec<_>>(), [("Mounting", 3)]);
+        let text = serde_json::to_string(&r.a.doc).unwrap();
+        assert_eq!(serde_json::from_str::<Document>(&text).unwrap().selection_sets, r.a.doc.selection_sets);
+        r.a.sel.clear();
+        r.a.take_set(0);
+        assert_eq!(r.a.sel, picked);
+        // a corner cut off: that edge is gone
+        let Sel::Edge { name, .. } = &picked[1] else { panic!() };
+        r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Chamfer { edges: vec![EdgeRef { body: b, name: name.clone(), hint: None }], distance: "1".into(), kind: Default::default(), second: String::new(), flip: false }, index: None }).unwrap();
+        r.shown();
+        r.a.take_set(0);
+        assert!(r.a.sel.len() == 2 && r.a.log.last().unwrap().0.contains("1 of the set is not there"), "{:?}", r.a.log.last());
+        r.a.apply(Command::DeleteFeatures { ids: vec![f], cascade: true }).unwrap();
+        assert!(r.a.doc.selection_sets.is_empty());
+        r.a.undo();
+        assert_eq!(r.a.doc.selection_sets.len(), 1);
+        let set = |n: &str, of| SelectionSet { name: n.into(), of };
+        for bad in [vec![set(" ", vec![Chosen::Body(b)])], vec![set("a", vec![])], vec![set("a", vec![Chosen::Body(b)]), set("a ", vec![Chosen::Body(b)])]] {
+            assert!(Command::SetSelectionSets { sets: bad }.apply(&mut r.a.doc).is_err());
+        }
+    }
+
+    /// In a low window with many sets the menu of SELECT stays inside it.
+    #[test]
+    fn a_long_select_menu_stays_in_the_window() {
+        use super::super::logic::Run;
+        let mut r = Run::new();
+        let f = r.add("10");
+        r.shown();
+        r.size = egui::vec2(1000.0, 600.0);
+        let sets = (0..40).map(|i| SelectionSet { name: format!("Set {i}"), of: vec![Chosen::Body(BodyId(f, 0))] }).collect();
+        r.a.apply(Command::SetSelectionSets { sets }).unwrap();
+        (0..3).for_each(|_| r.frame(vec![]));
+        let at = r.there().into_iter().find(|w| w.name == "SELECT").expect("the SELECT dropdown").rect.center();
+        r.click_at(at);
+        (0..3).for_each(|_| r.frame(vec![]));
+        // where the pointer is over it, the wheel moves it to its end
+        let over = r.a.handle_rects["select-window"].center();
+        for _ in 0..60 {
+            r.frame(vec![egui::Event::PointerMoved(over), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -200.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() }]);
+        }
+        (0..10).for_each(|_| r.frame(vec![]));
+        let last = r.a.handle_rects["select-set-name"];
+        assert!(last.max.y <= 600.0 && last.min.y > 0.0, "{last:?}");
     }
 }

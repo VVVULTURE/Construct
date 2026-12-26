@@ -374,6 +374,34 @@ impl Configuration {
     }
 }
 
+/// A selection kept by a name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SelectionSet {
+    pub name: String,
+    pub of: Vec<Chosen>,
+}
+
+/// One thing of a selection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Chosen {
+    Face(FaceRef),
+    Edge(EdgeRef),
+    Body(BodyId),
+    /// A sketch, plane, axis, point or joint.
+    Feature(FeatureId),
+}
+
+impl Chosen {
+    pub fn body(&self) -> Option<BodyId> {
+        match self {
+            Chosen::Face(f) => Some(f.body),
+            Chosen::Edge(e) => Some(e.body),
+            Chosen::Body(b) => Some(*b),
+            Chosen::Feature(_) => None,
+        }
+    }
+}
+
 /// What a configuration keeps of a body besides its shape; a blank is "none of its own".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BodyStyle {
@@ -3481,6 +3509,9 @@ pub struct Document {
     /// Views kept to be gone back to (not part of the timeline).
     #[serde(default, deserialize_with = "views::from_file", skip_serializing_if = "Vec::is_empty")]
     pub named_views: Vec<views::NamedView>,
+    /// Selections kept by a name (not part of the timeline).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection_sets: Vec<SelectionSet>,
     /// Sizes, tolerances and notes on the model itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub callouts: Vec<callout::Callout>,
@@ -3569,6 +3600,7 @@ impl Default for Document {
             storyboards: Vec::new(),
             analyses: Vec::new(),
             named_views: Vec::new(),
+            selection_sets: Vec::new(),
             callouts: Vec::new(),
             studies: Vec::new(),
             thermal_studies: Vec::new(),

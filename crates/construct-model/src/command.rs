@@ -205,6 +205,10 @@ pub enum Command {
     SetNamedViews {
         views: Vec<crate::views::NamedView>,
     },
+    /// Replaces the selections kept with the design.
+    SetSelectionSets {
+        sets: Vec<crate::SelectionSet>,
+    },
     /// Replaces the design's storyboards.
     SetStoryboards {
         storyboards: Vec<crate::animation::Storyboard>,
@@ -717,6 +721,18 @@ impl Command {
                 crate::views::check(views).map_err(CommandError::Invalid)?;
                 doc.named_views = views.iter().map(|v| crate::views::NamedView { name: v.name.trim().into(), ..v.clone() }).collect();
             }
+            Command::SetSelectionSets { sets } => {
+                let mut names = BTreeSet::new();
+                for s in sets {
+                    if s.name.trim().is_empty() || !names.insert(s.name.trim()) {
+                        return Err(CommandError::Invalid(format!("selection sets need names of their own, not empty ('{}')", s.name)));
+                    }
+                    if s.of.is_empty() {
+                        return Err(CommandError::Invalid(format!("nothing is in the selection set {}", s.name)));
+                    }
+                }
+                doc.selection_sets = sets.iter().map(|s| crate::SelectionSet { name: s.name.trim().into(), of: s.of.clone() }).collect();
+            }
             Command::SetCallouts { callouts } => {
                 crate::callout::check(callouts).map_err(CommandError::Invalid)?;
                 let mut callouts = callouts.clone();
@@ -1074,6 +1090,7 @@ impl Command {
             Command::SetExtraParts { .. } => "Parts list".into(),
             Command::SetAnalyses { .. } => "Analyses".into(),
             Command::SetNamedViews { .. } => "Named views".into(),
+            Command::SetSelectionSets { .. } => "Selection sets".into(),
             Command::SetStoryboards { .. } => "Animation".into(),
             Command::SetCallouts { .. } => "Annotations".into(),
             Command::SetMotions { .. } => "Motion study".into(),
@@ -1123,6 +1140,10 @@ fn forget(doc: &mut Document, all: &BTreeSet<FeatureId>, gone: impl Fn(&BodyId) 
         }
     }
     doc.rules.retain(|r| !matches!(&r.then, crate::rules::Then::Only(of) if of.is_empty()));
+    for s in &mut doc.selection_sets {
+        s.of.retain(|x| !x.body().is_some_and(|b| gone(&b)) && !matches!(x, crate::Chosen::Feature(f) if all.contains(f)));
+    }
+    doc.selection_sets.retain(|s| !s.of.is_empty());
     for c in &mut doc.configurations {
         c.suppressed.retain(|(f, _)| !all.contains(f));
         c.joints.retain(|(f, _)| !all.contains(f));
