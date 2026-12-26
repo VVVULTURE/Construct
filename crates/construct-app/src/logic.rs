@@ -186,6 +186,43 @@ impl Run {
     }
 }
 
+/// A crank of 20, a rod of 50 and a rocker of 40 on ground 60 long, by as-built joints: the crank's is given, the rocker's
+/// is at rest upright. Closed where the rod and the rocker meet, or not yet. The parts, and the joints of crank and rocker.
+pub fn linkage(r: &mut Run, closed: bool) -> ([BodyId; 3], [FeatureId; 2]) {
+    let bar = |r: &mut Run, at: [f64; 3], long: f64| {
+        let mut s = Sketch2d::default();
+        s.add_rectangle([-5.0, -5.0], [long + 5.0, 5.0]);
+        for x in [0.0, long] {
+            s.add_circle([x, 0.0], 2.0);
+        }
+        let fr = construct_geom::Frame3 { origin: DVec3::from(at), ..construct_geom::Frame3::WORLD };
+        let sk = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Fixed(fr), sketch: s, projected: vec![] }, index: None }).unwrap().feature.unwrap();
+        BodyId(r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("4".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None }, index: None }).unwrap().feature.unwrap(), 0)
+    };
+    let crank = bar(r, [0.0, 0.0, 0.0], 20.0);
+    let rod = bar(r, [20.0, 0.0, 4.0], 50.0);
+    let rocker = bar(r, [60.0, 0.0, 0.0], 40.0);
+    r.shown();
+    let point = |x: f64| JointOrigin::Point([format!("{x}"), "0".into(), "0".into()]);
+    let rim = |r: &Run, b: BodyId, near: DVec3| {
+        let s = r.a.scene.as_ref().unwrap().body(b).unwrap();
+        let far = |l: &[[f32; 3]]| l.iter().map(|p| (DVec3::from(p.map(f64::from)).distance(near) - 2.0).abs()).fold(0.0, f64::max);
+        let i = (0..s.edge_names.len()).find(|i| far(&s.mesh.edges[*i].1) < 0.01).unwrap();
+        JointOrigin::Circle(EdgeRef { body: b, name: s.edge_names[i].clone(), hint: None })
+    };
+    let joint = |moving, target, angle: &str, rest: &str| FeatureKind::Joint { moving, on_moving: point(0.0), target, kind: JointKind::Revolute, angle: angle.into(), offset: String::new(), slide: Default::default(), tilt: String::new(), flip: false, limits: JointLimits { rest: [rest.into(), String::new()], ..Default::default() }, link: None, as_built: true, along: None };
+    let on = rim(r, crank, DVec3::new(20.0, 0.0, 4.0));
+    let add = |r: &mut Run, kind| r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+    let drive = add(r, joint(crank, point(0.0), "0", ""));
+    add(r, joint(rod, on, "", ""));
+    let follow = add(r, joint(rocker, point(60.0), "", "90 deg"));
+    if closed {
+        let ends = [rim(r, rod, DVec3::new(70.0, 0.0, 8.0)), rim(r, rocker, DVec3::new(100.0, 0.0, 4.0))];
+        add(r, FeatureKind::CloseLoop { a: ends[0].clone(), b: ends[1].clone(), kind: JointKind::Cylindrical });
+    }
+    ([crank, rod, rocker], [drive, follow])
+}
+
 #[test]
 fn undo_with_a_dialog_open_takes_back_the_dialog_alone() {
     let mut r = Run::new();

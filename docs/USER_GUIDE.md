@@ -180,6 +180,8 @@ an edge or ball, or where lines and planes meet. Joints and Align take all of th
 the other from the part that stays: with As-Built Joint they stay where you made them. The last connection is not a joint but Close Loop: click the
 two holes that are to meet. Give a value to the joint that drives (its angle) and leave the others blank: they go along. Right-click a joint in the
 timeline and choose Play Motion to see it move. Where the mechanism locks, it stops and the step says at which angle.
+**Drag Joints** (under ASSEMBLE) moves the parts by hand: drag one and the rest goes along. The joint that drives keeps the value where you let go,
+unless it takes it from a parameter. Esc ends.
 
 **Motion Study** (under ASSEMBLE) moves several joints, each on its own timing. New starts one, Add joint
 puts a joint in it. Click a joint's strip to add a point, drag a point along to change when it happens, and
@@ -188,7 +190,7 @@ collisions looks at every few steps and lists where parts overlap or come closer
 click a line to see it.
 *Smooth starts and stops* makes the joint gather speed and slow down instead of moving evenly.
 
-**Assembly and measurement:** New Component, Place Again, Joint, As-Built Joint, Close Loop, Constrain, Measure,
+**Assembly and measurement:** New Component, Place Again, Joint, As-Built Joint, Close Loop, Drag Joints, Constrain, Measure,
 Zebra Analysis (reflection stripes that kink where faces are not tangent).
 
 ## Parts moulded in plastic

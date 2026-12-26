@@ -118,6 +118,8 @@ pub fn driver(doc: &Document, joint: FeatureId) -> Option<FeatureId> {
 
 struct Mechanism<'a> {
     links: &'a [Link],
+    /// By link where its driven motions are to go.
+    goals: Vec<Values>,
     closings: &'a [Closing],
     /// By link the one that carries it, and by closing those that carry its two places.
     carried: Vec<Option<usize>>,
@@ -136,11 +138,11 @@ impl Mechanism<'_> {
     /// Values with every driven motion `s` of its way from rest, and `x` for the free ones.
     fn values(&self, s: f64, x: &[f64], round: &[DQuat]) -> Vec<Values> {
         let on = |a: f64, b: f64| a + (b - a) * s;
-        let mut all: Vec<Values> = self.links.iter().map(|l| Values {
-            angle: on(l.rest.angle, l.at.angle),
-            offset: on(l.rest.offset, l.at.offset),
-            slide: [0, 1].map(|i| on(l.rest.slide[i], l.at.slide[i])),
-            tilt: on(l.rest.tilt, l.at.tilt),
+        let mut all: Vec<Values> = self.links.iter().zip(&self.goals).map(|(l, to)| Values {
+            angle: on(l.rest.angle, to.angle),
+            offset: on(l.rest.offset, to.offset),
+            slide: [0, 1].map(|i| on(l.rest.slide[i], to.slide[i])),
+            tilt: on(l.rest.tilt, to.tilt),
             round: l.rest.round,
         }).collect();
         for (k, (i, m)) in self.free.iter().enumerate() {
@@ -279,12 +281,31 @@ fn stood(links: &[Link], carried: &[Option<usize>], i: usize, then: usize) -> DM
 /// Brings the joints to where all closings hold, on the way that leads there from rest without a jump. `Err` says what is in
 /// the way of even beginning.
 pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
+    on_the_way(links, links.iter().map(|l| l.at).collect(), closings, None)
+}
+
+/// From where the joints stand, the motion of one of them to another value: how far that got, and how the bodies of every link
+/// move. None where the closings do not hold to begin with.
+pub fn drive(links: &[Link], closings: &[Closing], joint: usize, motion: JointMotion, to: f64) -> Option<(f64, Vec<DMat4>)> {
+    let mut links = links.to_vec();
+    for l in &mut links {
+        (l.rest, l.apart) = (l.at, false);
+    }
+    links[joint].free[motion as usize] = false;
+    let mut goals: Vec<Values> = links.iter().map(|l| l.at).collect();
+    let value = if motion == JointMotion::Angle { &mut goals[joint].angle } else { &mut goals[joint].offset };
+    let from = std::mem::replace(value, to);
+    let found = on_the_way(&links, goals, closings, Some(joint)).ok()?;
+    Some((from + (to - from) * found.way, found.links.into_iter().map(|l| l.1).collect()))
+}
+
+fn on_the_way(links: &[Link], goals: Vec<Values>, closings: &[Closing], driven: Option<usize>) -> Result<Found, String> {
     let carrier = |b: &Option<BodyId>, before: usize| b.and_then(|b| links[..before].iter().rposition(|l| l.bodies.contains(&b)));
     let carried: Vec<Option<usize>> = links.iter().enumerate().map(|(i, l)| carrier(&l.on, i)).collect();
     let ends: Vec<[Option<usize>; 2]> = closings.iter().map(|c| c.on.each_ref().map(|b| carrier(b, links.len()))).collect();
     // only the joints that carry an end count
     let mut used = vec![false; links.len()];
-    for e in ends.iter().flatten() {
+    for e in ends.iter().flatten().chain([&driven]) {
         let mut at = *e;
         while let Some(i) = at {
             used[i] = true;
@@ -318,14 +339,14 @@ pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
             free.extend([(i, 4), (i, 5), (i, 6)]);
         }
     }
-    if free.is_empty() {
+    if free.is_empty() && driven.is_none() {
         return Err("every joint of the chain has a value of its own: leave those blank that are to go along".into());
     }
     let mut all: Vec<DVec3> = closings.iter().flat_map(|c| c.at.map(|m| m.w_axis.truncate())).collect();
     all.extend(links.iter().zip(&used).filter(|u| *u.1).map(|(l, _)| l.there.w_axis.truncate()));
     let size = all.iter().fold(0.0, |m: f64, p| m.max(p.distance(all[0]))).max(1e-3);
     let from: Vec<DMat4> = links.iter().enumerate().map(|(i, l)| carried[i].map_or(DMat4::IDENTITY, |c| stood(links, &carried, c, l.since))).collect();
-    let mut m = Mechanism { links, closings, carried, ends, same: vec![1.0; closings.len()], free, from, size };
+    let mut m = Mechanism { links, goals, closings, carried, ends, same: vec![1.0; closings.len()], free, from, size };
     let mut x: Vec<f64> = m.free.iter().map(|(i, k)| {
         let r = &links[*i].rest;
         match k {
@@ -351,8 +372,8 @@ pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
     }
     let rest = m.values(0.0, &x, &round);
     // on from rest, by small steps
-    let turn = links.iter().zip(&used).filter(|u| *u.1).map(|(l, _)| (l.at.angle - l.rest.angle).abs().max((l.at.tilt - l.rest.tilt).abs())).fold(0.0, f64::max);
-    let slide = links.iter().zip(&used).filter(|u| *u.1).map(|(l, _)| (l.at.offset - l.rest.offset).abs().max((0..2).map(|i| (l.at.slide[i] - l.rest.slide[i]).abs()).fold(0.0, f64::max))).fold(0.0, f64::max);
+    let turn = links.iter().zip(&m.goals).zip(&used).filter(|u| *u.1).map(|((l, to), _)| (to.angle - l.rest.angle).abs().max((to.tilt - l.rest.tilt).abs())).fold(0.0, f64::max);
+    let slide = links.iter().zip(&m.goals).zip(&used).filter(|u| *u.1).map(|((l, to), _)| (to.offset - l.rest.offset).abs().max((0..2).map(|i| (to.slide[i] - l.rest.slide[i]).abs()).fold(0.0, f64::max))).fold(0.0, f64::max);
     let steps = ((turn / 2f64.to_radians()).max(slide / size * 50.0).ceil()).clamp(1.0, 20_000.0);
     let (mut s, mut step) = (0.0, 1.0 / steps);
     let mut before: Option<(f64, Vec<f64>)> = None;
@@ -380,7 +401,7 @@ pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
     }
     let all = m.values(s, &x, &round);
     let moves = m.moves(&all);
-    let held = m.slopes(s, &x, &round).singular_values().iter().filter(|v| **v > 1e-6).count();
+    let held = if x.is_empty() || closings.is_empty() { 0 } else { m.slopes(s, &x, &round).singular_values().iter().filter(|v| **v > 1e-6).count() };
     Ok(Found { links: all.into_iter().zip(moves).collect(), rest, way: s, loose: x.len() - held })
 }
 

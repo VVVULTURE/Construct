@@ -612,6 +612,12 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.circle(0.30, 0.56, 0.04, Some(INK), INK);
             s.line(&[(0.52, 0.24), (0.68, 0.16), (0.84, 0.20)], ORANGE);
         }
+        "drive" => {
+            s.line(&[(0.14, 0.80), (0.62, 0.40)], BLUE);
+            s.circle(0.14, 0.80, 0.10, Some(INK), EDGE);
+            s.circle(0.62, 0.40, 0.08, Some(ORANGE), EDGE);
+            s.line(&[(0.44, 0.12), (0.72, 0.18), (0.90, 0.40), (0.92, 0.68)], ORANGE);
+        }
         "closeloop" => {
             // three bars on four pins
             let at = [(0.12, 0.78), (0.26, 0.30), (0.80, 0.16), (0.88, 0.78)];

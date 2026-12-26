@@ -357,6 +357,7 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 * Fixed: a cone cut by a plane and then over its side was called unsound.
 * Edit In Place: what stands round the part can be used in it. Begin a sketch on a neighbour's flat face, or project its edges and faces, by clicking them. The part follows when the neighbour changes and it is edited in place again.
 * Close Loop, under ASSEMBLE: joins the two ends of a chain of joints, so that the parts move as one mechanism: a linkage, a crank with a piston. Joints with a value drive it, those left blank go along, and where it locks it stops and says so.
+* Drag Joints, under ASSEMBLE: move the parts of a mechanism by hand. Drag one, and all that is joined to it goes along; the joint keeps the value.
 * Configurations keep the angles and offsets of joints: a lid open in one and shut in the other.
 * Fixed: Project took only half of a round rim that was clicked.
 * Fixed: Shell made a leaning wall too thin or too thick beside an opening that is only a part of a flat face. New steps follow the wall. Steps made before keep their shape and say how thick the wall is there.

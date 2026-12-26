@@ -48,7 +48,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
       engine (`State::around`), which only `face`, `edge`, `plane_frame`, `axis`, `spot` look into: nothing that changes, counts, exports or draws
       bodies meets them. In place, clicks in Project, a sketch's plane, measuring and "to object" reach them; editing in place again takes over
       how they are now, by their names, and says what is gone. A format of its own, as older versions would lose it.
-- [x] **Joints that work as one mechanism (AS-01)** (left: dragging a part of it in the view, contact on joints that go along): `mechanism.rs` solves a chain of joints whose ends are joined too. A feature of its own closes
+- [x] **Joints that work as one mechanism (AS-01)** (left: contact on joints that go along): `mechanism.rs` solves a chain of joints whose ends are joined too. A feature of its own closes
       the chain (`CloseLoop { a, b, kind }`: two places, a pin in a hole, a ball, a slot, a plane), after the joints that place the parts. Joints with a
       typed value drive, blank ones go along, linked ones follow, limits hold. From rest to the typed value it goes by small steps, so that it does not
       jump to its mirror image; where it locks it stops and says at which value. Older designs are not touched: no joint of theirs is solved anew.

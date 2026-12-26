@@ -28,6 +28,8 @@ mod direct;
 mod finder;
 #[path = "inplace.rs"]
 mod inplace;
+#[path = "drives.rs"]
+mod drives;
 #[path = "blendui.rs"]
 mod blendui;
 #[path = "chain.rs"]
@@ -359,6 +361,7 @@ pub struct App {
     renaming: Option<(FeatureId, String)>,
     /// The timeline's drag and playback state.
     play: Option<JointPlay>,
+    drives: drives::Drives,
     tl: TimelineUi,
     /// The command search box (S), when open: the query and the highlighted result.
     cmd_search: Option<(String, usize)>,
@@ -676,6 +679,7 @@ impl App {
             new_param: (String::new(), String::new()),
             renaming: None,
             play: None,
+            drives: Default::default(),
             tl: TimelineUi::default(),
             home: false,
             home_ui: HomeUi::new(None),
@@ -827,7 +831,7 @@ impl App {
 
     /// Whether a joint or a motion study is moving on screen.
     fn playing(&self) -> bool {
-        self.play.is_some() || self.motion.runs() || self.stage.runs()
+        self.play.is_some() || self.drives_held() || self.motion.runs() || self.stage.runs()
     }
 
     /// Lets go of what is selected of features that are no more: a new one can get the same number.
@@ -905,6 +909,7 @@ impl App {
                 *offset = format!("{:.9} mm", p.at);
             }
         }
+        self.drives_pose(&mut d);
         self.pose_motion(&mut d);
         self.pose_stage(&mut d);
         // the history marker while it is dragged or played
@@ -3554,6 +3559,24 @@ impl App {
         // a left-drag that starts on empty space draws a selection window (Fusion), unless
         // the user chose left-drag orbiting
         let free = self.sketch.is_none() && self.dialog.is_none() && !self.pick_sketch_plane && !self.measuring.on && self.select.boundary.is_none();
+        if self.drives.on && !free {
+            self.drives.on = false;
+            self.drives_drop();
+        }
+        if self.drives.on {
+            if resp.drag_started_by(egui::PointerButton::Primary)
+                && let Some(from) = ui.input(|i| i.pointer.press_origin())
+            {
+                self.drives_grab(local(from), size);
+            }
+            if let Some(p) = pointer.filter(|_| primary_down) {
+                self.drives_to(local(p), size);
+            }
+            if resp.drag_stopped() || !primary_down {
+                self.drives_done();
+            }
+        }
+        let free = free && !self.drives.on;
         if resp.drag_started_by(egui::PointerButton::Primary)
             && free
             && self.ui_cfg.window_select
@@ -3582,7 +3605,7 @@ impl App {
         if resp.dragged() {
             let (dx, dy) = (delta.x as f64, delta.y as f64);
             if (middle_down || secondary_down) && self.ui_cfg.orbits(middle_down, modifiers.shift)
-                || (primary_down && self.sketch.is_none() && !sketch_drag && !drawing)
+                || (primary_down && self.sketch.is_none() && !sketch_drag && !drawing && !self.drives_held())
             {
                 self.cam.orbit(dx, dy);
             } else if middle_down || secondary_down {
@@ -4041,6 +4064,9 @@ impl App {
             }
         }
         self.mark_round(&painter, rect, size);
+        if self.drives.on {
+            painter.text(rect.center_top() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Drag a part to move it by its joints  (Esc ends)", egui::FontId::proportional(15.0), Color32::from_rgb(255, 220, 120));
+        }
         if self.pick_sketch_plane {
             painter.text(
                 rect.center_top() + egui::vec2(0.0, 18.0),
@@ -9142,6 +9168,7 @@ impl App {
             "sheet_rule" => self.rule_ui.open,
             "parts" => self.parts.open,
             "motion" => self.motion.open,
+            "drive" => self.drives.on,
             "zebra" => self.ui_cfg.zebra,
             "combana" => self.ana.comb,
             "isoana" => self.ana.iso,
@@ -9228,6 +9255,7 @@ impl App {
             "sheet_rule" => self.rule_ui.open = !self.rule_ui.open,
             "parts" => self.parts.open = !self.parts.open,
             "motion" => self.motion.open = !self.motion.open,
+            "drive" => self.drives_tool(),
             "versions" => self.open_versions(),
             "prefs" => self.prefs = true,
             "scan" => self.scan_open(),
@@ -10611,7 +10639,7 @@ impl App {
         }
         for k in keys {
             // a tool that waits for a pick is left first, whatever the sheet does with the key
-            let asked = k == Key::Escape && (self.waiting.is_some() || self.pick_sketch_plane || self.measuring.on);
+            let asked = k == Key::Escape && (self.waiting.is_some() || self.pick_sketch_plane || self.measuring.on || self.drives.on);
             if on_sheet && !asked && self.sheet_key(k) {
                 continue;
             }
@@ -10623,6 +10651,8 @@ impl App {
                 Key::Escape => {
                     self.pick_sketch_plane = false;
                     self.waiting = None;
+                    self.drives.on = false;
+                    self.drives_drop();
                     self.sim.pick = None;
                     self.sim.join.stop_picking();
                     self.measuring.on = false;

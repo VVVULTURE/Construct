@@ -315,6 +315,8 @@ pub struct Scene {
     pub axis_copies: BTreeMap<(FeatureId, u32), (DVec3, DVec3)>,
     /// Joint origins and axes, for display.
     pub joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
+    /// The joints as they stand, and the places where chains of them are closed, to move them on.
+    pub mechanism: (Vec<crate::mechanism::Link>, Vec<crate::mechanism::Closing>),
     pub status: BTreeMap<FeatureId, FeatureStatus>,
     /// Where each of the design's annotations stands, or why it cannot.
     pub callouts: Vec<Result<crate::callout::Placed, String>>,
@@ -881,6 +883,7 @@ impl Engine {
         scene.plane_copies = state.plane_copies.clone();
         scene.axis_copies = state.axis_copies.clone();
         scene.joints = state.joints.clone();
+        scene.mechanism = self.mechanism_now(&state, doc, &scene.params);
         self.build_bodies(doc, &state, &mut scene);
         self.last = state;
         if self.stopped() {
@@ -1205,45 +1208,65 @@ impl Engine {
         Ok(())
     }
 
+    /// The joints that have placed a body, where they are now; and whether each still holds: a whole assembly can have been moved
+    /// since, but not one part of it alone.
+    fn links_now(st: &State) -> Vec<(crate::mechanism::Link, bool)> {
+        // (a joint whose part is used up places nothing any more)
+        st.links.iter().filter(|l| st.has(l.0.bodies[0])).map(|(l, stood)| {
+            let by = |b: BodyId, was: DMat4| st.root(b).1 * was.inverse();
+            let with = l.on.map_or(DMat4::IDENTITY, |b| by(b, stood[1]));
+            let holds = by(l.bodies[0], stood[0]).abs_diff_eq(with, 1e-6);
+            (crate::mechanism::Link { there: with * l.there, ..l.clone() }, holds)
+        }).collect()
+    }
+
+    fn closing(&mut self, st: &State, doc: &Document, (a, b, kind): (&JointOrigin, &JointOrigin, JointKind), ev: &Evaluated, status: &mut FeatureStatus) -> FResult<crate::mechanism::Closing> {
+        let on = [a, b].map(|o| o.body().or_else(|| match o {
+            JointOrigin::Origin(id) => doc.components.iter().find(|c| c.origin == Some(*id)).and_then(|c| crate::component::with_parts(&doc.components, &c.name).into_iter().flat_map(|c| &c.bodies).find(|b| st.has(**b)).copied()),
+            _ => None,
+        }));
+        let at = [self.joint_frame(a, false, st, ev, status)?, self.joint_frame(b, false, st, ev, status)?].map(|f| {
+            let (z, x) = (f.z().normalize(), f.x.normalize());
+            DMat4::from_cols(x.extend(0.0), z.cross(x).extend(0.0), z.extend(0.0), f.origin.extend(1.0))
+        });
+        Ok(crate::mechanism::Closing { on, at, kind })
+    }
+
+    /// The mechanism as the design has it at the end. Nothing where a place that closes a chain is no longer to be found.
+    fn mechanism_now(&mut self, st: &State, doc: &Document, ev: &Evaluated) -> (Vec<crate::mechanism::Link>, Vec<crate::mechanism::Closing>) {
+        if st.links.is_empty() {
+            return Default::default();
+        }
+        let loops: Vec<_> = doc.active().iter().filter(|f| !f.suppressed).filter_map(|f| if let FeatureKind::CloseLoop { a, b, kind } = &f.kind { Some((a, b, *kind)) } else { None }).collect();
+        let closings: FResult<Vec<_>> = loops.into_iter().map(|l| self.closing(st, doc, l, ev, &mut FeatureStatus::default())).collect();
+        let Ok(closings) = closings else { return Default::default() };
+        (Self::links_now(st).into_iter().filter(|l| l.1).map(|l| l.0).collect(), closings)
+    }
+
     /// Closes a chain of joints, together with those that were closed before.
     fn close_loop(&mut self, st: &mut State, fid: FeatureId, doc: &Document, (a, b, kind): (&JointOrigin, &JointOrigin, JointKind), ev: &Evaluated, status: &mut FeatureStatus) -> FResult<()> {
-        use crate::mechanism::{Closing, closes, solve};
+        use crate::mechanism::{closes, solve};
         if !closes(kind) {
             return Err(format!("a chain is closed by a pin, a ball, a slot or a plane; a {} joint can be one of the joints in it", kind.label().to_lowercase()));
         }
-        let carrier = |st: &State, o: &JointOrigin| o.body().or_else(|| match o {
-            JointOrigin::Origin(id) => doc.components.iter().find(|c| c.origin == Some(*id)).and_then(|c| crate::component::with_parts(&doc.components, &c.name).into_iter().flat_map(|c| &c.bodies).find(|b| st.has(**b)).copied()),
-            _ => None,
-        });
         let name = |id: FeatureId| doc.feature(id).map_or_else(|| format!("joint {}", id.0), |f| f.name.clone());
         // the joints as they stand: a whole assembly can have been moved since, but not one part of it alone
         let mut links = vec![];
-        for (l, stood) in &st.links {
-            // (a joint whose part is used up places nothing any more)
-            if !st.has(l.bodies[0]) {
-                continue;
-            }
-            let by = |b: BodyId, was: DMat4| st.root(b).1 * was.inverse();
-            let with = l.on.map_or(DMat4::IDENTITY, |b| by(b, stood[1]));
-            if !by(l.bodies[0], stood[0]).abs_diff_eq(with, 1e-6) {
+        for (l, holds) in Self::links_now(st) {
+            if !holds {
                 return Err(format!("what {} placed, or what that is on, was moved after it. Put the joints of a chain one after the other from the part that stays, and this step after them", name(l.joint)));
             }
-            let mut l = l.clone();
-            l.there = with * l.there;
             links.push(l);
         }
         let mut closings = vec![];
         let before = doc.active().iter().take_while(|f| f.id != fid).filter(|f| !f.suppressed).filter_map(|f| if let FeatureKind::CloseLoop { a, b, kind } = &f.kind { Some((a, b, *kind)) } else { None });
         for (a, b, kind) in before.chain([(a, b, kind)]).collect::<Vec<_>>() {
-            let on = [carrier(st, a), carrier(st, b)];
+            let closing = self.closing(st, doc, (a, b, kind), ev, status)?;
+            let on = closing.on;
             if on[0] == on[1] || on[0].is_some_and(|x| on[1].is_some_and(|y| doc.rigid_group(x).contains(&y))) {
                 return Err("both places are on the same part: pick the two ends that are to meet".into());
             }
-            let at = [self.joint_frame(a, false, st, ev, status)?, self.joint_frame(b, false, st, ev, status)?].map(|f| {
-                let (z, x) = (f.z().normalize(), f.x.normalize());
-                DMat4::from_cols(x.extend(0.0), z.cross(x).extend(0.0), z.extend(0.0), f.origin.extend(1.0))
-            });
-            closings.push(Closing { on, at, kind });
+            closings.push(closing);
         }
         let found = solve(&links, &closings)?;
         if found.way < 1.0 {

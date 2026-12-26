@@ -606,7 +606,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::logic::Run;
+    use super::super::logic::{Run, linkage};
     use construct_model::engine::Interference;
 
     #[test]
@@ -634,33 +634,7 @@ mod tests {
     #[test]
     fn a_linkage_is_closed_by_clicks_and_played() {
         let mut r = Run::new();
-        let bar = |r: &mut Run, at: [f64; 3], long: f64| {
-            let mut s = Sketch2d::default();
-            s.add_rectangle([-5.0, -5.0], [long + 5.0, 5.0]);
-            for x in [0.0, long] {
-                s.add_circle([x, 0.0], 2.0);
-            }
-            let fr = construct_geom::Frame3 { origin: DVec3::from(at), ..construct_geom::Frame3::WORLD };
-            let sk = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Fixed(fr), sketch: s, projected: vec![] }, index: None }).unwrap().feature.unwrap();
-            BodyId(r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("4".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None }, index: None }).unwrap().feature.unwrap(), 0)
-        };
-        let crank = bar(&mut r, [0.0, 0.0, 0.0], 20.0);
-        let rod = bar(&mut r, [20.0, 0.0, 4.0], 50.0);
-        let rocker = bar(&mut r, [60.0, 0.0, 0.0], 40.0);
-        r.shown();
-        let point = |x: f64| JointOrigin::Point([format!("{x}"), "0".into(), "0".into()]);
-        let rim = |r: &Run, b: BodyId, near: DVec3| {
-            let s = r.a.scene.as_ref().unwrap().body(b).unwrap();
-            let far = |l: &[[f32; 3]]| l.iter().map(|p| (DVec3::from(p.map(f64::from)).distance(near) - 2.0).abs()).fold(0.0, f64::max);
-            let i = (0..s.edge_names.len()).find(|i| far(&s.mesh.edges[*i].1) < 0.01).unwrap();
-            JointOrigin::Circle(EdgeRef { body: b, name: s.edge_names[i].clone(), hint: None })
-        };
-        let joint = |moving, target, angle: &str, rest: &str| FeatureKind::Joint { moving, on_moving: point(0.0), target, kind: JointKind::Revolute, angle: angle.into(), offset: String::new(), slide: Default::default(), tilt: String::new(), flip: false, limits: JointLimits { rest: [rest.into(), String::new()], ..Default::default() }, link: None, as_built: true, along: None };
-        let on = rim(&r, crank, DVec3::new(20.0, 0.0, 4.0));
-        let add = |r: &mut Run, kind| r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
-        let drive = add(&mut r, joint(crank, point(0.0), "0", ""));
-        add(&mut r, joint(rod, on, "", ""));
-        let follow = add(&mut r, joint(rocker, point(60.0), "", "90 deg"));
+        let ([_, _, rocker], [drive, follow]) = linkage(&mut r, false);
         r.shown();
         assert_eq!(construct_model::mechanism::driver(&r.a.doc, follow), None, "nothing is closed yet");
         // the tool, and the two rims from above: the rod's far one, and the rocker's, which stands up at its rest
