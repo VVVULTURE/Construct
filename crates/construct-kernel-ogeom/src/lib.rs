@@ -500,6 +500,9 @@ impl OgeomSession {
             let all: Vec<Shape> = pieces.iter().map(|p| p.0.clone()).collect();
             // the neighbours' edges are cut where the new corners stand on them
             let sewn = ogeom::algo::sew_within(&mut self.model, &all, 1e-6, T).map_err(err)?;
+            for s in &sewn.shells {
+                self.one_trace_each(s)?;
+            }
             let mut now = sewn.shells.clone();
             if !solids.is_empty() {
                 if !sewn.free_edges.is_empty() {
@@ -536,6 +539,37 @@ impl OgeomSession {
             many => ogeom::algo::make_compound(&mut self.model, many).map_err(err)?.shape,
         };
         Ok((built, tags))
+    }
+
+    /// Where two pieces of one face are sewn, the edge between them has its trace on their surface from both of them, the same
+    /// one twice. One is enough: a piece of a cone cut again over the seam was taken for one that does not close in its chart.
+    fn one_trace_each(&mut self, shape: &Shape) -> KResult<()> {
+        use ogeom::geom::Curve2d as _;
+        use ogeom::topo::{EdgeRepr, NodeData};
+        for edge in explore_unique(&self.model, shape, ShapeType::Edge).map_err(err)? {
+            let Some(NodeData::Edge(data)) = self.model.node(&edge).map(|n| n.data()) else { continue };
+            let traces: Vec<_> = data.representations.iter().enumerate().filter_map(|(i, r)| if let EdgeRepr::PCurve { curve, range, surface, location } = r { Some((i, *curve, *range, *surface, location.clone())) } else { None }).collect();
+            let same = |a: ogeom::topo::PCurveId, b: ogeom::topo::PCurveId, range: (f64, f64)| {
+                let (Some(a), Some(b)) = (self.model.geometry().pcurve(a), self.model.geometry().pcurve(b)) else { return false };
+                (0..=8).all(|k| {
+                    let t = range.0 + (range.1 - range.0) * f64::from(k) / 8.0;
+                    matches!((a.point_at(t, T), b.point_at(t, T)), (Ok(p), Ok(q)) if p.distance(q) <= T.parametric())
+                })
+            };
+            let mut spare = Vec::new();
+            for (n, b) in traces.iter().enumerate() {
+                if traces[..n].iter().any(|a| !spare.contains(&a.0) && a.3 == b.3 && a.4 == b.4 && a.2 == b.2 && same(a.1, b.1, b.2)) {
+                    spare.push(b.0);
+                }
+            }
+            if !spare.is_empty()
+                && let Some(NodeData::Edge(data)) = self.model.node_mut(&edge).map(|n| n.data_mut())
+            {
+                let mut i = 0;
+                data.representations.retain(|_| { i += 1; !spare.contains(&(i - 1)) });
+            }
+        }
+        Ok(())
     }
 
     /// Notes, once for each step, that something is made otherwise than by older versions, which made it wrongly.

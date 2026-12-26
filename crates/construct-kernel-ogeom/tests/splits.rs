@@ -211,3 +211,22 @@ fn a_face_crossed_twice_is_cut_at_one_place_and_that_is_said() {
         }
     }
 }
+
+/// A cone cut across, and then by a circle over its side, over the seam or beside it. The edge between the two parts of the
+/// side kept its trace from both of them, and a piece that goes over the seam was found to be unsound for it.
+#[test]
+fn a_cone_in_two_parts_is_cut_again() {
+    for at in [[3.0, 0.5], [-3.0, 0.5], [0.5, 3.0]] {
+        let mut k = OgeomSession::new();
+        let b = k.primitive(&Primitive::Cone { r1: 3.0, r2: 3.9, h: 12.0 }, &Frame3::WORLD).unwrap().body;
+        let was = k.mass(b).unwrap();
+        let all = k.faces(b).unwrap();
+        let o = k.split_faces_by(b, &all, &FaceCut::Plane(Frame3 { origin: DVec3::new(0.0, 0.0, 5.0), ..Frame3::WORLD })).unwrap().body;
+        let all = k.faces(o).unwrap();
+        assert_eq!(all.len(), 4);
+        let o = k.split_faces(o, &all, &Frame3::WORLD, &[vec![PSeg::Circle { c: DVec2::from(at), r: 1.5, tag: 9 }]], Some(DVec3::Z)).unwrap().body;
+        assert_eq!(k.check(o).unwrap(), Vec::<String>::new(), "{at:?}");
+        let is = k.mass(o).unwrap();
+        assert!(k.faces(o).unwrap().len() == 8 && (is.volume - was.volume).abs() < 1e-6 && (is.area - was.area).abs() < 1e-5, "{is:?}");
+    }
+}
