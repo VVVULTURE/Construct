@@ -169,6 +169,7 @@ pub const TOOLS: &[ToolDef] = &[
     ToolDef { key: "occurrence", label: "Place Again", tip: "Another of the selected component or bodies; it follows every change to the original" },
     ToolDef { key: "asbuilt", label: "As-Built Joint", tip: "Let a body turn or slide from where it already is: click the body, then the hole or face it moves about" },
     ToolDef { key: "joint", label: "Joint", tip: "Join a body to another by faces or circular edges" },
+    ToolDef { key: "closeloop", label: "Close Loop", tip: "Join the two ends of a chain of joints, so that its parts move as one mechanism: a linkage, a crank with a piston" },
     ToolDef { key: "constrain", label: "Constrain", tip: "Place a body by mate/flush/concentric/angle constraints" },
     ToolDef { key: "plane", label: "Offset Plane", tip: "Construction plane offset from a plane or face" },
     ToolDef { key: "plane_angle", label: "Plane at Angle", tip: "Plane through an axis at an angle" },
@@ -372,7 +373,7 @@ pub fn groups(space: Space) -> Groups {
         Space::Design => &[
             ("CREATE", &["sketch", "form", "extrude", "revolve", "sweep", "loft", "rib", "web", "emboss", "boss", "snap", "lip", "rest", "hole", "thread", "coil", "pipe", "box", "cylinder", "sphere", "cone", "torus", "text", "pattern", "circpattern", "pathpattern", "mirror", "featpattern", "featmirror", "facepattern", "facemirror", "geopattern", "thicken", "bfill", "findfeat"]),
             ("MODIFY", &["presspull", "fillet", "chamfer", "shell", "draft", "scale", "combine", "splitface", "split", "silhouette", "offsetbody", "replaceface", "deleteface", "move", "align", "repair", "params", "configs", "bake", "direct", "lattice"]),
-            ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "constrain", "motion", "parts"]),
+            ("ASSEMBLE", &["component", "occurrence", "joint", "asbuilt", "closeloop", "constrain", "motion", "parts"]),
             ("CONSTRUCT", &["plane", "midplane", "plane_angle", "plane_tangent", "plane_3pt", "plane_path", "axis", "axis_cyl", "axis_normal", "axis_points", "point", "planepattern"]),
             ("INSPECT", &["measure", "interference", "scan", "zebra", "envana", "draftana", "curvana", "combana", "isoana", "reachana", "toolana", "adviceana"]),
             ("ANNOTATE", &["m_size", "m_frame", "m_datum", "m_texture", "m_weld", "m_note"]),

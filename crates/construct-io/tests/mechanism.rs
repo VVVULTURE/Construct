@@ -156,3 +156,92 @@ fn a_closed_chain_is_kept() {
     assert!(place(&d) == was);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// With a crank of 40 on a rod and a rocker too short to let it round, it stops stretched out and says at which angle; the
+/// parts stand where they got to. And a limit on the rocker stops it before that.
+#[test]
+fn a_mechanism_that_locks_says_where() {
+    let mut f = four("0");
+    // the crank is the 40 long bar now: driven, the short one goes along
+    turn(&mut f.d, f.crank, "");
+    turn(&mut f.d, f.rocker, "0 deg");
+    let s = engine().recompute(&f.d);
+    let w = s.status[&f.close].warnings.join(" ");
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    // the crank's end is 20 from the origin and the rod 50: together no more than 70 to the rocker's end, which is
+    // sqrt(60^2 + 40^2 + 2*60*40 cos a) from there
+    let want = ((4900.0 - 3600.0 - 1600.0) / 4800.0f64).acos().to_degrees();
+    assert!(w.contains("stops with") && w.contains(&format!("{want:.2}° instead of 0.00°")), "{want}: {w}");
+    let mut f = four("0");
+    let mut kind = f.d.feature(f.rocker).unwrap().kind.clone();
+    if let FeatureKind::Joint { limits, .. } = &mut kind {
+        limits.angle = ["80 deg".into(), "110 deg".into()];
+    }
+    Command::EditFeature { id: f.rocker, kind }.apply(&mut f.d).unwrap();
+    turn(&mut f.d, f.crank, "180 deg");
+    let s = engine().recompute(&f.d);
+    assert!(s.errors() == 0 && s.status[&f.close].warnings.iter().any(|w| w.contains("at its limit")), "{:?}", s.status[&f.close]);
+}
+
+/// A second rod and rocker on the first rocker's end, closed as well: both chains hold at once. Its parts are made where the
+/// first rocker was made, before any joint; or later, on the mechanism as it is seen with the crank at rest.
+#[test]
+fn two_chains_hold_together() {
+    for later in [false, true] {
+        let mut f = four("0");
+        let FeatureKind::CloseLoop { a, b, .. } = f.d.feature(f.close).unwrap().kind.clone() else { panic!() };
+        let seen = at(&engine().recompute(&f.d), &b);
+        let mut end = DVec3::new(100.0, 0.0, 8.0);
+        if later {
+            end = DVec3::new(seen.x, seen.y, 8.0);
+        }
+        let more = [bar(&mut f.d, end, 60.0), bar(&mut f.d, DVec3::new(120.0, 0.0, 4.0), 45.0)];
+        let mut far = [DVec3::new(60.0, 0.0, 0.0) + end, DVec3::new(165.0, 0.0, 8.0)];
+        if !later {
+            // as if they had been made with the others
+            for (k, m) in more.iter().enumerate() {
+                for id in [f.d.features[f.d.index_of(m.0).unwrap() - 1].id, m.0] {
+                    let to = 6 + 2 * k + usize::from(id == m.0);
+                    Command::MoveFeature { id, to }.apply(&mut f.d).unwrap();
+                }
+            }
+            assert!(f.d.index_of(more[1].0) < f.d.index_of(f.crank));
+            far[0] = DVec3::new(160.0, 0.0, 8.0);
+        }
+        let ends = {
+            let s = engine().recompute(&f.d);
+            [hole(&s, more[0], far[0]), hole(&s, more[1], far[1])]
+        };
+        // (either rim of the first rocker's end is on its axis)
+        add(&mut f.d, pin(more[0], b.clone(), b.clone(), ""));
+        let foot = JointOrigin::Point(["120".into(), "0".into(), "0".into()]);
+        let mut j = pin(more[1], foot.clone(), foot, "");
+        if let FeatureKind::Joint { limits, .. } = &mut j {
+            limits.rest[0] = "100 deg".into();
+        }
+        add(&mut f.d, j);
+        let last = add(&mut f.d, FeatureKind::CloseLoop { a: ends[0].clone(), b: ends[1].clone(), kind: JointKind::Cylindrical });
+        for t in [0, 60, 200, 300] {
+            turn(&mut f.d, f.crank, &format!("{t} deg"));
+            let s = engine().recompute(&f.d);
+            assert!(s.errors() == 0 && s.status[&last].warnings.is_empty(), "{later} {t}: {:?}", s.status);
+            for (a, b) in [(&a, &b), (&ends[0], &ends[1])] {
+                assert!((at(&s, a) - at(&s, b)).truncate().length() < 1e-4, "{later} {t}: {} and {}", at(&s, a), at(&s, b));
+            }
+            // still as long as they were made, foot to end
+            let flat = |o: &JointOrigin| at(&s, o).truncate();
+            for (long, a, b) in [(45.0, flat(&ends[1]), glam::DVec2::new(120.0, 0.0)), (40.0, flat(&b), glam::DVec2::new(60.0, 0.0)), (60.0, flat(&ends[0]), flat(&b))] {
+                assert!((a.distance(b) - long).abs() < 1e-4, "{later} {t}: {} for {long}", a.distance(b));
+            }
+        }
+    }
+}
+
+/// Writes the linkage for a look at it: `LOOK=folder`.
+#[test]
+#[ignore]
+fn a_linkage_to_look_at() {
+    let f = four("50 deg");
+    let dir = std::path::PathBuf::from(std::env::var("LOOK").unwrap());
+    construct_io::save_fresh(&f.d, &dir.join("four.construct")).unwrap();
+}

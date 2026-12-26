@@ -796,12 +796,13 @@ impl App {
 
     /// The document as it should be shown: with the open dialog's draft applied.
     /// Moves a joint back and forth on screen; the design stays as it is. A linked joint moves
-    /// with the one that drives it, so that one is played.
+    /// with the one that drives it, so that one is played; so is the one that drives a closed chain.
     fn play_joint(&mut self, id: FeatureId) {
         let mut id = id;
         while let Some(FeatureKind::Joint { link: Some(l), .. }) = self.doc.feature(id).map(|f| &f.kind) {
             id = l.joint;
         }
+        id = construct_model::mechanism::driver(&self.doc, id).unwrap_or(id);
         let Some(FeatureKind::Joint { kind, .. }) = self.doc.feature(id).map(|f| &f.kind) else { return };
         let turns = match kind {
             JointKind::Rigid => return self.info("A rigid joint does not move."),
@@ -1886,6 +1887,16 @@ impl App {
                     ),
                     None => self.wait_for(t, "the body to move"),
                 }
+            }
+            "closeloop" => {
+                let on = |o: AlignOn| if o.name().is_empty() { JointOrigin::Point(z3()) } else { JointOrigin::On(o) };
+                let [a, b] = self.sel_spots::<2>();
+                let field = match (a.name().is_empty(), b.name().is_empty()) {
+                    (true, _) => Field::JointA,
+                    (false, true) => Field::JointB,
+                    _ => Field::None,
+                };
+                self.open_dialog(FeatureKind::CloseLoop { a: on(a), b: on(b), kind: JointKind::Cylindrical }, field);
             }
             "thicken" => self.open_dialog(
                 FeatureKind::Thicken { faces: self.sel_faces(), thickness: "2 mm".into(), symmetric: false, op: BodyOp::NewBody, targets: vec![] },
@@ -3405,7 +3416,7 @@ impl App {
                     toggle(bodies, b);
                 }
             }
-            (FeatureKind::Joint { on_moving: o, target, .. }, Field::JointA) => {
+            (FeatureKind::Joint { on_moving: o, target, .. } | FeatureKind::CloseLoop { a: o, b: target, .. }, Field::JointA) => {
                 if let Some(on) = align_pick(sel, scene) {
                     *o = JointOrigin::On(on);
                     if matches!(target, JointOrigin::Point(_)) {
@@ -3413,7 +3424,7 @@ impl App {
                     }
                 }
             }
-            (FeatureKind::Joint { target: o, .. }, Field::JointB) => {
+            (FeatureKind::Joint { target: o, .. } | FeatureKind::CloseLoop { b: o, .. }, Field::JointB) => {
                 if let Some(on) = align_pick(sel, scene) {
                     *o = JointOrigin::On(on);
                 }
@@ -4936,7 +4947,7 @@ impl App {
             FeatureKind::ReplaceFace { face, also, .. } => also.iter().chain([face]).any(|f| f.body == body && f.name == name),
             FeatureKind::Rip { along: RipAlong::Face(f), .. } => f.body == body && f.name == name,
             FeatureKind::Align { with, from, to, .. } => with.contains(&body) || [from, to].into_iter().any(|o| matches!(o, AlignOn::Face(f) if f.body == body && f.name == name)),
-            FeatureKind::Joint { on_moving, target, .. } => [on_moving, target].into_iter().any(|o| matches!(o, JointOrigin::On(AlignOn::Face(f)) | JointOrigin::Face(f) if f.body == body && f.name == name)),
+            FeatureKind::Joint { on_moving, target, .. } | FeatureKind::CloseLoop { a: on_moving, b: target, .. } => [on_moving, target].into_iter().any(|o| matches!(o, JointOrigin::On(AlignOn::Face(f)) | JointOrigin::Face(f) if f.body == body && f.name == name)),
             FeatureKind::Split { body: b, .. } | FeatureKind::SilhouetteSplit { body: b, .. } => *b == body,
             FeatureKind::Scale { bodies, .. } | FeatureKind::Stitch { bodies, .. } | FeatureKind::Repair { bodies, .. } => bodies.contains(&body),
             FeatureKind::ReverseNormal { body: b } => *b == body,
@@ -4965,7 +4976,7 @@ impl App {
                 FeatureKind::JoinByBend { a, b, .. } | FeatureKind::CornerClosure { a, b, .. } => [a, b].into_iter().any(|e| e.body == body && e.name == name),
                 FeatureKind::Rip { along: RipAlong::Points { from, to }, .. } => [from, to].into_iter().any(|p| p.edge.body == body && p.edge.name == name),
                 FeatureKind::Align { from, to, .. } => [from, to].into_iter().any(|o| matches!(o, AlignOn::Edge { edge, .. } if edge.body == body && edge.name == name)),
-                FeatureKind::Joint { on_moving, target, .. } => [on_moving, target].into_iter().any(|o| matches!(o, JointOrigin::On(AlignOn::Edge { edge, .. }) | JointOrigin::Circle(edge) if edge.body == body && edge.name == name)),
+                FeatureKind::Joint { on_moving, target, .. } | FeatureKind::CloseLoop { a: on_moving, b: target, .. } => [on_moving, target].into_iter().any(|o| matches!(o, JointOrigin::On(AlignOn::Edge { edge, .. }) | JointOrigin::Circle(edge) if edge.body == body && edge.name == name)),
                 FeatureKind::Revolve {
                     axis: AxisRef::Edge(e),
                     ..
@@ -6584,6 +6595,37 @@ impl App {
                             constraints.push(AsmConstraint { kind: AsmKind::Mate, a: GeoRef::Plane(PlaneRef::Origin(OriginPlane::XY)), b: GeoRef::Plane(PlaneRef::Origin(OriginPlane::XY)), value: String::new() });
                             d.field = Field::ConA((constraints.len() - 1) as u8);
                         }
+                    }
+                    FeatureKind::CloseLoop { a, b, kind } => {
+                        let lab = |o: &JointOrigin| match o {
+                            JointOrigin::Face(f) => labels::face(&f.name),
+                            JointOrigin::Circle(e) => labels::edge(&e.name),
+                            JointOrigin::On(o) => spot_label(o),
+                            JointOrigin::Origin(o) => format!("origin of {}", self.doc.origin_of(*o).map_or("a component", |c| &c.name)),
+                            JointOrigin::Point(_) => "click a hole, edge or corner".to_string(),
+                        };
+                        ui.label("Joins the two ends of a chain of joints. Joints with a value drive it, those left blank go along.");
+                        for (o, l, field, key) in [(a, "One end", Field::JointA, "loop-a"), (b, "The other", Field::JointB, "loop-b")] {
+                            field_btn(ui, field, format!("{l}: {}", lab(o)), &mut d);
+                            if let JointOrigin::On(on) = o {
+                                changed |= points::ends_ui(ui, key, on, sc, &mut split_marks);
+                            }
+                        }
+                        let says = |k: JointKind| match k {
+                            JointKind::Cylindrical => "Pin in a hole",
+                            JointKind::Revolute => "Pin that cannot slide",
+                            JointKind::PinSlot => "Pin in a slot",
+                            JointKind::Planar => "Flat on each other",
+                            k => k.label(),
+                        };
+                        let r = egui::ComboBox::from_label("Held by").selected_text(says(*kind)).show_ui(ui, |ui| {
+                            for k in [JointKind::Cylindrical, JointKind::Revolute, JointKind::Ball, JointKind::PinSlot, JointKind::Planar] {
+                                let r = ui.selectable_value(kind, k, says(k));
+                                split_marks.push((format!("loop-kind-{k:?}"), r.rect));
+                                changed |= r.changed();
+                            }
+                        });
+                        split_marks.push(("loop-kind".into(), r.response.rect));
                     }
                     FeatureKind::Joint { moving, on_moving, target, kind, angle, offset, slide, tilt, flip, limits, link, as_built, along } => {
                         let lab = |o: &JointOrigin| match o {
@@ -12286,6 +12328,7 @@ fn feature_icon(k: &FeatureKind) -> &'static str {
         FeatureKind::Form { .. } => "form",
         FeatureKind::Thicken { .. } => "thicken",
         FeatureKind::Joint { .. } => "joint",
+        FeatureKind::CloseLoop { .. } => "closeloop",
         FeatureKind::OffsetBody { .. } => "offsetbody",
         FeatureKind::OffsetSurface { .. } => "surf_offset",
         FeatureKind::Text { .. } => "text",

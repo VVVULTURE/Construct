@@ -612,6 +612,16 @@ pub fn paint(p: &Painter, r: Rect, key: &str) {
             s.circle(0.30, 0.56, 0.04, Some(INK), INK);
             s.line(&[(0.52, 0.24), (0.68, 0.16), (0.84, 0.20)], ORANGE);
         }
+        "closeloop" => {
+            // three bars on four pins
+            let at = [(0.12, 0.78), (0.26, 0.30), (0.80, 0.16), (0.88, 0.78)];
+            s.line(&at, BLUE);
+            s.line(&[at[0], at[3]], INK);
+            for (i, (x, y)) in at.into_iter().enumerate() {
+                let c = if i == 2 { ORANGE } else { INK };
+                s.circle(x, y, 0.09, Some(c), EDGE);
+            }
+        }
         "joint" | "constrain" => {
             s.cube(0.02, 0.44, 0.38, 0.30);
             s.cube(0.46, 0.14, 0.38, 0.30);

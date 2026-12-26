@@ -66,6 +66,7 @@ impl App {
             (FeatureKind::Hole { place: Some(_), .. }, Field::Tools) => Wanted { corners: true, points: true, ..Default::default() },
             (FeatureKind::Align { .. }, Field::Face) => Wanted { corners: true, ..Default::default() },
             (FeatureKind::Align { body, .. }, Field::ToFace) => Wanted { corners: true, points: true, lines: true, not: Some(*body) },
+            (FeatureKind::CloseLoop { .. }, Field::JointA | Field::JointB) => Wanted { corners: true, points: true, ..Default::default() },
             (FeatureKind::Joint { .. }, Field::JointA) => Wanted { corners: true, points: true, ..Default::default() },
             (FeatureKind::Joint { moving, as_built, .. }, Field::JointB) => Wanted { corners: true, points: true, lines: true, not: (!as_built).then_some(*moving) },
             (k, Field::Spot(i)) => match slot(&mut k.clone(), i)? {
@@ -126,13 +127,13 @@ impl App {
                     None => v.push(on),
                 }
             }
-            (FeatureKind::Joint { on_moving, target, .. }, Field::JointA) => {
+            (FeatureKind::Joint { on_moving, target, .. } | FeatureKind::CloseLoop { a: on_moving, b: target, .. }, Field::JointA) => {
                 *on_moving = JointOrigin::On(on);
                 if matches!(target, JointOrigin::Point(_)) {
                     d.field = Field::JointB;
                 }
             }
-            (FeatureKind::Joint { target, .. }, Field::JointB) => *target = JointOrigin::On(on),
+            (FeatureKind::Joint { target, .. } | FeatureKind::CloseLoop { b: target, .. }, Field::JointB) => *target = JointOrigin::On(on),
             (k, Field::Spot(i)) => {
                 match (slot(k, i), on) {
                     (Some(Slot::Spot(a)), on) => *a = on,

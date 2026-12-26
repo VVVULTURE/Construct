@@ -135,6 +135,8 @@ struct State {
     /// The joints that have placed a body, in their order, and where that body and the one it is on stood then: a chain of
     /// them can be closed.
     links: Vec<(crate::mechanism::Link, [DMat4; 2])>,
+    /// The step that moved a body last, by its place in the timeline.
+    put: BTreeMap<BodyId, usize>,
     /// Placed copies: the body each is of, and where it stands.
     copies: BTreeMap<BodyId, (BodyId, DMat4)>,
     /// Where bodies that were moved stand, from where they were made.
@@ -830,6 +832,7 @@ impl Engine {
                 match self.run(doc, &ev, f, &mut next, &mut status).and_then(|()| self.follow(doc, &state, &mut next, &mut status)) {
                     Ok(()) => {
                         next.take_origins(doc, &state);
+                        next.put.extend(next.shifted.iter().map(|b| (*b, i)));
                         state = next;
                     }
                     Err(e) => status.errors.push(e),
@@ -1267,13 +1270,14 @@ impl Engine {
             l.on.and_then(|b| links[..i].iter().rposition(|x| x.bodies.contains(&b))).map_or(DMat4::IDENTITY, |i| found.links[i].1)
         }).collect();
         st.links = vec![];
-        for ((mut l, (v, _)), with) in links.into_iter().zip(found.links).zip(gone) {
+        for (((mut l, (v, m)), with), rest) in links.into_iter().zip(found.links).zip(gone).zip(found.rest) {
             if let Some(j) = st.joints.get_mut(&l.joint) {
                 *j = (with.transform_point3(j.0), with.transform_vector3(j.1));
             }
-            st.moved.insert(l.joint, [v.angle - l.rest.angle, v.offset - l.rest.offset]);
+            let gone = st.moved.get(&l.joint).copied().unwrap_or_default();
+            st.moved.insert(l.joint, [gone[0] + v.angle - l.at.angle, gone[1] + v.offset - l.at.offset]);
             // (what was apart is together now)
-            (l.there, l.at, l.apart) = (with * l.there, v, false);
+            (l.there, l.at, l.rest, l.apart, l.before) = (with * l.there, v, rest, false, l.before * m.inverse());
             let stood = [st.root(l.bodies[0]).1, l.on.map_or(DMat4::IDENTITY, |b| st.root(b).1)];
             st.links.push((l, stood));
         }
@@ -6043,6 +6047,9 @@ impl Engine {
                         on,
                         kind: *kind,
                         apart: *as_built,
+                        order: doc.index_of(fid).unwrap_or(0),
+                        since: st.put.get(moving).copied().or_else(|| doc.index_of(doc.maker(moving.0))).unwrap_or(0),
+                        before: m.inverse(),
                         there: if *as_built { mat(&ft) * turned } else { mat(&ft) },
                         way,
                         rest: still,

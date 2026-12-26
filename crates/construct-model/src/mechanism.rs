@@ -1,7 +1,7 @@
 //! Joints solved together: a chain of joints whose ends are joined too (a four-bar linkage, a crank with a piston). Joints whose
 //! value is given drive it, those left blank go along.
 
-use crate::{BodyId, FeatureId, JointKind, JointMotion};
+use crate::{BodyId, Document, FeatureId, FeatureKind, JointKind, JointMotion, JointOrigin};
 use glam::{DMat4, DQuat, DVec3};
 
 /// Where a joint's motions stand.
@@ -24,9 +24,14 @@ pub struct Link {
     /// The body it is on; none for a place in space.
     pub on: Option<BodyId>,
     pub kind: JointKind,
-    /// An as-built joint whose part stands where it was made, though what it is on has moved since: the two belong together as
-    /// they were with every joint at rest.
+    /// An as-built joint whose part stands where it was put, though what it is on has moved since. The two belong together as
+    /// they stood when the part was put there: joints made after that had not moved anything yet, the others were at rest.
     pub apart: bool,
+    /// Where in the timeline the joint is, and where the step that put its part there: made it, or moved it last.
+    pub order: usize,
+    pub since: usize,
+    /// How its bodies move from where they stand to where they stood before the joint.
+    pub before: DMat4,
     /// Its frame in space, with the body it is on where that stands now.
     pub there: DMat4,
     /// Which way the offset goes in that frame.
@@ -55,6 +60,8 @@ pub struct Closing {
 pub struct Found {
     /// By link, in the order they were given: the values, and how its bodies move from where they stood.
     pub links: Vec<(Values, DMat4)>,
+    /// By link the values with every driven joint at rest and all closings held.
+    pub rest: Vec<Values>,
     /// How much of the way from rest it got, 1 for all of it.
     pub way: f64,
     /// Motions that nothing holds.
@@ -77,6 +84,38 @@ pub fn closes(kind: JointKind) -> bool {
     matches!(kind, JointKind::Revolute | JointKind::Cylindrical | JointKind::Planar | JointKind::Ball | JointKind::PinSlot)
 }
 
+/// The joint that drives a closed chain a blank one goes along in: the first of it with a value of its own. None where the
+/// joint is in no closed chain, has a value itself, or nothing drives it.
+pub fn driver(doc: &Document, joint: FeatureId) -> Option<FeatureId> {
+    let given = |id: FeatureId| match doc.feature(id).map(|f| &f.kind) {
+        Some(FeatureKind::Joint { angle, offset, slide, tilt, link: None, .. }) => [angle, offset, &slide[0], &slide[1], tilt].into_iter().any(|t| !t.trim().is_empty()),
+        _ => false,
+    };
+    // the bodies each step ties together
+    let whole = |o: &JointOrigin| -> Vec<BodyId> {
+        match o {
+            JointOrigin::Origin(id) => doc.components.iter().find(|c| c.origin == Some(*id)).map(|c| crate::component::with_parts(&doc.components, &c.name).into_iter().flat_map(|c| c.bodies.clone()).collect()).unwrap_or_default(),
+            o => o.body().map(|b| doc.rigid_group(b)).unwrap_or_default(),
+        }
+    };
+    let ties: Vec<(FeatureId, bool, Vec<BodyId>)> = doc.active().iter().filter(|f| !f.suppressed).filter_map(|f| match &f.kind {
+        FeatureKind::Joint { moving, target, .. } => Some((f.id, false, [doc.rigid_group(*moving), whole(target)].concat())),
+        FeatureKind::CloseLoop { a, b, .. } => Some((f.id, true, [whole(a), whole(b)].concat())),
+        _ => None,
+    }).collect();
+    let mut bodies = ties.iter().find(|t| t.0 == joint)?.2.clone();
+    let mut with = vec![];
+    while let Some(t) = ties.iter().find(|t| !with.contains(&t.0) && t.2.iter().any(|b| bodies.contains(b))) {
+        with.push(t.0);
+        bodies.extend(&t.2);
+    }
+    let closed = ties.iter().any(|t| t.1 && with.contains(&t.0));
+    if !closed || given(joint) {
+        return None;
+    }
+    ties.iter().map(|t| t.0).find(|id| with.contains(id) && given(*id))
+}
+
 struct Mechanism<'a> {
     links: &'a [Link],
     closings: &'a [Closing],
@@ -87,8 +126,8 @@ struct Mechanism<'a> {
     same: Vec<f64>,
     /// The free motions: of which link, and which.
     free: Vec<(usize, usize)>,
-    /// How the bodies of every link move to where they are with every joint at rest.
-    home: Vec<DMat4>,
+    /// By link how what it is on moves to where it stood when its own part was put there.
+    from: Vec<DMat4>,
     /// How large it is, to weigh angles against lengths.
     size: f64,
 }
@@ -139,8 +178,7 @@ impl Mechanism<'_> {
         for (i, l) in self.links.iter().enumerate() {
             let with = self.carried[i].map_or(DMat4::IDENTITY, |c| out[c]);
             out.push(if l.apart {
-                let from = self.carried[i].map_or(DMat4::IDENTITY, |c| self.home[c]);
-                with * l.turned(&l.rest, &all[i]) * from.inverse() * l.turned(&l.at, &l.rest)
+                with * l.turned(&l.rest, &all[i]) * self.from[i].inverse() * l.turned(&l.at, &l.rest)
             } else {
                 with * l.turned(&l.at, &all[i])
             });
@@ -226,6 +264,18 @@ impl Mechanism<'_> {
     }
 }
 
+/// How the bodies of a link move to where they stood right after step `then` of the timeline, with the joints made by then
+/// at rest.
+fn stood(links: &[Link], carried: &[Option<usize>], i: usize, then: usize) -> DMat4 {
+    let l = &links[i];
+    if l.order > then {
+        return l.before;
+    }
+    let on = |then: usize| carried[i].map_or(DMat4::IDENTITY, |c| stood(links, carried, c, then));
+    let own = l.turned(&l.at, &l.rest);
+    if l.apart { on(then) * on(l.since).inverse() * own } else { on(then) * own }
+}
+
 /// Brings the joints to where all closings hold, on the way that leads there from rest without a jump. `Err` says what is in
 /// the way of even beginning.
 pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
@@ -274,12 +324,8 @@ pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
     let mut all: Vec<DVec3> = closings.iter().flat_map(|c| c.at.map(|m| m.w_axis.truncate())).collect();
     all.extend(links.iter().zip(&used).filter(|u| *u.1).map(|(l, _)| l.there.w_axis.truncate()));
     let size = all.iter().fold(0.0, |m: f64, p| m.max(p.distance(all[0]))).max(1e-3);
-    let mut home: Vec<DMat4> = vec![];
-    for (l, c) in links.iter().zip(&carried) {
-        let own = l.turned(&l.at, &l.rest);
-        home.push(if l.apart { own } else { c.map_or(DMat4::IDENTITY, |c| home[c]) * own });
-    }
-    let mut m = Mechanism { links, closings, carried, ends, same: vec![1.0; closings.len()], free, home, size };
+    let from: Vec<DMat4> = links.iter().enumerate().map(|(i, l)| carried[i].map_or(DMat4::IDENTITY, |c| stood(links, &carried, c, l.since))).collect();
+    let mut m = Mechanism { links, closings, carried, ends, same: vec![1.0; closings.len()], free, from, size };
     let mut x: Vec<f64> = m.free.iter().map(|(i, k)| {
         let r = &links[*i].rest;
         match k {
@@ -290,9 +336,9 @@ pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
         }
     }).collect();
     let mut round: Vec<DQuat> = links.iter().map(|l| l.rest.round).collect();
-    let rest = m.moves(&m.values(0.0, &x, &round));
+    let begun = m.moves(&m.values(0.0, &x, &round));
     m.same = closings.iter().zip(&m.ends).map(|(c, e)| {
-        let [a, b] = [0, 1].map(|k| (e[k].map_or(DMat4::IDENTITY, |i| rest[i]) * c.at[k]).z_axis.truncate());
+        let [a, b] = [0, 1].map(|k| (e[k].map_or(DMat4::IDENTITY, |i| begun[i]) * c.at[k]).z_axis.truncate());
         if a.dot(b) < 0.0 { -1.0 } else { 1.0 }
     }).collect();
     let good = 1e-8 * size.max(1.0);
@@ -303,6 +349,7 @@ pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
     if m.past(&m.values(0.0, &x, &round)) {
         return Err("the ends only come together with a joint beyond its limits".into());
     }
+    let rest = m.values(0.0, &x, &round);
     // on from rest, by small steps
     let turn = links.iter().zip(&used).filter(|u| *u.1).map(|(l, _)| (l.at.angle - l.rest.angle).abs().max((l.at.tilt - l.rest.tilt).abs())).fold(0.0, f64::max);
     let slide = links.iter().zip(&used).filter(|u| *u.1).map(|(l, _)| (l.at.offset - l.rest.offset).abs().max((0..2).map(|i| (l.at.slide[i] - l.rest.slide[i]).abs()).fold(0.0, f64::max))).fold(0.0, f64::max);
@@ -334,7 +381,7 @@ pub fn solve(links: &[Link], closings: &[Closing]) -> Result<Found, String> {
     let all = m.values(s, &x, &round);
     let moves = m.moves(&all);
     let held = m.slopes(s, &x, &round).singular_values().iter().filter(|v| **v > 1e-6).count();
-    Ok(Found { links: all.into_iter().zip(moves).collect(), way: s, loose: x.len() - held })
+    Ok(Found { links: all.into_iter().zip(moves).collect(), rest, way: s, loose: x.len() - held })
 }
 
 #[cfg(test)]
@@ -347,7 +394,7 @@ mod tests {
 
     fn link(n: u32, on: Option<u32>, kind: JointKind, at: DVec3) -> Link {
         let b = |n| BodyId(FeatureId(n), 0);
-        Link { joint: FeatureId(100 + n), bodies: vec![b(n)], on: on.map(b), kind, apart: false, there: DMat4::from_translation(at), way: DVec3::Z, rest: still(), at: still(), limits: [(f64::NEG_INFINITY, f64::INFINITY); 2], free: [true; 5], follows: None }
+        Link { joint: FeatureId(100 + n), bodies: vec![b(n)], on: on.map(b), kind, apart: false, order: n as usize, since: 0, before: DMat4::IDENTITY, there: DMat4::from_translation(at), way: DVec3::Z, rest: still(), at: still(), limits: [(f64::NEG_INFINITY, f64::INFINITY); 2], free: [true; 5], follows: None }
     }
 
     fn pin(a: u32, b: Option<u32>, at: [DVec3; 2], kind: JointKind) -> Closing {

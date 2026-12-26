@@ -606,6 +606,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::logic::Run;
     use construct_model::engine::Interference;
 
     #[test]
@@ -626,5 +627,78 @@ mod tests {
         assert_eq!(step_after(&m, Mode::Loop, 50.0, 3.0), (25.0, true));
         assert_eq!(step_after(&m, Mode::BackAndForth, 0.0, 5.0), (75.0, true));
         assert_eq!(step_after(&m, Mode::BackAndForth, 0.0, 9.0), (25.0, true));
+    }
+
+    /// Three bars and the ground: the chain is closed by the tool and two clicks on the rims that are to meet, and then the
+    /// rocker's joint is played: the crank turns, and the rocker with it.
+    #[test]
+    fn a_linkage_is_closed_by_clicks_and_played() {
+        let mut r = Run::new();
+        let bar = |r: &mut Run, at: [f64; 3], long: f64| {
+            let mut s = Sketch2d::default();
+            s.add_rectangle([-5.0, -5.0], [long + 5.0, 5.0]);
+            for x in [0.0, long] {
+                s.add_circle([x, 0.0], 2.0);
+            }
+            let fr = construct_geom::Frame3 { origin: DVec3::from(at), ..construct_geom::Frame3::WORLD };
+            let sk = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Sketch { plane: PlaneRef::Fixed(fr), sketch: s, projected: vec![] }, index: None }).unwrap().feature.unwrap();
+            BodyId(r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::Extrude { sketch: sk, profiles: vec![], extent: Extent::Distance("4".into()), op: BodyOp::NewBody, targets: vec![], taper: String::new(), faces: vec![], wall: None }, index: None }).unwrap().feature.unwrap(), 0)
+        };
+        let crank = bar(&mut r, [0.0, 0.0, 0.0], 20.0);
+        let rod = bar(&mut r, [20.0, 0.0, 4.0], 50.0);
+        let rocker = bar(&mut r, [60.0, 0.0, 0.0], 40.0);
+        r.shown();
+        let point = |x: f64| JointOrigin::Point([format!("{x}"), "0".into(), "0".into()]);
+        let rim = |r: &Run, b: BodyId, near: DVec3| {
+            let s = r.a.scene.as_ref().unwrap().body(b).unwrap();
+            let far = |l: &[[f32; 3]]| l.iter().map(|p| (DVec3::from(p.map(f64::from)).distance(near) - 2.0).abs()).fold(0.0, f64::max);
+            let i = (0..s.edge_names.len()).find(|i| far(&s.mesh.edges[*i].1) < 0.01).unwrap();
+            JointOrigin::Circle(EdgeRef { body: b, name: s.edge_names[i].clone(), hint: None })
+        };
+        let joint = |moving, target, angle: &str, rest: &str| FeatureKind::Joint { moving, on_moving: point(0.0), target, kind: JointKind::Revolute, angle: angle.into(), offset: String::new(), slide: Default::default(), tilt: String::new(), flip: false, limits: JointLimits { rest: [rest.into(), String::new()], ..Default::default() }, link: None, as_built: true, along: None };
+        let on = rim(&r, crank, DVec3::new(20.0, 0.0, 4.0));
+        let add = |r: &mut Run, kind| r.a.apply(Command::AddFeature { name: None, kind, index: None }).unwrap().feature.unwrap();
+        let drive = add(&mut r, joint(crank, point(0.0), "0", ""));
+        add(&mut r, joint(rod, on, "", ""));
+        let follow = add(&mut r, joint(rocker, point(60.0), "", "90 deg"));
+        r.shown();
+        assert_eq!(construct_model::mechanism::driver(&r.a.doc, follow), None, "nothing is closed yet");
+        // the tool, and the two rims from above: the rod's far one, and the rocker's, which stands up at its rest
+        r.a.sel.clear();
+        r.a.run_tool("closeloop");
+        r.shown();
+        (r.a.cam.target, r.a.cam.distance) = (DVec3::new(55.0, 20.0, 0.0), 200.0);
+        (0..3).for_each(|_| r.frame(vec![]));
+        r.click_on(DVec3::new(70.0 + 2.0 * 0.6, 2.0 * 0.8, 8.0));
+        r.shown();
+        r.frame(vec![]);
+        assert!(matches!(&r.a.dialog, Some(Dialog { kind: FeatureKind::CloseLoop { a: JointOrigin::On(_), .. }, field: Field::JointB, .. })), "{:?}", r.a.dialog.as_ref().map(|d| &d.kind));
+        r.click_on(DVec3::new(60.0 + 2.0 * 0.6, 40.0 + 2.0 * 0.8, 4.0));
+        r.shown();
+        r.frame(vec![]);
+        assert!(matches!(&r.a.dialog, Some(Dialog { kind: FeatureKind::CloseLoop { b: JointOrigin::On(_), .. }, .. })), "{:?}", r.a.dialog.as_ref().map(|d| &d.kind));
+        r.key(egui::Key::Enter, Default::default());
+        r.shown();
+        assert!(r.a.dialog.is_none() && r.a.scene.as_ref().unwrap().errors() == 0, "{:?}", r.a.scene.as_ref().unwrap().status);
+        // the far hole of the rocker is as far from the crank's end as the rod is long
+        let end = |r: &Run, b: BodyId| {
+            let m = &r.a.scene.as_ref().unwrap().body(b).unwrap().mesh;
+            m.positions.iter().map(|p| DVec3::from(p.map(f64::from))).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(p), b.max(p)))
+        };
+        assert_eq!(construct_model::mechanism::driver(&r.a.doc, follow), Some(drive));
+        r.a.play_joint(follow);
+        assert_eq!(r.a.play.as_ref().map(|p| p.joint), Some(drive));
+        let was = end(&r, rocker);
+        let far = |r: &Run| end(r, rocker).0.distance(was.0) + end(r, rocker).1.distance(was.1);
+        let since = std::time::Instant::now();
+        while far(&r) < 5.0 {
+            assert!(since.elapsed().as_secs() < 60, "{}", far(&r));
+            r.frame(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert_eq!(r.a.scene.as_ref().unwrap().errors(), 0, "{:?}", r.a.scene.as_ref().unwrap().status);
+        }
+        r.a.stop_joint();
+        r.shown();
+        assert!(far(&r) < 1e-4);
     }
 }
