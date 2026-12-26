@@ -329,6 +329,9 @@ impl Command {
                 for (_, e) in study_exprs(doc) {
                     *e = construct_params::rename(e, from, to);
                 }
+                for e in doc.configurations.iter_mut().flat_map(|c| &mut c.joints).flat_map(|j| &mut j.1) {
+                    *e = construct_params::rename(e, from, to);
+                }
                 for (n, e) in doc.configurations.iter_mut().flat_map(|c| &mut c.params) {
                     if n == from {
                         n.clone_from(to);
@@ -381,7 +384,7 @@ impl Command {
                 studies.dedup();
                 feat_users.extend(studies);
                 // a configuration that sets it just stops doing so; one that reads it does not
-                feat_users.extend(doc.configurations.iter().filter(|c| c.params.iter().any(|(n, e)| n != name && uses(e, name))).map(|c| format!("configuration {}", c.name)));
+                feat_users.extend(doc.configurations.iter().filter(|c| c.params.iter().any(|(n, e)| n != name && uses(e, name)) || c.joints.iter().flat_map(|j| &j.1).any(|e| uses(e, name))).map(|c| format!("configuration {}", c.name)));
                 if !users.is_empty() || !feat_users.is_empty() {
                     let mut all = users;
                     all.extend(feat_users);
@@ -845,6 +848,11 @@ impl Command {
                             return Err(inv(format!("configuration {}: no feature {f}", c.name)));
                         }
                     }
+                    for (f, _) in &c.joints {
+                        if !matches!(doc.feature(*f).map(|x| &x.kind), Some(FeatureKind::Joint { .. })) {
+                            return Err(inv(format!("configuration {}: no joint {f}", c.name)));
+                        }
+                    }
                 }
                 for s in configurations.iter().flat_map(|c| c.styles.iter().flatten()) {
                     s.check().map_err(inv)?;
@@ -878,6 +886,10 @@ impl Command {
                             })
                             .collect()
                     }),
+                    joints: doc.features.iter().filter_map(|f| match &f.kind {
+                        FeatureKind::Joint { angle, offset, link: None, .. } => Some((f.id, [angle.clone(), offset.clone()])),
+                        _ => None,
+                    }).collect(),
                 };
                 match doc.configurations.iter_mut().find(|x| x.name == *name) {
                     Some(x) => *x = c,
@@ -898,7 +910,19 @@ impl Command {
                 if let Some(why) = crate::rules::apply(&doc.rules, &now).refused.first() {
                     return Err(inv(format!("configuration {name} is not allowed: {why}")));
                 }
+                for (f, texts) in &c.joints {
+                    let Some(name_of) = doc.feature(*f).map(|f| f.name.clone()) else { continue };
+                    for (t, dim) in texts.iter().zip([construct_params::Dim::ANGLE, construct_params::Dim::LENGTH]).filter(|t| !t.0.trim().is_empty()) {
+                        now.eval_field(t, dim).map_err(|e| inv(format!("configuration {name}: {name_of}: {e}")))?;
+                    }
+                }
                 doc.params = table;
+                for (fid, [a, o]) in &c.joints {
+                    // (one that has been linked to another since follows that)
+                    if let Some(FeatureKind::Joint { angle, offset, link: None, .. }) = doc.feature_mut(*fid).map(|f| &mut f.kind) {
+                        (*angle, *offset) = (a.clone(), o.clone());
+                    }
+                }
                 for (fid, sup) in &c.suppressed {
                     // features deleted since the configuration was captured are skipped
                     if let Some(f) = doc.features.iter_mut().find(|f| f.id == *fid) {
@@ -1101,6 +1125,7 @@ fn forget(doc: &mut Document, all: &BTreeSet<FeatureId>, gone: impl Fn(&BodyId) 
     doc.rules.retain(|r| !matches!(&r.then, crate::rules::Then::Only(of) if of.is_empty()));
     for c in &mut doc.configurations {
         c.suppressed.retain(|(f, _)| !all.contains(f));
+        c.joints.retain(|(f, _)| !all.contains(f));
         c.styles.iter_mut().for_each(|s| s.retain(|s| !gone(&s.body)));
     }
 }

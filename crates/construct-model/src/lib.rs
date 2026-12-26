@@ -351,6 +351,10 @@ pub struct Configuration {
     /// before they were kept, which leave them alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub styles: Option<Vec<BodyStyle>>,
+    /// The angle and offset of the joints, as they are typed there: blank is at rest, or going along in a closed chain. Joints
+    /// that are not in it stay as they are, as do those that follow another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<(FeatureId, [String; 2])>,
 }
 
 impl Configuration {
@@ -923,7 +927,7 @@ pub struct JointLimits {
     pub contact: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum JointMotion {
     /// The turn about the joint's axis.
     Angle,
@@ -3708,8 +3712,8 @@ impl Document {
         // and format 5 where one has the even surface that came after
         let since_6 = self.outcomes.iter().any(|o| o.smoothing > 2);
         // and format 6 where a body of the design round it is used, which it cannot read at all
-        // or a chain of joints is closed
-        let since_7 = self.features.iter().any(|f| matches!(f.kind, FeatureKind::Around { .. } | FeatureKind::CloseLoop { .. }));
+        // or a chain of joints is closed, or a configuration has joints: it would lose them
+        let since_7 = self.features.iter().any(|f| matches!(f.kind, FeatureKind::Around { .. } | FeatureKind::CloseLoop { .. })) || self.configurations.iter().any(|c| !c.joints.is_empty());
         if since_7 { 7 } else if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 

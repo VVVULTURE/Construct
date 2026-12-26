@@ -668,7 +668,7 @@ fn a_print_is_light(lowest: &str, most: f64, places_too: bool) {
     // the new part, and its two bodies of 1,200 mm³
     let cells = (o.shape.as_ref().unwrap().cells().unwrap().iter().filter(|c| **c).count() as f64 * 8.0 + 2400.0) * 7.85e-3;
     let how = o.smooth.clone().unwrap();
-    println!("{lowest}: cells {cells:.1} g, smooth {:.1} g, thicker in {} places, {:.0} s\n   {:?}", o.mass, how.thicker.len(), o.seconds, o.process);
+    println!("{lowest}: holds {}, cells {cells:.1} g, smooth {:.1} g, thicker in {} places, {:.0} s\n   {:?}", o.holds, o.mass, how.thicker.len(), o.seconds, o.process);
     assert!(o.holds && how.fuller == 0.0 && o.mass < 1.03 * cells && o.mass < most && !o.process_off);
     // the same shape again from what is kept, thicker places and all
     let bytes = serde_json::to_string(&o).unwrap();

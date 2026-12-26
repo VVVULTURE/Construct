@@ -2362,7 +2362,7 @@ fn configurations_switch_parameters_and_suppression() {
     assert!(!doc.feature(hole).unwrap().suppressed);
     // unknown names and parameters are refused
     assert!(h.apply(&mut doc, &Command::ApplyConfiguration { name: "nope".into() }).is_err());
-    let bad = Configuration { name: "x".into(), params: vec![("nope".into(), "1".into())], suppressed: vec![], styles: None };
+    let bad = Configuration { name: "x".into(), params: vec![("nope".into(), "1".into())], suppressed: vec![], styles: None, joints: vec![] };
     assert!(h.apply(&mut doc, &Command::SetConfigurations { configurations: vec![bad] }).is_err());
     let dup = doc.configurations[0].clone();
     assert!(h.apply(&mut doc, &Command::SetConfigurations { configurations: vec![dup.clone(), dup] }).is_err());
