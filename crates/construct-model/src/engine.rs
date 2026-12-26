@@ -1582,7 +1582,7 @@ impl Engine {
         use construct_geom::{CurveKind, SurfaceKind};
         match g {
             GeoRef::Face(f) => {
-                let h = self.face(st, f, status)?;
+                let h = self.seen_face(st, f, status)?;
                 let fi = self.kernel.face_info(h).map_err(ke)?;
                 match (fi.kind, fi.axis) {
                     (SurfaceKind::Plane, _) => Ok(Geo::Plane { p: fi.centroid, n: fi.normal.normalize() }),
@@ -1591,7 +1591,7 @@ impl Engine {
                 }
             }
             GeoRef::Edge(e) => {
-                let h = self.edge(st, e, status)?;
+                let h = self.seen_edge(st, e, status)?;
                 let info = self.kernel.edge_info(h).map_err(ke)?;
                 if let Some((c, axis, _)) = info.circle {
                     Ok(Geo::Axis { p: c, d: axis.normalize() })

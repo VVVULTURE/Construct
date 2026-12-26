@@ -43,7 +43,7 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
 - [x] Inspector and Measure: exact sizes from the kernel, distance and angle between two picks
 - [x] A full round rim is two halves in the kernel: highlight and pick it as one
 - [x] SI-13 result points, comparing runs, reports (left: animation, a picture in the report)
-- [x] **What stands round a part can be used in it (AS-08)**: sketch planes, Project, dialogs and Measure by clicks (Measure takes its corners too); and its corners; Joint too; left: Close Loop and Constrain with it, mesh bodies: a feature `Around { attachment, bodies, from }` keeps the exact bodies that were
+- [x] **What stands round a part can be used in it (AS-08)**: sketch planes, Project, dialogs and Measure by clicks (Measure takes its corners too); and its corners; Joint, Close Loop and Constrain too; left: mesh bodies: a feature `Around { attachment, bodies, from }` keeps the exact bodies that were
       used, as the part sees them, in the part's own file (written like a base feature, `Engine::based`). They go into a map of their own in the
       engine (`State::around`), which only `face`, `edge`, `plane_frame`, `axis`, `spot` look into: nothing that changes, counts, exports or draws
       bodies meets them. In place, clicks in Project, a sketch's plane, measuring and "to object" reach them; editing in place again takes over

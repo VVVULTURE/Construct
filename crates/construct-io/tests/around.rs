@@ -130,6 +130,93 @@ fn a_part_is_drawn_after_what_stands_round_it() {
     assert!(s.around.is_empty() && doc.features.len() == 1 && (volume(&s) - 80.0 * pi).abs() < 1e-6 && doc.format_needed() < 7);
 }
 
+/// A chain of two bars from a point is closed onto the bore of the block, which stays where it is; and a cube is put on the block
+/// and beside its bore by constraints.
+#[test]
+fn a_chain_ends_on_what_stands_round_it() {
+    use construct_model::{AsmConstraint, AsmKind, GeoRef, JointKind, JointOrigin};
+    let (whole, of, _) = whole("4");
+    let mut e = engine();
+    e.recompute(&whole);
+    // from the middle of the bore's upper rim, with the block upright
+    let (text, faces) = e.seen_from(of, &Frame3 { origin: DVec3::new(120.0, 15.0, 10.0), x: DVec3::X, y: DVec3::Y }).unwrap();
+    let mut doc = Document::new("arm");
+    Command::Attach { name: "around.og".into(), bytes: text.into_bytes() }.apply(&mut doc).unwrap();
+    let block = BodyId(add(&mut doc, FeatureKind::Around { attachment: "around.og".into(), faces, called: "Block".into(), of, design: "whole.construct".into() }), 0);
+    let prim = |kind, at: [f64; 3], op, targets| FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: three(at), op, targets };
+    let cube = |x: f64, y: f64, z: f64| PrimitiveKind::Box { x: x.to_string(), y: y.to_string(), z: z.to_string() };
+    // a bar along x with holes of 4 at its ends, from the one at `x`
+    let mut bar = |x: f64, z: f64, long: f64| {
+        let b = BodyId(add(&mut doc, prim(cube(long + 8.0, 8.0, 4.0), [x - 4.0, -4.0, z], BodyOp::NewBody, vec![])), 0);
+        for at in [x, x + long] {
+            add(&mut doc, prim(PrimitiveKind::Cylinder { radius: "2".into(), height: "4".into() }, [at, 0.0, z], BodyOp::Cut, vec![b]));
+        }
+        b
+    };
+    let (crank, rod) = (bar(-30.0, 0.0, 20.0), bar(-10.0, 4.0, 30.0));
+    let s = e.recompute(&doc);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    let rim = |body: BodyId, at: DVec3, r: f64| {
+        let b = s.bodies.iter().chain(&s.around).find(|b| b.id == body).unwrap();
+        let far = |l: &[[f32; 3]]| l.iter().map(|p| (DVec3::from(p.map(f64::from)).distance(at) - r).abs()).fold(0.0, f64::max);
+        let i = (0..b.edge_names.len()).find(|i| far(&b.mesh.edges[*i].1) < 0.01).unwrap();
+        EdgeRef { body, name: b.edge_names[i].clone(), hint: None }
+    };
+    let point = |x: f64, z: f64| JointOrigin::Point(three([x, 0.0, z]));
+    let joint = |moving, on_moving, target| FeatureKind::Joint { moving, on_moving, target, kind: JointKind::Revolute, angle: String::new(), offset: String::new(), slide: Default::default(), tilt: String::new(), flip: false, limits: Default::default(), link: None, as_built: true, along: None };
+    let ends = (rim(rod, DVec3::new(20.0, 0.0, 4.0), 2.0), rim(block, DVec3::ZERO, 4.0));
+    let pin = rim(crank, DVec3::new(-10.0, 0.0, 4.0), 2.0);
+    add(&mut doc, joint(crank, point(-30.0, 0.0), point(-30.0, 0.0)));
+    add(&mut doc, joint(rod, point(-10.0, 4.0), JointOrigin::Circle(pin)));
+    let before = s.around[0].mesh.positions.clone();
+    let mut closed = doc.clone();
+    add(&mut closed, FeatureKind::CloseLoop { a: JointOrigin::Circle(ends.0), b: JointOrigin::Circle(ends.1.clone()), kind: JointKind::Cylindrical });
+    let s = e.recompute(&closed);
+    assert_eq!(s.errors(), 0, "{:?}", s.status);
+    assert_eq!(s.around[0].mesh.positions, before);
+    // the pin between the bars is 20 from (-30, 0) and 30 from the bore
+    let x = -1400.0 / 60.0;
+    let y = (900.0f64 - x * x).sqrt();
+    let mid = |b: BodyId| s.body(b).unwrap().mass().unwrap();
+    let (c, d) = (mid(crank), mid(rod));
+    for (got, want) in [(c, DVec3::new((x - 30.0) / 2.0, y, 2.0)), (d, DVec3::new(x / 2.0, y, 6.0))] {
+        assert!((got.x - want.x).abs() < 1e-6 && (got.y.abs() - want.y / 2.0).abs() < 1e-6 && (got.z - want.z).abs() < 1e-6, "{got} for {want}");
+    }
+    assert!(c.y * d.y > 0.0, "{c} {d}");
+
+    // a cube with a hole, its lower face on the block's top and its hole over the bore
+    let b = BodyId(add(&mut doc, prim(cube(6.0, 6.0, 6.0), [50.0, 50.0, 50.0], BodyOp::NewBody, vec![])), 0);
+    add(&mut doc, prim(PrimitiveKind::Cylinder { radius: "1".into(), height: "6".into() }, [52.0, 53.0, 50.0], BodyOp::Cut, vec![b]));
+    let s = e.recompute(&doc);
+    let face = |body: BodyId, z: f64, up: f32| {
+        let b = s.bodies.iter().chain(&s.around).find(|b| b.id == body).unwrap();
+        let t = b.mesh.indices.chunks_exact(3).position(|t| t.iter().all(|i| (f64::from(b.mesh.positions[*i as usize][2]) - z).abs() < 1e-5 && b.mesh.normals[*i as usize][2] * up > 0.9)).unwrap();
+        FaceRef { body, name: b.face_names[b.mesh.tri_face[t] as usize].clone(), hint: None }
+    };
+    let hole = {
+        let b = s.body(b).unwrap();
+        let far = |l: &[[f32; 3]]| l.iter().map(|p| (DVec3::from(p.map(f64::from)).distance(DVec3::new(52.0, 53.0, 50.0)) - 1.0).abs()).fold(0.0, f64::max);
+        EdgeRef { body: b.id, name: b.edge_names[(0..b.edge_names.len()).find(|i| far(&b.mesh.edges[*i].1) < 0.01).unwrap()].clone(), hint: None }
+    };
+    let on = |kind, a, b| AsmConstraint { kind, a, b, value: String::new() };
+    let id = add(&mut doc, FeatureKind::Constrain { moving: b, constraints: vec![on(AsmKind::Mate, GeoRef::Face(face(b, 50.0, -1.0)), GeoRef::Face(face(block, 0.0, 1.0))), on(AsmKind::Concentric, GeoRef::Edge(hole), GeoRef::Edge(ends.1))] });
+    let s = e.recompute(&doc);
+    assert!(s.errors() == 0, "{:?}", s.status[&id]);
+    let c = s.body(b).unwrap().mass().unwrap();
+    // the hole is 1 beside the middle: so far the centre of the rest stands off the bore's axis, whichever way it is turned
+    let off = 36.0 * 6.0 / (36.0 * 6.0 - 6.0 * std::f64::consts::PI);
+    assert!((c.z - 3.0).abs() < 1e-6 && (c.truncate().length() - off).abs() < 1e-6, "{c} {off}");
+}
+
+trait Middle {
+    fn mass(&self) -> Option<DVec3>;
+}
+impl Middle for construct_model::engine::SceneBody {
+    fn mass(&self) -> Option<DVec3> {
+        if let SceneBodyKind::Solid { mass: Some(m), .. } = &self.kind { Some(m.centroid) } else { None }
+    }
+}
+
 /// The part of a name that says which feature made the face.
 fn block_feature(face: &str) -> String {
     face.split(':').next().unwrap().to_string() + ":"

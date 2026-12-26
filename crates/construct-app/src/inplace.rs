@@ -124,7 +124,7 @@ impl App {
         match (&d.kind, d.field) {
             (_, Field::Spot(_)) | (FeatureKind::Align { .. }, Field::ToFace) | (FeatureKind::Revolve { .. }, Field::AxisEdge) => Some(true),
             // (what moves is of the part, what it is joined to can stand round it)
-            (FeatureKind::Joint { .. }, Field::JointB) => Some(true),
+            (FeatureKind::Joint { .. } | FeatureKind::CloseLoop { .. }, Field::JointB) | (FeatureKind::Constrain { .. }, Field::ConB(_)) => Some(true),
             (_, Field::PlaneFace) | (FeatureKind::Extrude { extent: Extent::ToFace { .. }, .. }, Field::Face) => Some(false),
             _ => None,
         }
@@ -819,6 +819,29 @@ mod tests {
         r.a.undo();
         r.a.undo();
         r.shown();
+        // Close Loop and Constrain take it as the second thing
+        let nothing = || GeoRef::Face(FaceRef { body: BodyId(FeatureId(0), 0), name: String::new(), hint: None });
+        let point = || JointOrigin::Point(at(["0", "0", "0"]));
+        for (kind, field) in [
+            (FeatureKind::Constrain { moving: BodyId(post, 0), constraints: vec![construct_model::AsmConstraint { kind: construct_model::AsmKind::Mate, a: nothing(), b: nothing(), value: String::new() }] }, Field::ConB(0)),
+            (FeatureKind::CloseLoop { a: point(), b: point(), kind: construct_model::JointKind::Cylindrical }, Field::JointB),
+        ] {
+            look(&mut r, 0.9);
+            r.a.sel.clear();
+            r.a.open_dialog(kind, field);
+            (0..2).for_each(|_| r.frame(vec![]));
+            r.click_on(DVec3::new(-10.0, 5.0, 40.0));
+            come(&mut r);
+            let on = match r.a.dialog.as_ref().map(|d| &d.kind) {
+                Some(FeatureKind::Constrain { constraints, .. }) => if let GeoRef::Face(f) = &constraints[0].b { Some(f.body) } else { None },
+                Some(FeatureKind::CloseLoop { b, .. }) => b.body(),
+                _ => None,
+            };
+            assert_eq!(on, Some(BodyId(kept, 0)), "{:?}", r.a.dialog.as_ref().map(|d| &d.kind));
+            r.key(egui::Key::Escape, Default::default());
+            assert!(r.a.dialog.is_none());
+            r.shown();
+        }
         // a box put on its top
         r.a.sel.clear();
         r.a.open_dialog(prim(construct_model::PrimitiveKind::Box { x: "3".into(), y: "3".into(), z: "3".into() }, at(["0", "0", "0"]), BodyOp::NewBody, vec![]), Field::PlaneFace);

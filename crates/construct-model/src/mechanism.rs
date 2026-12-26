@@ -363,7 +363,23 @@ fn on_the_way(links: &[Link], goals: Vec<Values>, closings: &[Closing], driven: 
         if a.dot(b) < 0.0 { -1.0 } else { 1.0 }
     }).collect();
     let good = 1e-8 * size.max(1.0);
-    let off = m.settle(0.0, &mut x, &mut round);
+    let start = (x.clone(), round.clone());
+    let mut off = m.settle(0.0, &mut x, &mut round);
+    // Bars that lie in one line pull and push along it, and none of them turns, though they could meet: then from a little beside,
+    // always in the same order, so that it comes out the same everywhere.
+    for (by, back) in [0.02, 0.2, 0.7].into_iter().flat_map(|a| [(a, false), (a, true)]) {
+        if off <= good {
+            break;
+        }
+        let (mut y, mut r) = start.clone();
+        for (k, v) in y.iter_mut().enumerate().filter(|(k, _)| matches!(m.free[*k].1, 0 | 4..)) {
+            *v += by * size / (1.0 + 0.37 * k as f64) * if back == (k % 2 == 0) { -1.0 } else { 1.0 };
+        }
+        let o = m.settle(0.0, &mut y, &mut r);
+        if o < off && !(o <= good && m.past(&m.values(0.0, &y, &r))) {
+            (off, x, round) = (o, y, r);
+        }
+    }
     if off > good {
         return Err(format!("the ends cannot be brought together: {off:.3} mm are left between them at best"));
     }
@@ -532,5 +548,25 @@ mod tests {
         let end = DVec3::new(5.0, 0.0, 0.0) + DVec3::new(3.0 * (-2.0 * t).cos(), 3.0 * (-2.0 * t).sin(), 0.0);
         let f = solve(&l, &[pin(2, None, [DVec3::new(8.0, 0.0, 0.0), end], JointKind::Ball)]).unwrap();
         assert!((f.links[0].0.angle - t).abs() < 1e-8 && (f.links[2].0.angle + 2.0 * t).abs() < 1e-8, "{f:?}");
+    }
+
+    /// Two bars in one line with the place their end is to go to: they fold, to the side the first turns to, and what is out of
+    /// their reach is refused all the same.
+    #[test]
+    fn bars_in_one_line_fold() {
+        let at = |x: f64| DVec3::new(x, 0.0, 0.0);
+        let links = || vec![link(0, None, JointKind::Revolute, at(0.0)), link(1, Some(0), JointKind::Revolute, at(20.0))];
+        for to in [30.0, 45.0, 11.0, -20.0, -49.0] {
+            let found = solve(&links(), &[pin(1, None, [at(50.0), at(to)], JointKind::Cylindrical)]).unwrap_or_else(|e| panic!("{to}: {e}"));
+            let end = found.links[1].1.transform_point3(at(50.0));
+            assert!(end.distance(at(to)) < 1e-6, "{to}: {end}");
+            // 20 and 30 long, and the pin between them off the line
+            let mid = found.links[0].1.transform_point3(at(20.0));
+            assert!((mid.length() - 20.0).abs() < 1e-6 && (mid.distance(at(to)) - 30.0).abs() < 1e-6, "{to}: {mid}");
+        }
+        for to in [5.0, 55.0, -60.0] {
+            let e = solve(&links(), &[pin(1, None, [at(50.0), at(to)], JointKind::Cylindrical)]).err().unwrap_or_else(|| panic!("{to}"));
+            assert!(e.contains("cannot be brought together: 5.000") || e.contains("cannot be brought together: 10.000"), "{to}: {e}");
+        }
     }
 }
