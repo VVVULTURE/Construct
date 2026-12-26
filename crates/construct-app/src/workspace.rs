@@ -494,6 +494,8 @@ pub struct UiSettings {
     pub sel_through: bool,
     pub sel_sketches: bool,
     pub sel_planes: bool,
+    pub sel_axes: bool,
+    pub sel_joints: bool,
     /// Closed profiles, points and single curves of sketches.
     pub sel_profiles: bool,
     pub sel_points: bool,
@@ -581,6 +583,8 @@ impl Default for UiSettings {
             sel_through: true,
             sel_sketches: true,
             sel_planes: true,
+            sel_axes: true,
+            sel_joints: true,
             sel_profiles: true,
             sel_points: true,
             sel_curves: false,

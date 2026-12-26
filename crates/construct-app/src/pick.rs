@@ -103,7 +103,7 @@ fn seg_dist_px(p: DVec2, a: DVec2, b: DVec2) -> (f64, f64) {
 }
 
 /// The point of segment `a`–`b` closest to the ray `o + t·d` (unit `d`).
-fn closest_on_segment_to_ray(a: DVec3, b: DVec3, o: DVec3, d: DVec3) -> DVec3 {
+pub fn closest_on_segment_to_ray(a: DVec3, b: DVec3, o: DVec3, d: DVec3) -> DVec3 {
     let u = b - a;
     let w = a - o;
     let (uu, ud, uw, dw) = (u.dot(u), u.dot(d), u.dot(w), d.dot(w));

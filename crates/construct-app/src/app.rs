@@ -3743,7 +3743,7 @@ impl App {
                 self.over_part = self.free_part(p, size, &self.hover);
                 if self.over_part.is_none() {
                     self.over_feature = self.free_feature(p, size, &self.hover);
-                    let plane = |f: &FeatureId| self.scene.as_ref().is_some_and(|s| !s.points.contains_key(f) && !s.sketches.contains_key(f));
+                    let plane = |f: &FeatureId| self.scene.as_ref().is_some_and(|s| !s.points.contains_key(f) && !s.sketches.contains_key(f)) && !self.drawn_as_line(*f);
                     if self.over_feature.as_ref().is_none_or(plane) {
                         self.over_part = self.free_profile(p, size, &self.hover);
                     }
@@ -4067,6 +4067,9 @@ impl App {
             }
         }
         self.mark_round(&painter, rect, size);
+        if self.sketch.is_none() {
+            self.mark_lines(&painter, rect, size);
+        }
         if self.drives.on {
             painter.text(rect.center_top() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Drag a part to move it by its joints  (Esc ends)", egui::FontId::proportional(15.0), Color32::from_rgb(255, 220, 120));
         }

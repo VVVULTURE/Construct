@@ -358,7 +358,7 @@ mod tests {
         let mut cam = Camera { target: DVec3::new(25.0, 5.0, 0.0), distance: 200.0, ortho: true, ..Default::default() };
         cam.set_view(crate::camera::View::Top);
         let px = |x: f64, y: f64| cam.project(DVec3::new(x, y, 0.0), size).unwrap();
-        let all = select::Takes { bodies: false, faces: false, edges: false, vertices: false, sketches: true, planes: true, profiles: true, points: true, curves: true, components: false };
+        let all = select::Takes { bodies: false, faces: false, edges: false, vertices: false, sketches: true, planes: true, axes: true, joints: true, profiles: true, points: true, curves: true, components: false };
         let get = |a: [f64; 2], b: [f64; 2], through, t: &select::Takes| region_parts(&sc, &cam, size, Some(&pick::Region::window(px(a[0], a[1]), px(b[0], b[1]))), through, t, &|_| false, &[]);
         let profiles = |v: &[Sel]| v.iter().filter(|s| matches!(s, Sel::Sketched { part: Part::Profile(_), .. })).count();
         // dragged right round both, then with the hidden one left out

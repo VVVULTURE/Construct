@@ -24,6 +24,8 @@ pub struct Takes {
     pub vertices: bool,
     pub sketches: bool,
     pub planes: bool,
+    pub axes: bool,
+    pub joints: bool,
     pub profiles: bool,
     pub points: bool,
     pub curves: bool,
@@ -34,9 +36,9 @@ impl crate::workspace::UiSettings {
     pub fn takes(&self) -> Takes {
         let p = self.sel_priority;
         if (BODY..=COMPONENT).contains(&p) {
-            return Takes { bodies: p == BODY, faces: p == FACE, edges: p == EDGE, vertices: false, sketches: false, planes: false, profiles: false, points: false, curves: false, components: p == COMPONENT };
+            return Takes { bodies: p == BODY, faces: p == FACE, edges: p == EDGE, vertices: false, sketches: false, planes: false, axes: false, joints: false, profiles: false, points: false, curves: false, components: p == COMPONENT };
         }
-        Takes { bodies: self.sel_bodies, faces: self.sel_faces, edges: self.sel_edges, vertices: self.sel_vertices, sketches: self.sel_sketches, planes: self.sel_planes, profiles: self.sel_profiles, points: self.sel_points, curves: self.sel_curves, components: false }
+        Takes { bodies: self.sel_bodies, faces: self.sel_faces, edges: self.sel_edges, vertices: self.sel_vertices, sketches: self.sel_sketches, planes: self.sel_planes, axes: self.sel_axes, joints: self.sel_joints, profiles: self.sel_profiles, points: self.sel_points, curves: self.sel_curves, components: false }
     }
 }
 
@@ -298,6 +300,47 @@ impl App {
         }
     }
 
+    /// The construction axes and joints the filters let through, with the ends of the line each is drawn as.
+    fn free_lines(&self) -> Vec<(FeatureId, [DVec3; 2])> {
+        let (Some(s), t) = (&self.scene, self.ui_cfg.takes()) else { return vec![] };
+        let long = f64::from(self.model_extent) * 0.75;
+        let line = |(o, d): &(DVec3, DVec3), by: f64| [*o - *d * by, *o + *d * by];
+        let axes = s.axes.iter().map(|(f, a)| (*f, a)).chain(s.axis_copies.iter().map(|(k, a)| (k.0, a))).filter(|(f, _)| t.axes && !self.doc.hidden_sketches.contains(f));
+        s.joints.iter().filter(|_| t.joints).map(|(f, j)| (*f, line(j, 8.0))).chain(axes.map(|(f, a)| (f, line(a, long)))).collect()
+    }
+
+    /// The axis or joint under a place in the view, unless a face hides it there.
+    fn free_line(&self, lp: DVec2, size: DVec2) -> Option<FeatureId> {
+        let s = self.scene.as_ref()?;
+        let (o, d) = self.cam.ray(lp, size);
+        let near = self.free_lines().into_iter().filter_map(|(f, [a, b])| {
+            let on = pick::closest_on_segment_to_ray(a, b, o, d);
+            let q = self.cam.project(on, size)?;
+            Some((DVec2::new(q.x, q.y).distance(lp), f, (on - o).dot(d)))
+        });
+        let (_, f, far) = near.filter(|n| n.0 <= 5.0).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let hidden = matches!(pick::pick_face(s, o, d), Some(Hit::Face { t, .. }) if t < far - 1e-3 * far.max(1.0));
+        (!hidden).then_some(f)
+    }
+
+    /// Marks the axes and joints that are pointed at or selected.
+    pub(super) fn mark_lines(&self, painter: &egui::Painter, rect: egui::Rect, size: DVec2) {
+        for (f, ends) in self.free_lines() {
+            if self.over_feature != Some(f) && !self.sel.contains(&Sel::Feature(f)) {
+                continue;
+            }
+            let at: Vec<egui::Pos2> = ends.iter().filter_map(|p| self.cam.project(*p, size)).map(|q| rect.min + egui::vec2(q.x as f32, q.y as f32)).collect();
+            if at.len() == 2 {
+                painter.add(egui::Shape::line(at, egui::Stroke::new(3.0, Color32::from_rgb(255, 170, 60))));
+            }
+        }
+    }
+
+    /// Whether a feature is drawn as a line in the view.
+    pub(super) fn drawn_as_line(&self, f: FeatureId) -> bool {
+        self.scene.as_ref().is_some_and(|s| s.joints.contains_key(&f) || s.axes.contains_key(&f) || s.axis_copies.keys().any(|k| k.0 == f))
+    }
+
     /// The sketch or construction plane under a place in the view, where the filters allow
     /// it. An edge there goes before both, and a face before a plane behind it.
     pub(super) fn free_feature(&self, lp: DVec2, size: DVec2, hit: &Option<Hit>) -> Option<FeatureId> {
@@ -308,6 +351,11 @@ impl App {
         }
         if t.planes
             && let Some(f) = self.point_at(lp, size)
+        {
+            return Some(f);
+        }
+        if (t.axes || t.joints)
+            && let Some(f) = self.free_line(lp, size)
         {
             return Some(f);
         }
@@ -387,7 +435,9 @@ impl App {
             (&mut c.sel_profiles, "profiles", "Sketch profiles", "A click inside a closed shape of a sketch takes it"),
             (&mut c.sel_points, "points", "Sketch points", "Points and ends of lines near the pointer"),
             (&mut c.sel_curves, "curves", "Sketch curves", "A click on a sketch's line takes only that line, not the whole sketch"),
-            (&mut c.sel_planes, "planes", "Construction planes", "A click on a plane takes it"),
+            (&mut c.sel_planes, "planes", "Construction planes and points", "A click on one takes it"),
+            (&mut c.sel_axes, "axes", "Construction axes", "A click on an axis takes it"),
+            (&mut c.sel_joints, "joints", "Joints", "A click on the short yellow axis of a joint takes it"),
         ] {
             ch |= row(ui.add_enabled(free, egui::Checkbox::new(on, label)).on_hover_text(tip).on_disabled_hover_text("The priority above decides"), key).changed();
         }
@@ -473,5 +523,47 @@ mod tests {
         assert_eq!(s, [b(1), b(3), b(4)]);
         merge(&mut s, vec![b(5)], false, false);
         assert_eq!(s, [b(5)]);
+    }
+
+    /// A joint and a construction axis are clicked in the view, each with its filter; what lies in front of one hides it.
+    #[test]
+    fn joints_and_axes_are_clicked() {
+        use super::super::logic::{Run, linkage};
+        let mut r = Run::new();
+        let (_, [drive, _]) = linkage(&mut r, false);
+        let axis = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ConstructionAxis { def: AxisDef::Points(points::no_spot(), points::no_spot()) }, index: None }).and_then(|a| a.feature);
+        // (an axis through nothing is none: through two corners of the crank instead)
+        if let Some(f) = axis {
+            r.a.undo();
+            assert!(r.a.doc.feature(f).is_none());
+        }
+        r.shown();
+        let s = r.a.scene.clone().unwrap();
+        let at = |p: [f64; 3]| {
+            let b = s.bodies.iter().find(|b| b.mesh.edges.iter().any(|e| DVec3::from(e.1[0].map(f64::from)).distance(DVec3::from(p)) < 1e-6 || DVec3::from(e.1[e.1.len() - 1].map(f64::from)).distance(DVec3::from(p)) < 1e-6)).unwrap();
+            let i = b.mesh.edges.iter().position(|e| [e.1[0], e.1[e.1.len() - 1]].iter().any(|q| DVec3::from(q.map(f64::from)).distance(DVec3::from(p)) < 1e-6)).unwrap();
+            let end = DVec3::from(b.mesh.edges[i].1[0].map(f64::from)).distance(DVec3::from(p)) > 1e-6;
+            AlignOn::Corner { corner: EdgeRef { body: b.id, name: b.edge_names[i].clone(), hint: None }, end }
+        };
+        let axis = r.a.apply(Command::AddFeature { name: None, kind: FeatureKind::ConstructionAxis { def: AxisDef::Points(at([-5.0, -5.0, 0.0]), at([-5.0, -5.0, 4.0])) }, index: None }).unwrap().feature.unwrap();
+        r.shown();
+        assert!(r.a.scene.as_ref().unwrap().axes.contains_key(&axis), "{:?}", r.a.log);
+        r.a.sel.clear();
+        (r.a.cam.target, r.a.cam.distance) = (DVec3::new(0.0, 0.0, 5.0), 90.0);
+        (0..3).for_each(|_| r.frame(vec![]));
+        // the crank's joint stands in its hole, 8 up from the ground
+        r.click_on(DVec3::new(0.0, 0.0, 7.0));
+        assert_eq!(r.a.sel, vec![Sel::Feature(drive)], "{:?}", r.a.over_feature);
+        r.click_on(DVec3::new(-5.0, -5.0, 12.0));
+        assert_eq!(r.a.sel, vec![Sel::Feature(axis)]);
+        (r.a.ui_cfg.sel_joints, r.a.ui_cfg.sel_axes) = (false, false);
+        r.click_on(DVec3::new(0.0, 0.0, 7.0));
+        assert!(!r.a.sel.contains(&Sel::Feature(drive)));
+        r.click_on(DVec3::new(-5.0, -5.0, 12.0));
+        assert!(!r.a.sel.contains(&Sel::Feature(axis)));
+        // behind the crank: the face is taken
+        (r.a.ui_cfg.sel_joints, r.a.ui_cfg.sel_axes) = (true, true);
+        r.click_on(DVec3::new(6.0, 0.0, 4.0));
+        assert!(matches!(&r.a.sel[..], [Sel::Face { .. }]), "{:?}", r.a.sel);
     }
 }
