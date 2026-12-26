@@ -182,7 +182,9 @@ fn step(k: &mut OgeomSession, d: &mut Dice, b: BodyH, old: &Skin) -> Result<Step
             let flat: Vec<FaceH> = infos.iter().filter(|i| i.1.kind == SurfaceKind::Plane).map(|i| i.0).collect();
             let open: Vec<FaceH> = if d.of(3) == 0 || flat.is_empty() { vec![] } else { vec![flat[d.of(flat.len())]] };
             let told = format!("shell {t} open {}", open.len());
-            let o = k.shell(b, &open, t).map_err(|e| refused("shell", e))?.body;
+            let made = k.shell(b, &open, t).map_err(|e| refused("shell", e))?;
+            // (a bump the hollow does not reach into stays solid, and that is said)
+            let (o, solid) = (made.body, made.warnings.iter().any(|w| w.contains("does not reach into a small bump")));
             let new = Skin::of(k, o).map_err(|e| format!("WRONG {told}: {e}"))?;
             let (mut thin, mut full, mut out) = ((0, None), (0, None), (0, None));
             // a wall ends where its outside meets the plane of the opening: far up over it, where the wall beside
@@ -206,7 +208,7 @@ fn step(k: &mut OgeomSession, d: &mut Dice, b: BodyH, old: &Skin) -> Result<Step
                 }
             }
             bad("of the wall missing", thin.0, thin.1);
-            bad("of the hollow filled", full.0, full.1);
+            bad("of the hollow filled", if solid { 0 } else { full.0 }, full.1);
             bad("on the wrong side of the old skin", out.0, out.1);
             Ok(Step(told, o, no))
         }
@@ -355,6 +357,12 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
         let since = std::time::Instant::now();
         let said = k.check(o).unwrap();
         slow("the check after", since, &told);
+        // (the app asks the check after these, before it weighs or draws them, and refuses)
+        if !said.is_empty() && ["offset", "shell", "draft", "delete"].iter().any(|w| told.starts_with(w)) {
+            println!("CHAIN {seed} SUSPECT: {told}: {:?}", said[0]);
+            not.push(format!("{told} refused: not sound"));
+            continue;
+        }
         let since = std::time::Instant::now();
         let mass = k.mass(o);
         slow("the volume after", since, &told);
@@ -378,15 +386,6 @@ fn chain(seed: u64) -> (Vec<String>, Vec<String>, Vec<(bool, String)>) {
             (_, Err(e)) => no.push(format!("no volume: {e}")),
         }
         slow("the drawing after", since, &told);
-        // (the app asks the check after these, and refuses)
-        if !said.is_empty() && ["offset", "shell", "draft", "delete"].iter().any(|w| told.starts_with(w)) {
-            if no.is_empty() {
-                // nothing is wrong with it but what the check says
-                println!("CHAIN {seed} SUSPECT: {told}: {:?}", said[0]);
-            }
-            not.push(format!("{told} refused: not sound"));
-            continue;
-        }
         if let Some(s) = next {
             skin = s;
         }
