@@ -418,6 +418,11 @@ impl SketchEdit {
 
     /// Where the cursor snaps to, with what it snapped to.
     pub fn snap_at(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Snap> {
+        self.mouse_snap(cam, size, px).map(|s| self.hold_snap(s))
+    }
+
+    /// Where the mouse alone would have it.
+    fn mouse_snap(&self, cam: &Camera, size: DVec2, px: DVec2) -> Option<Snap> {
         let p = self.to_plane(cam, size, px)?;
         let mut o = self.opts;
         o.grid_step = self.grid_step(cam, size);
@@ -429,7 +434,7 @@ impl SketchEdit {
             o.align = false;
             o.angle = false;
         }
-        Some(self.hold_snap(construct_sketch::snap::snap_with(&self.sketch, &self.model, p, self.px_per_mm(cam, size, p), self.reference(), &o)))
+        Some(construct_sketch::snap::snap_with(&self.sketch, &self.model, p, self.px_per_mm(cam, size, p), self.reference(), &o))
     }
 
     /// Points inside cut and offset splines, unless the curve or the point is selected.
@@ -624,6 +629,7 @@ impl SketchEdit {
         let Some(sn) = self.snap_at(cam, size, px) else {
             return false;
         };
+        let half = self.mouse_snap(cam, size, px).and_then(|s| self.half_tie(&s));
         let drawing = !matches!(self.tool, Tool::Select | Tool::Trim | Tool::Extend | Tool::Break | Tool::Fillet | Tool::Chamfer);
         if self.clicks.is_empty() {
             self.pending.clear();
@@ -670,6 +676,10 @@ impl SketchEdit {
                     self.solve(ev);
                 }
                 self.typed_to_dimensions(tool, from, ev);
+                if let Some(half) = half {
+                    self.tie_half(half, sn.p, &before, ev);
+                    self.solve(ev);
+                }
             }
         }
         changed

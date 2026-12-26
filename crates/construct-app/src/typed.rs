@@ -76,6 +76,8 @@ pub struct Typed {
     said: Vec<(What, String, f64)>,
     /// The box typed in last.
     pub at: usize,
+    /// The sizes as the boxes show them while they are empty.
+    pub shown: Vec<String>,
     /// Where the mouse was last over the drawing.
     pub mouse: Option<DVec2>,
 }
@@ -247,7 +249,40 @@ impl SketchEdit {
     /// A snap, led to where what was typed allows. One it had to leave is none any more.
     pub(super) fn hold_snap(&self, sn: Snap) -> Snap {
         let p = self.held(sn.p);
-        if dist2(p, sn.p) < 1e-18 { sn } else { Snap { p, kind: SnapKind::Free, guides: vec![] } }
+        if dist2(p, sn.p) < 1e-18 {
+            return sn;
+        }
+        // level with a point or upright to it, where the corner stays tied to it that way
+        let guides = self.half_tie(&sn).map(|_| (sn.p, p)).into_iter().collect();
+        Snap { p, kind: SnapKind::Free, guides }
+    }
+
+    /// A rectangle's corner snapped to a point, with one of its two sizes typed: the other still comes from that point. Gives
+    /// what it was snapped to, and whether the corner is level with it (else upright).
+    pub(super) fn half_tie(&self, sn: &Snap) -> Option<(SnapKind, bool)> {
+        if !matches!(self.tool, Tool::Rectangle | Tool::CenterRect) || self.clicks.len() != 1 || !matches!(sn.kind, SnapKind::Origin | SnapKind::Point(_) | SnapKind::Center(_)) {
+            return None;
+        }
+        match (self.given(What::Width), self.given(What::Height)) {
+            (Some(_), None) => Some((sn.kind.clone(), true)),
+            (None, Some(_)) => Some((sn.kind.clone(), false)),
+            _ => None,
+        }
+    }
+
+    /// Ties the corner made at `at` to the point its height or width came from, if that says anything new.
+    pub(super) fn tie_half(&mut self, (to, level): (SnapKind, bool), at: [f64; 2], before: &BTreeSet<Id>, ev: &Evaluated) {
+        let to = match to {
+            SnapKind::Origin => construct_sketch::snap::origin_point(&mut self.sketch),
+            k => match k.point() {
+                Some(p) => p,
+                None => return,
+            },
+        };
+        let corner = self.sketch.points.iter().find(|p| !before.contains(&p.id) && p.id != to && dist2([p.x, p.y], at) < 1e-12).map(|p| p.id);
+        if let Some(c) = corner {
+            self.if_it_adds(ev, |s| { s.constrain(if level { Kind::HorizontalPoints(c, to) } else { Kind::VerticalPoints(c, to) }); });
+        }
     }
 
     /// Keeps what was typed for the step that ends now.
@@ -383,11 +418,12 @@ impl SketchEdit {
     }
 
     /// The size a box would have with the point at `p`, as it is written.
-    fn size_now(&self, what: What, p: [f64; 2]) -> String {
+    fn size_now(&self, what: What, p: [f64; 2], unit: f64) -> String {
+        let fmt_len = |v: f64| in_unit(v, unit);
         let o = if self.tool == Tool::Line { self.chain.and_then(|c| self.sketch.pos(c)) } else { self.clicks.first().copied() }.unwrap_or(p);
         let d = [p[0] - o[0], p[1] - o[1]];
         let whole = if self.tool == Tool::CenterRect { 2.0 } else { 1.0 };
-        let deg = |a: f64| format!("{}°", fmt_len(a.to_degrees()).trim_end_matches(" mm"));
+        let deg = |a: f64| format!("{}°", super::fmt_len(a.to_degrees()).trim_end_matches(" mm"));
         match what {
             What::Length | What::Radius => fmt_len(d[0].hypot(d[1])),
             What::Diameter => fmt_len(2.0 * d[0].hypot(d[1])),
@@ -473,7 +509,8 @@ impl SketchEdit {
         let Some(mouse) = self.typed.mouse.filter(|_| !self.typed.boxes.is_empty()) else { return vec![] };
         let Some(p) = self.snap_at(cam, size, mouse).map(|s| s.p) else { return vec![] };
         let places = self.box_places(cam, size, view, mouse, p);
-        let now: Vec<String> = self.typed.boxes.iter().map(|b| self.size_now(b.what, p)).collect();
+        let now: Vec<String> = self.typed.boxes.iter().map(|b| self.size_now(b.what, p, ev.default_length)).collect();
+        self.typed.shown.clone_from(&now);
         for (i, (r, now)) in places.iter().zip(now).enumerate() {
             let b = &mut self.typed.boxes[i];
             let (wrong, on) = (matches!(b.value, Some(Err(_))), ui.memory(|m| m.has_focus(box_id(i))));
@@ -505,6 +542,16 @@ impl SketchEdit {
 
 /// How large a box is, with its name.
 const BOX: egui::Vec2 = egui::vec2(142.0, 22.0);
+
+/// A length in the design's unit, which is also what a bare number typed is taken in; to a ten-thousandth of a millimetre or
+/// finer.
+fn in_unit(mm: f64, factor: f64) -> String {
+    use construct_params::LengthUnit;
+    let unit = LengthUnit::ALL.into_iter().find(|u| (u.factor() - factor).abs() < 1e-9).unwrap_or(LengthUnit::Millimetre);
+    let places = 4 + unit.factor().log10().round() as usize;
+    let s = format!("{:.places$}", mm / unit.factor());
+    format!("{} {}", s.trim_end_matches('0').trim_end_matches('.'), unit.symbol())
+}
 
 /// The first of these texts that comes to `value`.
 fn same(texts: &[String], value: f64, ev: &Evaluated) -> Option<String> {

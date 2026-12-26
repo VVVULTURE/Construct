@@ -635,6 +635,109 @@ fn a_typed_shape_stays_tied_to_what_it_began_on() {
     assert_eq!(count(s, |k| matches!(k, Kind::Horizontal(_))), 1);
 }
 
+/// With its length alone typed a line is held as the mouse alone holds it: level, upright, at a snapped angle and in the open.
+#[test]
+fn a_typed_length_keeps_what_the_mouse_gives() {
+    for (to, held) in [([30.0, 0.0], 1), ([-30.0, 0.0], 1), ([0.0, 30.0], 1), ([0.0, -30.0], 1), ([25.0, 25.0], 0), ([-26.0, 15.0], 0), ([27.0, 11.0], 0)] {
+        let draw = |text: &str| {
+            let mut r = begin(Tool::Line, true);
+            // on nothing: from the origin the axes would do it too
+            click(&mut r, [5.0, 3.0]);
+            go(&mut r, [5.0 + to[0], 3.0 + to[1]]);
+            write(&mut r, text);
+            if text.is_empty() { click(&mut r, [5.0 + to[0], 3.0 + to[1]]) } else { r.key(Key::Enter, NONE) }
+            se(&r).sketch.clone()
+        };
+        let (mouse, typed) = (draw(""), draw("40"));
+        let kinds = |s: &Sketch2d| s.constraints.iter().map(|c| c.kind.clone()).filter(|k| !k.is_dimension()).collect::<Vec<_>>();
+        assert_eq!(kinds(&mouse), kinds(&typed), "{to:?}");
+        assert_eq!(kinds(&typed).len(), held, "{to:?}");
+        assert!((length(&typed, 0) - 40.0).abs() < 1e-9);
+        // and it goes the same way
+        let way = |s: &Sketch2d| { let [p, q] = ends(s, 0); angle_of(p, q) };
+        assert!((way(&mouse) - way(&typed)).sin().abs() < 1e-9 && (way(&mouse) - way(&typed)).cos() > 0.0, "{to:?}");
+    }
+}
+
+/// The corner of a rectangle on a point, its width or its height typed: the other goes on following the point.
+#[test]
+fn a_rectangle_with_one_size_typed_stays_tied_the_other_way() {
+    for (tool, whole) in [(Tool::Rectangle, 1.0), (Tool::CenterRect, 2.0)] {
+        for wide in [true, false] {
+            let mut r = begin(tool, true);
+            let e = r.a.sketch.as_mut().unwrap();
+            let p = e.sketch.add_point(24.0, 17.0);
+            r.frame(vec![]);
+            let was = se(&r).sketch.clone();
+            click(&mut r, [-5.0, -3.0]);
+            // where the grid has it
+            let o = se(&r).clicks[0];
+            println!("begun at {o:?}");
+            go(&mut r, [24.0, 17.0]);
+            if !wide {
+                r.key(Key::Tab, NONE);
+                r.key(Key::Tab, NONE);
+            }
+            write(&mut r, "40");
+            r.key(Key::Enter, NONE);
+            let s = &se(&r).sketch;
+            let free = if wide { 1 } else { 0 };
+            assert!((length(s, 1 - free) - 40.0).abs() < 1e-9);
+            assert!((length(s, free) - whole * if wide { 17.0 - o[1] } else { 24.0 - o[0] }).abs() < 1e-9, "{tool:?} {wide}");
+            assert_eq!(count(s, |k| matches!(k, Kind::HorizontalPoints(..))), free);
+            assert_eq!(count(s, |k| matches!(k, Kind::VerticalPoints(..))), 1 - free);
+            assert_eq!(count(s, |k| matches!(k, Kind::Coincident(..))), 0);
+            // the place is free, and one of the point's two ways
+            assert_eq!(sound(&mut r, &was), 4);
+            // the point is put elsewhere and held: the rectangle's far side goes along
+            let ev = r.a.scene.as_ref().unwrap().params.clone();
+            let e = r.a.sketch.as_mut().unwrap();
+            let q = e.sketch.point_mut(p).unwrap();
+            (q.x, q.y, q.fixed) = (30.0, 25.0, true);
+            e.solve(&ev);
+            assert!(e.report.as_ref().unwrap().ok());
+            let far = e.sketch.pos(match curve(&e.sketch, 2).1 { Geom::Line { a, .. } => a, _ => panic!() }).unwrap();
+            assert!((far[free] - [30.0, 25.0][free]).abs() < 1e-6, "{far:?}");
+        }
+    }
+    // both typed: nothing of the point is left, and nothing is tied
+    let mut r = begin(Tool::Rectangle, true);
+    r.a.sketch.as_mut().unwrap().sketch.add_point(24.0, 17.0);
+    r.frame(vec![]);
+    click(&mut r, [-5.0, -3.0]);
+    go(&mut r, [24.0, 17.0]);
+    write(&mut r, "40");
+    r.key(Key::Tab, NONE);
+    write(&mut r, "10");
+    r.key(Key::Enter, NONE);
+    assert_eq!(count(&se(&r).sketch, |k| matches!(k, Kind::HorizontalPoints(..) | Kind::VerticalPoints(..) | Kind::Coincident(..))), 0);
+}
+
+/// The grey size is in the unit a bare number is taken in: typed as it stands, it makes the same shape.
+#[test]
+fn the_boxes_speak_the_unit_of_the_design() {
+    use construct_params::LengthUnit::*;
+    for (units, want) in [(Millimetre, "50.8 mm"), (Centimetre, "5.08 cm"), (Metre, "0.0508 m"), (Inch, "2 in"), (Foot, "0.166667 ft")] {
+        let mut r = Run::new();
+        r.a.apply(Command::SetUnits { units }).unwrap();
+        r.shown();
+        r.a.begin_sketch(PlaneRef::Origin(OriginPlane::XY), construct_model::engine::face_frame(DVec3::ZERO, DVec3::Z));
+        r.a.sketch.as_mut().unwrap().tool = Tool::Circle;
+        r.shown();
+        (0..3).for_each(|_| r.frame(vec![]));
+        click(&mut r, [0.0, 0.0]);
+        // a point to snap to, an inch out
+        r.a.sketch.as_mut().unwrap().sketch.add_point(25.4, 0.0);
+        go(&mut r, [25.4, 0.0]);
+        r.frame(vec![]);
+        assert_eq!(se(&r).typed.shown, [want], "{units:?}");
+        let bare = want.split(' ').next().unwrap();
+        write(&mut r, bare);
+        r.key(Key::Enter, NONE);
+        assert!(matches!(curve(&se(&r).sketch, 0).1, Geom::Circle { r, .. } if (r - 25.4).abs() < 1e-3), "{units:?}");
+    }
+}
+
 #[test]
 fn a_click_beside_a_dimension_opens_it_only_between_shapes() {
     let mut r = begin(Tool::Circle, false);

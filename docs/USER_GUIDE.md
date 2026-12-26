@@ -65,6 +65,8 @@ the shape. Good to know:
   such as `360 deg - 250 deg`.
 - Width and height of a centre rectangle, and the width of a slot, are whole sizes. The sides of a polygon are a number and
   no dimension.
+- The boxes show the design's unit, which is also what a bare number is taken in.
+- With only the width or the height of a rectangle typed, and the mouse on a point, the other size keeps following that point.
 - A size that the sketch has already is not added again, and you are told.
 
 Outside a sketch:
