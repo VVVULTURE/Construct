@@ -718,7 +718,13 @@ impl OgeomSession {
             let Ok(got) = ogeom::boolean::split_sheet(&mut self.model, &f, &tool, T) else { return false };
             // (along the cut just made a sliver can come off, as wide as that is fitted)
             let parts = self.faces_of(&got.shape).unwrap_or_default();
-            parts.len() > 1 && parts.iter().filter(|q| ogeom::algo::surface_properties(&self.model, q, Deflection::default(), T).is_ok_and(|m| m.mass > 1e-3)).count() > 1
+            // (it can be long: what tells it is how wide it is, 0.0015 mm at most in 400 cuts)
+            let wide = |q: &Shape| {
+                let area = ogeom::algo::surface_properties(&self.model, q, Deflection::default(), T).ok()?.mass;
+                let round = ogeom::algo::linear_properties(&self.model, q, Deflection::default(), T).ok()?.mass;
+                Some(2.0 * area / round)
+            };
+            parts.len() > 1 && parts.iter().filter(|q| wide(q).is_some_and(|w| w > 0.01)).count() > 1
         })
     }
 
