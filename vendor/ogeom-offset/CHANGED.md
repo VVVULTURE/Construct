@@ -134,3 +134,8 @@ boundaries are read as those of seamed faces are, so that both have one trace of
 What goes all round a closed wall is fitted over one turn, no more, so that the moved wall closes too. The fit ran on by a
 fiftieth past the seam on each side: a point beside the seam had two places in it, and a turned round bar could not be
 hollowed at all ("the curve does not close"). The tests are in `construct-kernel-ogeom/tests/divided.rs`.
+
+New: `make_thick_solid_following` (`src/shape.rs`). Where a part of a flat face is opened, the opening is drilled straight on from
+the hollow's floor, and a wall that leans beside it comes out thinner than asked, or thicker: 0.29 for 1 at 45 degrees. Here
+the hole is cut out of the hollow the solid has with all of the flat face open, whose walls run through it as they lean.
+`make_thick_solid` is as it was. The tests are in `construct-kernel-ogeom/tests/openings.rs`.

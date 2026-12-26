@@ -4617,8 +4617,29 @@ impl Engine {
                     }
                     fs.push(self.face(st, r, status)?);
                 }
-                let out = self.kernel.shell(b.h, &fs, t).map_err(|e| crossed(e, THICK))?;
-                self.still_sound(b.h, &out, THICK)?;
+                // Beside an opening that is only a part of a flat face a wall that leans came out thinner than set, or
+                // thicker: the opening went straight on from the hollow's floor.
+                let is = self.kernel.shell_beside_opening(b.h, &fs, t).map_err(ke)?;
+                let mut follows = None;
+                if is.is_some() && self.rules >= crate::OPENINGS_FOLLOW {
+                    follows = self.kernel.shell_following(b.h, &fs, t).ok().filter(|o| self.still_sound(b.h, o, THICK).is_ok());
+                }
+                let out = match follows {
+                    Some(out) => out,
+                    None => {
+                        let out = self.kernel.shell(b.h, &fs, t).map_err(|e| crossed(e, THICK))?;
+                        if let Some(is) = is {
+                            let is = format!("A wall that leans is {is:.2} mm thick beside the opening where {:.2} mm is set", t.abs());
+                            status.warnings.push(if self.rules >= crate::OPENINGS_FOLLOW {
+                                format!("{is}: the opening could not be made to follow it. Make the slopes and rounds beside the opening after this step")
+                            } else {
+                                format!("{is}: older versions of Construct made it so, and this step keeps its shape. Delete the step and make it anew, and the opening follows the wall")
+                            });
+                        }
+                        self.still_sound(b.h, &out, THICK)?;
+                        out
+                    }
+                };
                 status.warnings.extend(out.warnings.iter().cloned());
                 let names = self.name(fid, &out, vec![&b.names])?;
                 st.bodies.insert(*body, BodyState { h: out.body, names });

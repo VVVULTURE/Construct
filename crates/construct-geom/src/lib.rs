@@ -572,6 +572,16 @@ pub trait KernelSession: Send {
     }
     /// Hollows `body` with walls `thickness` thick (positive: inward), removing `open` faces.
     fn shell(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<OpOut>;
+    /// How thick `shell` leaves a wall that leans beside an opening that is only a part of a flat face, which it opens
+    /// straight on: the one furthest from `thickness`. None where every wall there is as thick as asked.
+    fn shell_beside_opening(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<Option<f64>> {
+        let _ = (body, open, thickness);
+        Ok(None)
+    }
+    /// As `shell`, with such openings following the walls.
+    fn shell_following(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<OpOut> {
+        self.shell(body, open, thickness)
+    }
     /// A transformed copy of `body` (rigid or mirror). Lineage maps each face to its source.
     fn transform(&mut self, body: BodyH, m: &DMat4) -> KResult<OpOut>;
 

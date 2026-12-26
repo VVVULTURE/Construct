@@ -1851,13 +1851,8 @@ impl OgeomSession {
         Ok(false)
     }
 
-    /// What moves the faces of a solid, and where that is refused, the same on the solid with the pieces of each flat or
-    /// round face joined: a strip of a wall narrower than the move has no place of its own in the result.
-    fn or_in_one_piece(&mut self, s: &Shape, picked: &[Shape], mut make: impl FnMut(&mut ogeom::topo::Model, &Shape, &[Shape]) -> ogeom::core::OgeomResult<Built>) -> KResult<Built> {
-        let refused = match make(&mut self.model, s, picked) {
-            Ok(built) => return Ok(built),
-            Err(e) => err(e),
-        };
+    /// A solid with the pieces of each divided face joined.
+    fn joined_faces(&mut self, s: &Shape) -> Option<Built> {
         let mut way = seams::walls_in_one(&mut self.model, s).ok().flatten();
         if let Ok(Some(next)) = seams::pieces_in_one(&mut self.model, way.as_ref().map_or(s, |w| &w.shape)) {
             way = Some(match way {
@@ -1865,7 +1860,7 @@ impl OgeomSession {
                 None => next,
             });
         }
-        let Ok((mut one, _)) = ogeom::heal::unify_same_domain(&mut self.model, way.as_ref().map_or(s, |w| &w.shape), T) else { return Err(refused) };
+        let Ok((mut one, _)) = ogeom::heal::unify_same_domain(&mut self.model, way.as_ref().map_or(s, |w| &w.shape), T) else { return None };
         if let Some(way) = way {
             one = Built::new(one.shape, way.history.then(&one.history));
         }
@@ -1874,6 +1869,17 @@ impl OgeomSession {
                 one = Built::new(next.shape, one.history.then(&next.history));
             }
         }
+        Some(one)
+    }
+
+    /// What moves the faces of a solid, and where that is refused, the same on the solid with the pieces of each flat or
+    /// round face joined: a strip of a wall narrower than the move has no place of its own in the result.
+    fn or_in_one_piece(&mut self, s: &Shape, picked: &[Shape], mut make: impl FnMut(&mut ogeom::topo::Model, &Shape, &[Shape]) -> ogeom::core::OgeomResult<Built>) -> KResult<Built> {
+        let refused = match make(&mut self.model, s, picked) {
+            Ok(built) => return Ok(built),
+            Err(e) => err(e),
+        };
+        let Some(one) = self.joined_faces(s) else { return Err(refused) };
         let faces = |m: &ogeom::topo::Model, s: &Shape| ogeom::topo::explore_unique(m, s, ShapeType::Face).map_err(err);
         let (was, now) = (faces(&self.model, s)?, faces(&self.model, &one.shape)?);
         if now.len() >= was.len() {
@@ -1895,6 +1901,53 @@ impl OgeomSession {
             Ok(built) => Ok(Built::new(built.shape, one.history.then(&built.history))),
             Err(_) => Err(refused),
         }
+    }
+
+    /// `shell`, and `shell_following`.
+    fn shelled(&mut self, body: BodyH, open: &[FaceH], thickness: f64, following: bool) -> KResult<OpOut> {
+        if thickness == 0.0 || !thickness.is_finite() {
+            return Err(KernelError::Invalid(
+                "shell thickness must be non-zero".into(),
+            ));
+        }
+        let (s, fs, es) = self.body_faces_edges(body)?;
+        let removed: Vec<Shape> = open.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
+        let whole = if following { self.joined_faces(&s).map(|b| b.shape) } else { None };
+        let (built, low) = match self.or_in_one_piece(&s, &removed, |m, s, removed| if following { ogeom_offset::make_thick_solid_following(m, s, removed, thickness, whole.as_ref(), T) } else { ogeom::offset::make_thick_solid(m, s, removed, thickness, T) }) {
+            Ok(built) => (built, vec![]),
+            Err(e) if following => return Err(e),
+            Err(e) => {
+                let (bumps, which): (Vec<Shape>, Vec<String>) = self.low_bumps(body, thickness)?.into_iter().unzip();
+                let past = if bumps.is_empty() { None } else { ogeom_offset::make_thick_solid_past(&mut self.model, &s, &removed, thickness, &bumps, T).ok() };
+                (past.ok_or(e)?, which)
+            }
+        };
+        let out = self.finish(built, &fs, &es)?;
+        let mut out = self.unfolded(out)?;
+        for bump in low {
+            out.warnings.push(format!("the hollow does not reach into a small bump, {bump}: the wall is thicker there"));
+        }
+        for f in self.openings(body, open)? {
+            if self.covered(body, &f, out.body, thickness)? {
+                return Err(KernelError::Failed("a wall covers an opening all over".into()));
+            }
+        }
+        if self.walls_meet(body, open, thickness)? && self.has_folded_faces(out.body)? {
+            return Err(KernelError::Failed("walls that meet exactly run through each other".into()));
+        }
+        Ok(out)
+    }
+
+    /// Nine points along an edge.
+    fn points_along(&self, e: EdgeH) -> KResult<Vec<DVec3>> {
+        use ogeom::geom::Curve3d as _;
+        let s = self.shape(e)?;
+        let Some((curve, range)) = self.model.node(s).and_then(|n| n.data().as_edge()).and_then(|d| match d.curve3d() {
+            Some(ogeom::topo::EdgeRepr::Curve3d { curve, range, .. }) => Some((self.model.geometry().curve(*curve)?, *range)),
+            _ => None,
+        }) else { return Ok(vec![]) };
+        let placed = s.transform(self.model.datums()).map_err(err)?;
+        (0..9).map(|i| curve.point_at(range.0 + (range.1 - range.0) * (f64::from(i) + 0.5) / 9.0, T).map(|p| g(placed.apply(p))).map_err(err)).collect()
     }
 
     /// A step just as high as a rounded offset is wide has a wall of no height left beside the
@@ -2871,35 +2924,54 @@ impl KernelSession for OgeomSession {
     }
 
     fn shell(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<OpOut> {
-        if thickness == 0.0 || !thickness.is_finite() {
-            return Err(KernelError::Invalid(
-                "shell thickness must be non-zero".into(),
-            ));
+        self.shelled(body, open, thickness, false)
+    }
+
+    fn shell_following(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<OpOut> {
+        self.shelled(body, open, thickness, true)
+    }
+
+    fn shell_beside_opening(&mut self, body: BodyH, open: &[FaceH], thickness: f64) -> KResult<Option<f64>> {
+        use ogeom::geom::Surface as _;
+        let all = self.faces(body)?;
+        let (mut on, mut round): (HashMap<EdgeH, Vec<FaceH>>, HashMap<FaceH, Vec<EdgeH>>) = Default::default();
+        for f in all {
+            let edges = self.face_edges(f)?;
+            edges.iter().for_each(|e| on.entry(*e).or_default().push(f));
+            round.insert(f, edges);
         }
-        let (s, fs, es) = self.body_faces_edges(body)?;
-        let removed: Vec<Shape> = open.iter().map(|h| self.shape(*h).cloned()).collect::<KResult<_>>()?;
-        let (built, low) = match self.or_in_one_piece(&s, &removed, |m, s, removed| ogeom::offset::make_thick_solid(m, s, removed, thickness, T)) {
-            Ok(built) => (built, vec![]),
-            Err(e) => {
-                let (bumps, which): (Vec<Shape>, Vec<String>) = self.low_bumps(body, thickness)?.into_iter().unzip();
-                let past = if bumps.is_empty() { None } else { ogeom_offset::make_thick_solid_past(&mut self.model, &s, &removed, thickness, &bumps, T).ok() };
-                (past.ok_or(e)?, which)
-            }
+        // the way a face looks at a point of it
+        let looks = |f: FaceH, p: DVec3| -> Option<DVec3> {
+            let s = self.shape(f).ok()?;
+            let data = self.model.node(s)?.data().as_face()?;
+            let placed = s.transform(self.model.datums()).ok()?;
+            let surface = self.model.geometry().surface(data.surface)?;
+            let at = ogeom::algo::project_on_surface(surface, placed.inverse().ok()?.apply(Point::ORIGIN + v3(p)), 32, T).ok()?;
+            let n = g(Point::ORIGIN + placed.apply_vector(surface.normal_at(at.parameters.0, at.parameters.1, T).ok()?.vector()));
+            let turned = (s.orientation() == ogeom::topo::Orientation::Reversed) != !placed.preserves_handedness();
+            Some(if turned { -n } else { n })
         };
-        let out = self.finish(built, &fs, &es)?;
-        let mut out = self.unfolded(out)?;
-        for bump in low {
-            out.warnings.push(format!("the hollow does not reach into a small bump, {bump}: the wall is thicker there"));
-        }
-        for f in self.openings(body, open)? {
-            if self.covered(body, &f, out.body, thickness)? {
-                return Err(KernelError::Failed("a wall covers an opening all over".into()));
+        let mut worst: Option<f64> = None;
+        // (only such openings are opened straight on, and then all of them)
+        let mut goes_on = false;
+        for f in open.iter().filter(|f| self.face_info(**f).is_ok_and(|i| i.kind == SurfaceKind::Plane)) {
+            for e in round.get(f).into_iter().flatten() {
+                for other in on.get(e).into_iter().flatten().filter(|o| !open.contains(o)) {
+                    for p in self.points_along(*e)? {
+                        let (Some(n), Some(w)) = (looks(*f, p), looks(*other, p)) else { continue };
+                        if n.cross(w).length() < 1e-6 {
+                            goes_on |= n.dot(w) > 0.0;
+                            continue;
+                        }
+                        let is = thickness.abs() * (1.0 - n.dot(w));
+                        if (is - thickness.abs()).abs() > 1e-6 && worst.is_none_or(|t| (t - thickness.abs()).abs() < (is - thickness.abs()).abs()) {
+                            worst = Some(is);
+                        }
+                    }
+                }
             }
         }
-        if self.walls_meet(body, open, thickness)? && self.has_folded_faces(out.body)? {
-            return Err(KernelError::Failed("walls that meet exactly run through each other".into()));
-        }
-        Ok(out)
+        Ok(worst.filter(|_| goes_on))
     }
 
     fn transform(&mut self, body: BodyH, m: &DMat4) -> KResult<OpOut> {

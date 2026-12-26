@@ -1563,6 +1563,129 @@ pub fn make_thick_solid_sided(
     Ok(Built::new(cut.shape, history))
 }
 
+/// Construct: [`make_thick_solid`] where a part of a flat face is opened and
+/// the walls beside it lean: the opening follows the walls. The tangent
+/// construction drills it straight on from the hollow's floor, which leaves
+/// a wall that leans thinner there than asked, or thicker.
+///
+/// The hole through the floor is cut out of the hollow the solid has where
+/// all of the flat face is open, which the walls run through as they lean.
+/// `whole` is the solid with its divided faces joined, where it has some:
+/// what cannot be moved in pieces is moved as that.
+///
+/// # Errors
+///
+/// As [`make_thick_solid`], and where that other hollow cannot be made (a
+/// round runs into the face).
+pub fn make_thick_solid_following(
+    model: &mut Model,
+    solid: &Shape,
+    removed: &[Shape],
+    thickness: f64,
+    whole: Option<&Shape>,
+    tol: Tolerances,
+) -> OgeomResult<Built> {
+    if !thickness.is_finite() || thickness.abs() <= tol.confusion() {
+        ogeom_bail!(Construction, "a wall of {thickness} holds nothing");
+    }
+    let (canonical, mapped, prefix) = canonical_input(model, solid, removed, tol)?;
+    if let Some(prefix) = prefix {
+        let mut out = make_thick_solid_following(model, &canonical, &mapped, thickness, whole, tol)?;
+        out.history = prefix.then(&out.history);
+        return Ok(out);
+    }
+    let (outward_walls, reach) = (thickness < 0.0, thickness.abs());
+    let flat = |model: &Model, face: &Shape| -> Option<(Point, Vector)> {
+        let data = model.node(face)?.data().as_face()?;
+        let SurfaceGeometry::Plane(p) = model.geometry().surface(data.surface)? else {
+            return None;
+        };
+        let placed = face.transform(model.datums()).ok()?;
+        let n = placed.apply_vector(p.plane().normal().vector());
+        let turned = (face.orientation() == Orientation::Reversed) != !placed.preserves_handedness();
+        Some((placed.apply(p.plane().origin()), if turned { -n } else { n }))
+    };
+    let mut opened = Vec::with_capacity(removed.len());
+    for face in removed {
+        let Some(at) = flat(model, face) else {
+            ogeom_bail!(Construction, "an opening beside a face it goes on in must be flat");
+        };
+        opened.push(at);
+    }
+    // A copy with what lies in the plane of an opening and faces its way
+    // moved by the one amount, and all else by the other.
+    let displaced = if outward_walls { reach } else { -reach };
+    let moved_by = |model: &mut Model, level: f64, rest: f64| -> OgeomResult<Built> {
+        let mut make = |of: &Shape| -> OgeomResult<Built> {
+            let mut there: Vec<TShapeId> = Vec::new();
+            for f in explore(model, of, Filter::OfType(ShapeType::Face))? {
+                if flat(model, &f).is_some_and(|(p, n)| {
+                    opened.iter().any(|(q, m)| {
+                        n.dot(*m) > 1.0 - tol.angular() && (p - *q).dot(*m).abs() <= tol.confusion()
+                    })
+                }) {
+                    there.push(f.node());
+                }
+            }
+            let amount = |f: &Shape| if there.contains(&f.node()) { level } else { rest };
+            match rebuilt(model, of, &amount, &|_| None, tol)
+                .and_then(|moved| right_side_out(model, of, moved, tol))
+            {
+                // (as `make_thick_solid` does last, too)
+                Err(refused @ ogeom_core::OgeomError::Construction(_)) => {
+                    rebuilt_continued(model, of, &amount, refused, tol)
+                }
+                done => done,
+            }
+        };
+        match (make(solid), whole) {
+            // (outward the faces of the copy are asked for by the solid's)
+            (Err(ogeom_core::OgeomError::Construction(why)), Some(whole)) if !outward_walls => {
+                make(whole).map_err(|_| ogeom_core::OgeomError::Construction(why))
+            }
+            (made, _) => made,
+        }
+    };
+    let all = moved_by(model, displaced, displaced)?;
+    // Inward: the walls move and what is level with the opening stays.
+    // Outward: the solid's own walls run on through the floor.
+    let run = if outward_walls {
+        moved_by(model, reach, 0.0)?
+    } else {
+        moved_by(model, 0.0, -reach)?
+    };
+    let mut tool = if outward_walls { solid.clone() } else { all.shape.clone() };
+    for (face, (_, n)) in removed.iter().zip(&opened) {
+        let mut columns = Vec::new();
+        if outward_walls {
+            columns.push(ogeom_algo::make_prism(model, &face.clone(), *n * reach, tol)?.shape);
+            let [image] = run.history.modified(face) else {
+                ogeom_bail!(Construction, "an opened face has no single image");
+            };
+            columns.push(ogeom_algo::make_prism(model, &image.clone(), *n * -reach, tol)?.shape);
+        } else {
+            columns.push(ogeom_algo::make_prism(model, &face.clone(), *n * -reach, tol)?.shape);
+        }
+        for column in columns {
+            let hole = ogeom_bool::common(model, &column, &run.shape, tol)?.shape;
+            tool = ogeom_bool::fuse(model, &tool, &hole, tol)?.shape;
+        }
+    }
+    let mut result = if outward_walls {
+        ogeom_bool::cut(model, &all.shape, &tool, tol)?
+    } else {
+        ogeom_bool::cut(model, solid, &tool, tol)?
+    };
+    if outward_walls {
+        // (the walls' outsides come from the solid's faces)
+        result.history = all.history.then(&result.history);
+    }
+    for face in removed {
+        result.history.delete(face);
+    }
+    Ok(result)
+}
+
 /// Whether any neighbour meets `face` tangentially along a shared edge.
 /// Construct: but one that is `removed` too, which stays in place with it.
 fn has_tangent_neighbour(

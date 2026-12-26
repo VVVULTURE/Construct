@@ -71,12 +71,14 @@ pub const FORMAT_VERSION: u32 = 7;
 /// - 0: as up to 0.1.0.245. Nothing is written in the file.
 /// - 1, [`NO_MARKS`]: a tool that only touches a face leaves no outline of itself on it (`KernelSession::without_marks`).
 /// - 2, [`ROUNDS_STAY`]: a round beside a face that Replace Face puts higher goes along whole.
+/// - 3, [`OPENINGS_FOLLOW`]: where Shell opens a part of a flat face, the opening follows the walls that lean beside it.
 ///
-/// Which steps they say something of: [`FeatureKind::cuts_or_joins`]. A step gets no higher number than says something of its
+/// Which steps they say something of: the first [`FeatureKind::cuts_or_joins`], the others the kinds they name. A step gets no higher number than says something of its
 /// kind ([`FeatureKind::rules`]), as versions that do not know the number refuse the whole design.
-pub const RULES: u32 = ROUNDS_STAY;
+pub const RULES: u32 = OPENINGS_FOLLOW;
 pub const NO_MARKS: u32 = 1;
 pub const ROUNDS_STAY: u32 = 2;
+pub const OPENINGS_FOLLOW: u32 = 3;
 
 /// How many times a mistake was mended that had given steps a wrong shape without a word. Such a step comes out right in
 /// every design, also in those made before. In one saved before the mend it warns, for what stands on it may have to be
@@ -589,7 +591,8 @@ impl FeatureKind {
     pub fn rules(&self) -> u32 {
         match self {
             // (what a script makes goes by the rules of the step it runs in)
-            FeatureKind::ReplaceFace { .. } | FeatureKind::Custom { .. } => ROUNDS_STAY,
+            FeatureKind::Shell { .. } | FeatureKind::Custom { .. } => OPENINGS_FOLLOW,
+            FeatureKind::ReplaceFace { .. } => ROUNDS_STAY,
             _ => NO_MARKS,
         }
     }
@@ -3713,7 +3716,7 @@ impl Document {
     /// Whether a step in it, or in a design within it, comes out otherwise by the rules it was made under than by the oldest.
     fn has_rules(&self) -> bool {
         self.features.iter().any(|f| {
-            f.rules > 0 && f.kind.cuts_or_joins()
+            (f.rules > NO_MARKS || f.rules > 0 && f.kind.cuts_or_joins())
                 || match &f.kind {
                     FeatureKind::Insert { attachment, .. } | FeatureKind::Derive { attachment, .. } => self.attachments.get(attachment).is_some_and(|b| rules_within(b)),
                     _ => false,
