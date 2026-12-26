@@ -1886,6 +1886,10 @@ fn typing_goes_on_in_every_box() {
         let tools: Vec<&str> = std::iter::once("").chain(crate::workspace::TOOLS.iter().map(|t| t.key).filter(|k| crate::workspace::groups(space).iter().any(|g| g.1.contains(k)) && !had.contains(k) && !k.contains("import"))).collect();
         had.extend(tools.iter().copied());
         for tool in tools {
+            // ONLY=a tool: that one alone
+            if std::env::var("ONLY").is_ok_and(|o| o != tool) {
+                continue;
+            }
             for picked in 0..4 {
                 // (what a tool set going in the background can be done before the first letter or after it)
                 let open = || {
