@@ -10,6 +10,7 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 
 ### Modelling
 
+* Fixed: most slanted planes that cross the rim of a cone were refused by Split Face and Split Body ("v parameter 20.00000004 outside [0, 20]").
 * Hole: simple, counterbore and countersink holes at sketch points, blind or through all, with an optional drill-point tip.
 * Extrude taper angle.
 * Draft, Press Pull (offset faces) and Delete Face.

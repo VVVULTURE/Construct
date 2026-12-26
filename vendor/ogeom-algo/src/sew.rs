@@ -1662,14 +1662,30 @@ fn lifted_apart(
 ) -> OgeomResult<f64> {
     use ogeom_geom::{Curve2d as _, Surface as _};
     const SAMPLES: u32 = 4;
+    // A fitted pcurve that ends on the surface's end may pass it by what it
+    // was fitted within: that is the end.
+    let ((ua, ub), (va, vb)) = surface.domain();
+    let fit = tol.confusion() * 10.0;
+    let hold = |t: f64, (a, b): (f64, f64), round: bool| {
+        if !round && t >= a - fit && t <= b + fit {
+            t.clamp(a, b)
+        } else {
+            t
+        }
+    };
+    let lifted = |p: ogeom_math::Point2| {
+        surface.point_at(
+            hold(p.x, (ua, ub), surface.is_periodic_u()),
+            hold(p.y, (va, vb), surface.is_periodic_v()),
+            tol,
+        )
+    };
     let mut widest = 0.0_f64;
     for i in 0..=SAMPLES {
         let t = f64::from(i) / f64::from(SAMPLES);
         let pa = a.point_at(ra.0 + (ra.1 - ra.0) * t, tol)?;
         let pb = b.point_at(rb.0 + (rb.1 - rb.0) * t, tol)?;
-        let apart = surface
-            .point_at(pa.x, pa.y, tol)?
-            .distance(surface.point_at(pb.x, pb.y, tol)?);
+        let apart = lifted(pa)?.distance(lifted(pb)?);
         widest = widest.max(apart);
     }
     Ok(widest)

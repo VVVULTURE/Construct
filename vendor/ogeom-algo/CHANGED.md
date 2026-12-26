@@ -132,3 +132,7 @@ Where the merge does not come together so, it is tried again with such pieces mo
 that no other face of the shape walks are moved with them. What came together before does so as it did. The tests are
 `silhouette_faces_stay_sound` and `split_face_by_planes_faces_and_bodies` in `construct-model/tests/parametric.rs`, and
 `a_ring_cut_by_planes` in `construct-kernel-ogeom/tests/aslant.rs`.
+
+A fitted pcurve that ends on the end of its surface may pass it by what it was fitted within; `lifted_apart` (`src/sew.rs`)
+takes that for the end. It was refused as outside the surface, and with it most slanted cuts of a cone that cross its rim.
+The test is `a_cone_cut_by_planes` in `construct-kernel-ogeom/tests/aslant.rs`.

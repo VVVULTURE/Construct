@@ -111,3 +111,36 @@ fn a_ring_cut_by_planes() {
     }
     assert!(in_two >= 56, "{in_two}");
 }
+
+/// Planes in every direction through pointed and blunt cones: none is refused, each piece lies on one side of the plane, and
+/// nothing is lost. Up to 0.1.0.260 most of those that cross a rim were refused, for a millionth of a millimetre.
+#[test]
+fn a_cone_cut_by_planes() {
+    let mut n = 8_123_177u64;
+    let mut d = |lo: f64, hi: f64| {
+        n ^= n << 13;
+        n ^= n >> 7;
+        n ^= n << 17;
+        lo + (hi - lo) * ((n >> 11) as f64 / (1u64 << 53) as f64)
+    };
+    for case in 0..60 {
+        let mut k = OgeomSession::new();
+        let (r1, r2) = if case % 3 == 0 { (10.0, 0.0) } else { (12.0, 5.0) };
+        let b = k.primitive(&Primitive::Cone { r1, r2, h: 20.0 }, &Frame3::WORLD).unwrap().body;
+        let z = DVec3::new(d(-1.0, 1.0), d(-1.0, 1.0), d(-1.0, 1.0)).normalize();
+        let (o, x) = (DVec3::new(0.0, 0.0, 8.0) + z * d(-5.0, 5.0), z.any_orthonormal_vector());
+        let was = k.mass(b).unwrap();
+        let all = k.faces(b).unwrap();
+        let r = k.split_faces_by(b, &all, &FaceCut::Plane(Frame3 { origin: o, x, y: z.cross(x) })).unwrap_or_else(|e| panic!("{case}: {e}")).body;
+        assert_eq!(k.check(r).unwrap(), Vec::<String>::new(), "{case}");
+        let now = k.mass(r).unwrap();
+        assert!((now.area - was.area).abs() < 1e-6 * was.area && (now.volume - was.volume).abs() < 1e-6 * was.volume, "{case}");
+        let m = k.tessellate(r, Quality::default()).unwrap();
+        assert!(m.faces.len() > all.len(), "{case}");
+        for f in 0..m.faces.len() {
+            let off: Vec<f64> = m.indices.chunks(3).zip(&m.tri_face).filter(|t| *t.1 as usize == f).flat_map(|t| t.0).map(|i| (DVec3::from(m.positions[*i as usize].map(f64::from)) - o).dot(z)).collect();
+            let (lo, hi) = off.iter().fold((0.0f64, 0.0f64), |(a, b), x| (a.min(*x), b.max(*x)));
+            assert!(lo > -0.2 || hi < 0.2, "{case}: a face from {lo} to {hi}, plane {z} at {o}");
+        }
+    }
+}

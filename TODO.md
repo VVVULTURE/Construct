@@ -91,6 +91,8 @@ FEATURE_STATUS honest; work at low priority (the user may be gaming).
       (`construct-app/src/sim.rs`; `StudyLoad::Force { faces, force: [String; 3] }` in construct-model); a pressure is square to the face already, but cannot be
       leaned. X, Y, Z of older studies must keep working. See to the same in Lightest and Join, which take loads too. Done in Strength
       and Lightest; left: Join.
+- [ ] A sweep whose profile is wider than the bends of its path leave room for makes a body that passes through itself. The app marks the body
+      "(!)" and gives the kernel's words; the step itself should say why (found by a random session, seed 1047).
 - [x] The subtext of 3D PRINT in the menu at the upper left becomes exactly **"Review & transfer for slicing"**
       (`blurb` in `construct-app/src/workspace.rs`).
 
