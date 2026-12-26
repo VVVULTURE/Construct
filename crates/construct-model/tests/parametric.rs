@@ -5311,7 +5311,6 @@ fn silhouette_faces_stay_sound() {
             let sc = eng.recompute(&doc);
             let errors = sc.status[&id].errors.join(" ");
             let want = match (what, dn) {
-                (w, "slant") if w.contains("ring") => "aslant",
                 (w, "z") if w.starts_with("rod") || w.starts_with("cone") => "nothing to split",
                 ("rounded box", "x" | "y" | "z") => "nothing to split",
                 _ => "",
@@ -5328,7 +5327,7 @@ fn silhouette_faces_stay_sound() {
             let n = b.face_names.len();
             match (what, dn) {
                 ("ball", _) | ("ring", "z") => assert_eq!(n, 2, "{what} / {dn}"),
-                ("ring", "y") | ("quarter ring", "x" | "y" | "z") => assert_eq!(n, 4, "{what} / {dn}"),
+                ("quarter ring", "x" | "y" | "z") => assert_eq!(n, 4, "{what} / {dn}"),
                 _ => {}
             }
         }

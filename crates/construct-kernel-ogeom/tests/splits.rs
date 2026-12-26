@@ -150,7 +150,7 @@ fn a_circle_through_a_whole_bar_cuts_its_ends_too() {
         all.sort_by_key(|f| k.face_info(*f).unwrap().normal.z.abs() > 0.999);
         let o = k.split_faces(b, &all, &Frame3::WORLD, &[vec![PSeg::Circle { c: DVec2::from(at), r, tag: 9 }]], Some(DVec3::Z)).unwrap().body;
         let said = k.mended();
-        assert!(if note.is_empty() { said.is_empty() } else { said.len() == 1 && said[0].contains(note) }, "{x} {y}: {said:?}");
+        assert!(if note.is_empty() { said.is_empty() } else { said.len() == 1 && said[0].1.contains(note) }, "{x} {y}: {said:?}");
         assert_eq!(k.check(o).unwrap(), Vec::<String>::new());
         let m = k.tessellate(o, Quality { chord: 0.002, angle: 0.04 }).unwrap();
         let v = |i: u32| DVec3::from(m.positions[i as usize].map(f64::from));

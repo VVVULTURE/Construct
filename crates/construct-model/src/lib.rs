@@ -86,7 +86,10 @@ pub const ROUND_THE_SIDE: u32 = 4;
 /// How many times a mistake was mended that had given steps a wrong shape without a word. Such a step comes out right in
 /// every design, also in those made before. In one saved before the mend it warns, for what stands on it may have to be
 /// looked at. A design is always saved with the newest number, so that this is said once.
-pub const MENDS: u32 = 1;
+///
+/// - 1, after 0.1.0.245: cuts through corners, curves that turn back, hollow bodies turned inside out (Split Face).
+/// - 2, after 0.1.0.260: rings divided by a plane or where they turn away.
+pub const MENDS: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct FeatureId(pub u32);

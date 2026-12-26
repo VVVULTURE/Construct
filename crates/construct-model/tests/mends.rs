@@ -26,6 +26,15 @@ fn saved_before(d: &Document) -> Document {
     Document::from_json(&v.to_string()).unwrap()
 }
 
+/// As a version that had the first `n` mends would have written it.
+fn saved_with(d: &Document, n: u32) -> Document {
+    let mut v: serde_json::Value = serde_json::from_str(&d.to_json()).unwrap();
+    for f in v["features"].as_array_mut().unwrap() {
+        f["mends"] = n.into();
+    }
+    Document::from_json(&v.to_string()).unwrap()
+}
+
 /// `word` is said by the last step of the older design alone, until that is saved or the step is edited.
 fn says_once(d: &Document, word: &str) {
     let (new, faces) = read(d);
@@ -83,7 +92,32 @@ fn a_cut_through_corners_says_that_it_is_right_now() {
     let split = |faces: Vec<String>| FeatureKind::SplitFace { faces: faces.into_iter().map(|name| FaceRef { body, name, hint: None }).collect(), sketch: Some(sketch), curves: vec![], way: CurveWay::Normal, by: None };
     let id = add(&mut d, split(all.clone()));
     says_once(&d, "corner");
+    // saved by 0.1.0.260, which cut it right already
+    assert!(read(&saved_with(&d, 1)).0.is_empty());
     // one end alone was always cut right, and says nothing
     Command::EditFeature { id, kind: split(vec![all.last().unwrap().clone()]) }.apply(&mut d).unwrap();
     assert!(read(&saved_before(&d)).0.is_empty());
+}
+
+/// A ring cut by a plane, and one divided where it turns away: up to 0.1.0.260 a part of the line was missing.
+#[test]
+fn a_divided_ring_says_that_it_is_right_now() {
+    let plane = |p| FaceCutter::Plane(PlaneRef::Origin(p));
+    for (cut, along, wrong) in [(Some(OriginPlane::YZ), None, true), (Some(OriginPlane::XY), None, false), (None, Some(OriginAxis::Y), true)] {
+        let mut d = Document::new("x");
+        let kind = PrimitiveKind::Torus { major: "16".into(), minor: "6".into() };
+        let body = BodyId(add(&mut d, FeatureKind::Primitive { kind, plane: PlaneRef::Origin(OriginPlane::XY), origin: ["0"; 3].map(String::from), op: BodyOp::NewBody, targets: vec![] }), 0);
+        let faces = names(&d).into_iter().map(|name| FaceRef { body, name, hint: None }).collect();
+        add(&mut d, match along {
+            Some(axis) => FeatureKind::SilhouetteSplit { body, along: AxisRef::Origin(axis), faces_only: true },
+            None => FeatureKind::SplitFace { faces, sketch: None, curves: vec![], way: Default::default(), by: cut.map(plane) },
+        });
+        if wrong {
+            says_once(&d, "round face at the wrong place");
+            assert_eq!(read(&saved_with(&d, 1)).0.len(), 1);
+        } else {
+            assert!(read(&saved_before(&d)).0.is_empty());
+        }
+        assert!(read(&saved_with(&d, 2)).0.is_empty());
+    }
 }

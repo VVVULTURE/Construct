@@ -717,7 +717,7 @@ impl Engine {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         prev.hash(&mut h);
         serde_json::to_string(f).unwrap_or_default().hash(&mut h);
-        (f.mends.0 < crate::MENDS).hash(&mut h);
+        f.mends.0.min(crate::MENDS).hash(&mut h);
         format!("{:?}", doc.late.get(&f.id)).hash(&mut h);
         for text in f.kind.expressions() {
             if let Ok(e) = Expr::parse(text) {
@@ -857,8 +857,8 @@ impl Engine {
                     Err(e) => status.errors.push(e),
                 }
                 let mended = self.kernel.mended();
-                if f.mends.0 < crate::MENDS && status.errors.is_empty() {
-                    status.warnings.extend(mended);
+                if status.errors.is_empty() {
+                    status.warnings.extend(mended.into_iter().filter(|m| f.mends.0 < m.0).map(|m| m.1));
                 }
             }
             if !doc.late.is_empty() {

@@ -740,8 +740,8 @@ pub trait KernelSession: Send {
         &[]
     }
     /// What of the steps since it was asked last comes out otherwise than it did before a mistake in the kernel was
-    /// mended, one sentence each.
-    fn mended(&mut self) -> Vec<String> {
+    /// mended, one sentence each, with the number of that mend: a step saved by a version that had it was right already.
+    fn mended(&mut self) -> Vec<(u32, String)> {
         vec![]
     }
     /// A rib: a wall of `thickness` grown from an open chain in `plane` until it meets `body`;

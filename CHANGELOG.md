@@ -373,6 +373,9 @@ Releases on GitHub are versioned `<crate version>.<build number>`; what each bro
 * Shell and Move Face work on most walls that Split Face has divided, and on round bars with a twist. They were refused, some only after minutes.
 * Fixed: Split Face left a face whole, or made pieces that lay over each other, where the cut runs through a corner of the face. Nothing was said. Designs made with older versions come out right and say so once at that step.
 * Fixed: Split Face could turn a hollow body with free-form faces inside out.
+* Fixed: Split Face by a plane and Silhouette Split divided rings at the wrong place: a part of the line was missing, and nothing was said. Designs made with older versions come out right and say so once at that step.
+* Silhouette Split divides the faces of a ring that is seen aslant. It was refused.
+* Split Body cuts with surfaces that fold back on themselves, as a dovetail or the knob of a jigsaw piece, where the surface crosses the body all the way. They were refused.
 * Fixed: a Sweep that grows along a line and an arc was mostly refused, and once made with two faces missing.
 * Rounds where rods cross, and rounds on free-form faces, take a half to a third of the time.
 * Construct looks for a newer version on GitHub when it starts, and downloads it into your Downloads folder **if you say so**. Its checksum has to match. It can be switched off under Edit > Preferences, and asked for under Help.
