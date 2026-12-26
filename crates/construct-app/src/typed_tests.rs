@@ -863,4 +863,16 @@ fn pictures_of_the_boxes() {
         }
         save(&mut r, &format!("{name}-made"));
     }
+    // a design in inches, and a rectangle whose other side is tied to a point
+    let mut r = begin(Tool::Rectangle, true);
+    r.a.apply(Command::SetUnits { units: construct_params::LengthUnit::Inch }).unwrap();
+    r.a.sketch.as_mut().unwrap().sketch.add_point(24.0, 17.0);
+    r.frame(vec![]);
+    click(&mut r, [-5.0, -3.0]);
+    go(&mut r, [24.0, 17.0]);
+    save(&mut r, "inch-mouse");
+    write(&mut r, "1.5");
+    save(&mut r, "inch-typed");
+    r.key(Key::Enter, NONE);
+    save(&mut r, "inch-made");
 }
