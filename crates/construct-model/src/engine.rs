@@ -1082,7 +1082,7 @@ impl Engine {
                 Ok(Frame3 { y: if moving { -f.y } else { f.y }, ..f })
             }
             JointOrigin::Face(f) => {
-                let h = self.face(st, f, status)?;
+                let h = self.seen_face(st, f, status)?;
                 let fi = self.kernel.face_info(h).map_err(ke)?;
                 if fi.kind != construct_geom::SurfaceKind::Plane {
                     return Err("a joint attaches to a planar face or a circular edge".into());

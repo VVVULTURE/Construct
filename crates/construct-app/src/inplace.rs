@@ -123,6 +123,8 @@ impl App {
         let d = self.dialog.as_ref()?;
         match (&d.kind, d.field) {
             (_, Field::Spot(_)) | (FeatureKind::Align { .. }, Field::ToFace) | (FeatureKind::Revolve { .. }, Field::AxisEdge) => Some(true),
+            // (what moves is of the part, what it is joined to can stand round it)
+            (FeatureKind::Joint { .. }, Field::JointB) => Some(true),
             (_, Field::PlaneFace) | (FeatureKind::Extrude { extent: Extent::ToFace { .. }, .. }, Field::Face) => Some(false),
             _ => None,
         }
@@ -757,7 +759,66 @@ mod tests {
         assert!(lo.distance(glam::vec3(16.0, 16.0, 40.0)) < 1e-4 && hi.distance(glam::vec3(20.0, 20.0, 70.0)) < 1e-4, "{lo} {hi} {:?}", r.a.log);
         r.a.undo();
         r.shown();
+        // the post joined to the bore, by its lower face: it stands in the middle of the rim, and turns there
         look(&mut r, 0.9);
+        r.a.sel = vec![Sel::Body(BodyId(post, 0))];
+        r.a.run_tool("joint");
+        (0..2).for_each(|_| r.frame(vec![]));
+        let b = r.a.scene.as_ref().unwrap().bodies.iter().find(|b| b.id == BodyId(post, 0)).unwrap().clone();
+        let low = b.mesh.tri_face.iter().zip(b.mesh.indices.chunks_exact(3)).find(|(_, t)| t.iter().all(|i| b.mesh.positions[*i as usize][2].abs() < 1e-6)).unwrap().0;
+        let Some(Dialog { kind: FeatureKind::Joint { moving, on_moving, kind, angle, .. }, field, .. }) = &mut r.a.dialog else { panic!("{:?}", r.a.log) };
+        (*moving, *kind, *angle) = (b.id, construct_model::JointKind::Revolute, "0".into());
+        *on_moving = JointOrigin::On(AlignOn::Face(FaceRef { body: b.id, name: b.face_names[*low as usize].clone(), hint: None }));
+        *field = Field::JointB;
+        (0..2).for_each(|_| r.frame(vec![]));
+        r.click_on(DVec3::new(12.0 - 4.0 * 0.6, -4.0 * 0.8, 40.0));
+        come(&mut r);
+        r.key(egui::Key::Enter, Default::default());
+        r.shown();
+        let reach = |r: &Run| {
+            let b = r.a.scene.as_ref().unwrap().bodies.iter().find(|b| b.id == BodyId(post, 0)).unwrap().clone();
+            b.mesh.positions.iter().fold((glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY), |(l, h), p| (l.min((*p).into()), h.max((*p).into())))
+        };
+        let (lo, hi) = reach(&r);
+        assert!(lo.distance(glam::vec3(10.0, -2.0, 40.0)) < 1e-4 && hi.distance(glam::vec3(14.0, 2.0, 70.0)) < 1e-4, "{lo} {hi} {:?}", r.a.log);
+        let joint = r.a.doc.features.last().unwrap().clone();
+        let FeatureKind::Joint { mut angle, target, .. } = joint.kind.clone() else { panic!("{joint:?}") };
+        assert_eq!(target.body(), Some(BodyId(kept, 0)));
+        angle.clear();
+        angle.push_str("45");
+        let mut kind = joint.kind.clone();
+        if let FeatureKind::Joint { angle: a, .. } = &mut kind {
+            *a = angle;
+        }
+        r.a.apply(Command::EditFeature { id: joint.id, kind });
+        r.shown();
+        let (lo, hi) = reach(&r);
+        let far = 8.0f32.sqrt();
+        assert!(lo.distance(glam::vec3(12.0 - far, -far, 40.0)) < 1e-4 && hi.distance(glam::vec3(12.0 + far, far, 70.0)) < 1e-4, "{lo} {hi} {:?}", r.a.log);
+        assert_eq!(r.a.scene.as_ref().unwrap().errors(), 0);
+        // and it is turned by hand, by its top
+        let cam = r.a.cam.clone();
+        r.a.cam = crate::camera::Camera { target: DVec3::new(12.0, 0.0, 70.0), distance: 30.0, pitch: 1.2, ..cam.clone() };
+        r.a.run_tool("drive");
+        (0..4).for_each(|_| r.frame(vec![]));
+        let top = |deg: f64| DVec3::new(12.0 + 1.8 * deg.to_radians().cos(), 1.8 * deg.to_radians().sin(), 70.0);
+        let turned = |r: &Run| r.a.scene.as_ref().unwrap().mechanism.0.iter().find(|l| l.joint == joint.id).unwrap().at.angle.to_degrees();
+        let on = |r: &Run, p: DVec3| {
+            let q = r.a.cam.project(p, r.a.viewport_size).unwrap();
+            r.a.viewport_rect.min + egui::vec2(q.x as f32, q.y as f32)
+        };
+        let was = turned(&r);
+        r.drag(on(&r, top(0.0)), on(&r, top(30.0)), Default::default());
+        r.shown();
+        assert!(((turned(&r) - was).abs() - 30.0).abs() < 1.0, "{was} {} {:?}", turned(&r), r.a.log.last());
+        let (lo, hi) = reach(&r);
+        assert!(((lo + hi) / 2.0).distance(glam::vec3(12.0, 0.0, 55.0)) < 1e-4, "{lo} {hi}");
+        r.key(egui::Key::Escape, Default::default());
+        r.a.cam = cam;
+        r.a.undo();
+        r.a.undo();
+        r.a.undo();
+        r.shown();
         // a box put on its top
         r.a.sel.clear();
         r.a.open_dialog(prim(construct_model::PrimitiveKind::Box { x: "3".into(), y: "3".into(), z: "3".into() }, at(["0", "0", "0"]), BodyOp::NewBody, vec![]), Field::PlaneFace);
