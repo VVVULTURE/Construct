@@ -503,7 +503,7 @@ impl App {
             }
             Act::Point(o) => {
                 let joint = match &mut self.dialog {
-                    Some(Dialog { kind: FeatureKind::Joint { on_moving, target, .. }, field, .. }) => match field {
+                    Some(Dialog { kind: FeatureKind::Joint { on_moving, target, .. } | FeatureKind::CloseLoop { a: on_moving, b: target, .. }, field, .. }) => match field {
                         Field::JointA => Some((on_moving, true)),
                         Field::JointB => Some((target, false)),
                         _ => None,

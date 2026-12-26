@@ -1403,6 +1403,7 @@ fn for_each_expr_mut(kind: &mut FeatureKind, f: &mut dyn FnMut(&mut String)) {
             slide.iter_mut().for_each(&mut *f);
             f(tilt);
         }
+        FeatureKind::CloseLoop { a, b, .. } => [a, b].into_iter().for_each(|o| o.texts_mut().iter_mut().for_each(&mut *f)),
         FeatureKind::OffsetBody { distance, .. } | FeatureKind::OffsetSurface { distance, .. } => f(distance),
         FeatureKind::Text { position, height, stroke, depth, .. } => {
             position.iter_mut().for_each(&mut *f);

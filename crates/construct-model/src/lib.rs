@@ -25,6 +25,7 @@ pub mod rules;
 pub mod material;
 pub mod measure;
 pub mod animation;
+pub mod mechanism;
 pub mod motion;
 pub mod rendering;
 pub mod views;
@@ -615,7 +616,7 @@ impl FeatureKind {
             | K::PressPull { .. } | K::MoveFaces { .. } | K::DeleteFace { .. } | K::SurfaceExtrude { .. }
             | K::SurfaceRevolve { .. } | K::Patch { .. } | K::Stitch { .. } | K::Repair { .. }
             | K::BoundaryPatch { .. } | K::Blend { .. } | K::Ruled { .. } | K::Untrim { .. } | K::Constrain { .. }
-            | K::Unstitch { .. } | K::ReverseNormal { .. } | K::Rib { .. } | K::Joint { .. }
+            | K::Unstitch { .. } | K::ReverseNormal { .. } | K::Rib { .. } | K::Joint { .. } | K::CloseLoop { .. }
             | K::OffsetSurface { .. } | K::OffsetBody { .. } | K::Unfold { .. } | K::MeshToBrep { .. }
             | K::Scale { .. } | K::Derive { .. } | K::Insert { .. } | K::Base { .. } | K::Around { .. } | K::ImportStep { .. }
             | K::ImportMesh { .. } => false,
@@ -2279,6 +2280,14 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         along: Option<EdgeRef>,
     },
+    /// Joins the two ends of a chain of joints, so that they work as one mechanism: joints with a value drive it, those
+    /// left blank go along ([`mechanism`]).
+    CloseLoop {
+        a: JointOrigin,
+        b: JointOrigin,
+        /// One of those [`mechanism::closes`] knows. It holds whichever way the two axes point.
+        kind: JointKind,
+    },
     /// A solid from faces thickened along their normals.
     Thicken {
         faces: Vec<FaceRef>,
@@ -2626,6 +2635,7 @@ impl FeatureKind {
             FeatureKind::Pipe { .. } => "Pipe",
             FeatureKind::Thicken { .. } => "Thicken",
             FeatureKind::Joint { .. } => "Joint",
+            FeatureKind::CloseLoop { .. } => "Close Loop",
             FeatureKind::OffsetBody { .. } => "Offset body",
             FeatureKind::OffsetSurface { .. } => "Offset Surface",
             FeatureKind::Text { .. } => "Text",
@@ -2765,6 +2775,7 @@ impl FeatureKind {
                 // the motion values are optional: empty means at rest
                 v.extend([angle.as_str(), offset.as_str(), slide[0].as_str(), slide[1].as_str(), tilt.as_str()].into_iter().filter(|e| !e.trim().is_empty()));
             }
+            FeatureKind::CloseLoop { a, b, .. } => v.extend([a, b].into_iter().flat_map(|o| o.texts()).map(|s| s.as_str())),
             FeatureKind::OffsetBody { distance, .. } | FeatureKind::OffsetSurface { distance, .. } => v.push(distance),
             FeatureKind::Text { position, height, stroke, depth, .. } => {
                 v.extend(position.iter().map(|s| s.as_str()));
@@ -3297,11 +3308,13 @@ impl FeatureKind {
                     d.insert(to.edge.body.0);
                 }
             }
-            FeatureKind::Joint { moving, on_moving, target, link, along, .. } => {
-                d.insert(moving.0);
-                d.extend(along.iter().map(|e| e.body.0));
-                d.extend(link.iter().map(|l| l.joint));
-                for o in [on_moving, target] {
+            FeatureKind::Joint { on_moving: a, target: b, .. } | FeatureKind::CloseLoop { a, b, .. } => {
+                if let FeatureKind::Joint { moving, link, along, .. } = self {
+                    d.insert(moving.0);
+                    d.extend(along.iter().map(|e| e.body.0));
+                    d.extend(link.iter().map(|l| l.joint));
+                }
+                for o in [a, b] {
                     match o {
                         JointOrigin::Face(f) => {
                             d.insert(f.body.0);
@@ -3692,7 +3705,8 @@ impl Document {
         // and format 5 where one has the even surface that came after
         let since_6 = self.outcomes.iter().any(|o| o.smoothing > 2);
         // and format 6 where a body of the design round it is used, which it cannot read at all
-        let since_7 = self.features.iter().any(|f| matches!(f.kind, FeatureKind::Around { .. }));
+        // or a chain of joints is closed
+        let since_7 = self.features.iter().any(|f| matches!(f.kind, FeatureKind::Around { .. } | FeatureKind::CloseLoop { .. }));
         if since_7 { 7 } else if since_6 { 6 } else if since_5 { 5 } else if since_4 { 4 } else if since_3 { 3 } else if since_2 { 2 } else { 1 }
     }
 

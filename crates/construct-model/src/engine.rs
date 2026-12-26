@@ -132,6 +132,11 @@ struct State {
     joints: BTreeMap<FeatureId, (DVec3, DVec3)>,
     /// How far each joint has turned and slid from its rest.
     moved: BTreeMap<FeatureId, [f64; 2]>,
+    /// The joints that have placed a body, in their order, and where that body and the one it is on stood then: a chain of
+    /// them can be closed.
+    links: Vec<(crate::mechanism::Link, [DMat4; 2])>,
+    /// The step that moved a body last, by its place in the timeline.
+    put: BTreeMap<BodyId, usize>,
     /// Placed copies: the body each is of, and where it stands.
     copies: BTreeMap<BodyId, (BodyId, DMat4)>,
     /// Where bodies that were moved stand, from where they were made.
@@ -780,7 +785,7 @@ impl Engine {
                 if matches!(&f.kind, FeatureKind::Custom { script, .. } if !self.may_run(script)) {
                     prev = !prev;
                 }
-                if matches!(f.kind, FeatureKind::Joint { .. } | FeatureKind::Constrain { .. } | FeatureKind::Move { .. } | FeatureKind::Align { .. }) {
+                if matches!(f.kind, FeatureKind::Joint { .. } | FeatureKind::CloseLoop { .. } | FeatureKind::Constrain { .. } | FeatureKind::Move { .. } | FeatureKind::Align { .. }) {
                     prev = prev.rotate_left(1) ^ together;
                 }
                 prev
@@ -827,6 +832,7 @@ impl Engine {
                 match self.run(doc, &ev, f, &mut next, &mut status).and_then(|()| self.follow(doc, &state, &mut next, &mut status)) {
                     Ok(()) => {
                         next.take_origins(doc, &state);
+                        next.put.extend(next.shifted.iter().map(|b| (*b, i)));
                         state = next;
                     }
                     Err(e) => status.errors.push(e),
@@ -1195,6 +1201,85 @@ impl Engine {
             let names = self.name(fid, &out, vec![&b.names])?;
             st.bodies.insert(id, BodyState { h: out.body, names });
             st.shift(id, m);
+        }
+        Ok(())
+    }
+
+    /// Closes a chain of joints, together with those that were closed before.
+    fn close_loop(&mut self, st: &mut State, fid: FeatureId, doc: &Document, (a, b, kind): (&JointOrigin, &JointOrigin, JointKind), ev: &Evaluated, status: &mut FeatureStatus) -> FResult<()> {
+        use crate::mechanism::{Closing, closes, solve};
+        if !closes(kind) {
+            return Err(format!("a chain is closed by a pin, a ball, a slot or a plane; a {} joint can be one of the joints in it", kind.label().to_lowercase()));
+        }
+        let carrier = |st: &State, o: &JointOrigin| o.body().or_else(|| match o {
+            JointOrigin::Origin(id) => doc.components.iter().find(|c| c.origin == Some(*id)).and_then(|c| crate::component::with_parts(&doc.components, &c.name).into_iter().flat_map(|c| &c.bodies).find(|b| st.has(**b)).copied()),
+            _ => None,
+        });
+        let name = |id: FeatureId| doc.feature(id).map_or_else(|| format!("joint {}", id.0), |f| f.name.clone());
+        // the joints as they stand: a whole assembly can have been moved since, but not one part of it alone
+        let mut links = vec![];
+        for (l, stood) in &st.links {
+            // (a joint whose part is used up places nothing any more)
+            if !st.has(l.bodies[0]) {
+                continue;
+            }
+            let by = |b: BodyId, was: DMat4| st.root(b).1 * was.inverse();
+            let with = l.on.map_or(DMat4::IDENTITY, |b| by(b, stood[1]));
+            if !by(l.bodies[0], stood[0]).abs_diff_eq(with, 1e-6) {
+                return Err(format!("what {} placed, or what that is on, was moved after it. Put the joints of a chain one after the other from the part that stays, and this step after them", name(l.joint)));
+            }
+            let mut l = l.clone();
+            l.there = with * l.there;
+            links.push(l);
+        }
+        let mut closings = vec![];
+        let before = doc.active().iter().take_while(|f| f.id != fid).filter(|f| !f.suppressed).filter_map(|f| if let FeatureKind::CloseLoop { a, b, kind } = &f.kind { Some((a, b, *kind)) } else { None });
+        for (a, b, kind) in before.chain([(a, b, kind)]).collect::<Vec<_>>() {
+            let on = [carrier(st, a), carrier(st, b)];
+            if on[0] == on[1] || on[0].is_some_and(|x| on[1].is_some_and(|y| doc.rigid_group(x).contains(&y))) {
+                return Err("both places are on the same part: pick the two ends that are to meet".into());
+            }
+            let at = [self.joint_frame(a, false, st, ev, status)?, self.joint_frame(b, false, st, ev, status)?].map(|f| {
+                let (z, x) = (f.z().normalize(), f.x.normalize());
+                DMat4::from_cols(x.extend(0.0), z.cross(x).extend(0.0), z.extend(0.0), f.origin.extend(1.0))
+            });
+            closings.push(Closing { on, at, kind });
+        }
+        let found = solve(&links, &closings)?;
+        if found.way < 1.0 {
+            let held: Vec<String> = links.iter().zip(&found.links).filter_map(|(l, (v, _))| {
+                let mut at = vec![];
+                if !l.free[0] && (v.angle - l.at.angle).abs() > 1e-9 {
+                    at.push(format!("{:.2}° instead of {:.2}°", v.angle.to_degrees(), l.at.angle.to_degrees()));
+                }
+                if !l.free[1] && (v.offset - l.at.offset).abs() > 1e-9 {
+                    at.push(format!("{:.3} mm instead of {:.3} mm", v.offset, l.at.offset));
+                }
+                (!at.is_empty()).then(|| format!("{} at {}", name(l.joint), at.join(" and ")))
+            }).collect();
+            status.warnings.push(format!("the mechanism cannot go on, it locks or a joint is at its limit: it stops with {}", held.join(", ")));
+        }
+        if found.loose > 0 {
+            status.notes.push(format!("{} movement{} of the chain {} held by nothing: it can still move there", found.loose, if found.loose == 1 { "" } else { "s" }, if found.loose == 1 { "is" } else { "are" }));
+        }
+        for (l, (_, m)) in links.iter().zip(&found.links).filter(|x| !x.1.1.abs_diff_eq(DMat4::IDENTITY, 1e-12)) {
+            self.move_group(st, fid, doc, l.bodies[0], m)?;
+        }
+        let gone: Vec<DMat4> = links.iter().enumerate().map(|(i, l)| {
+            // how far what it is on went
+            l.on.and_then(|b| links[..i].iter().rposition(|x| x.bodies.contains(&b))).map_or(DMat4::IDENTITY, |i| found.links[i].1)
+        }).collect();
+        st.links = vec![];
+        for (((mut l, (v, m)), with), rest) in links.into_iter().zip(found.links).zip(gone).zip(found.rest) {
+            if let Some(j) = st.joints.get_mut(&l.joint) {
+                *j = (with.transform_point3(j.0), with.transform_vector3(j.1));
+            }
+            let gone = st.moved.get(&l.joint).copied().unwrap_or_default();
+            st.moved.insert(l.joint, [gone[0] + v.angle - l.at.angle, gone[1] + v.offset - l.at.offset]);
+            // (what was apart is together now)
+            (l.there, l.at, l.rest, l.apart, l.before) = (with * l.there, v, rest, false, l.before * m.inverse());
+            let stood = [st.root(l.bodies[0]).1, l.on.map_or(DMat4::IDENTITY, |b| st.root(b).1)];
+            st.links.push((l, stood));
         }
         Ok(())
     }
@@ -5947,7 +6032,45 @@ impl Engine {
                 self.move_group(st, fid, doc, *moving, &m)?;
                 st.joints.insert(fid, (ft.origin, ft.z().normalize() * if *as_built && *flip { -1.0 } else { 1.0 }));
                 st.moved.insert(fid, [(a - rest.0) * t, (d - rest.1) * t]);
+                {
+                    use crate::mechanism::{Link, Values};
+                    let blank = |t: &str| t.trim().is_empty();
+                    let still = Values { angle: rest.0, offset: rest.1, slide: [0.0; 2], tilt: 0.0, round: glam::DQuat::IDENTITY };
+                    let on = target.body().or_else(|| match target {
+                        JointOrigin::Origin(id) => doc.components.iter().find(|c| c.origin == Some(*id)).and_then(|c| crate::component::with_parts(&doc.components, &c.name).into_iter().flat_map(|c| &c.bodies).find(|b| st.has(**b)).copied()),
+                        _ => None,
+                    });
+                    let link = Link {
+                        joint: fid,
+                        // (the one it names first)
+                        bodies: std::iter::once(*moving).chain(doc.rigid_group(*moving).into_iter().filter(|b| b != moving)).collect(),
+                        on,
+                        kind: *kind,
+                        apart: *as_built,
+                        order: doc.index_of(fid).unwrap_or(0),
+                        since: st.put.get(moving).copied().or_else(|| doc.index_of(doc.maker(moving.0))).unwrap_or(0),
+                        before: m.inverse(),
+                        there: if *as_built { mat(&ft) * turned } else { mat(&ft) },
+                        way,
+                        rest: still,
+                        at: Values { angle: rest.0 + (a - rest.0) * t, offset: rest.1 + (d - rest.1) * t, slide: [sx * t, sy * t], tilt: tl * t, ..still },
+                        limits: [(alo, ahi), (dlo, dhi)],
+                        free: [blank(angle), blank(offset), blank(&slide[0]), blank(&slide[1]), blank(angle) && blank(tilt)],
+                        follows: match link {
+                            Some(l) => {
+                                let read = |t: &str, m: JointMotion| if m == JointMotion::Angle { Self::ang(ev, t) } else { Self::len(ev, t) };
+                                Some((l.joint, l.of, l.motion, read(&l.by, l.motion)? / read(&l.moves, l.of)?))
+                            }
+                            None => None,
+                        },
+                    };
+                    // (one that placed the same body before no longer holds it)
+                    st.links.retain(|l| !l.0.bodies.contains(moving));
+                    let stood = [st.root(*moving).1, on.map_or(DMat4::IDENTITY, |b| st.root(b).1)];
+                    st.links.push((link, stood));
+                }
             }
+            FeatureKind::CloseLoop { a, b, kind } => self.close_loop(st, fid, doc, (a, b, *kind), ev, status)?,
             FeatureKind::Thicken { faces, thickness, symmetric, op, targets } => {
                 if faces.is_empty() {
                     return Err("no faces selected".into());
